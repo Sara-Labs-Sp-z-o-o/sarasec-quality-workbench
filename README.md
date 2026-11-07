@@ -5,7 +5,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status — specification stage.** The implementation roadmap is defined, but the executable, scanner integrations and Textual interface have not been released. Commands and terminal layouts below are **planned interfaces**, not claims of working software. Real application screenshots will be added as the corresponding features ship.
+> **Project status: early development (E-BPR01).** The `sarasec` CLI can validate target manifests, register targets and print a deterministic dry-run plan. Scanner execution, baselines, exports and the Textual interface are **not implemented yet**; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
 
 ## Why SaraSec?
 
@@ -65,23 +65,36 @@ Every registered module can be configured independently. A local toggle does **n
 
 See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the corresponding screens are implemented, this section will contain embedded, captioned images from `docs/assets/screenshots/`.
 
-## Planned quick start
+## Quick start
 
-After the first working release, the normal local install and first scan should look like this. **These commands are a target interface, not yet executable in the specification-only version.**
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). Tested on Linux and Windows in CI.
+
+**Available now** (validates configuration and prints a plan; runs no scanners and makes no network calls):
 
 ```bash
-# From a checked-out sarasec-quality-workbench repository
 uv sync
-uv run sarasec tui
-
-# Equivalently, run without the interactive UI
+uv run sarasec config modules
+uv run sarasec config validate --manifest examples/targets/demo/sarasec.yaml
+uv run sarasec targets add examples/targets/demo/sarasec.yaml
 uv run sarasec targets list
-uv run sarasec plan --target sample-app --profile fast --dry-run
-uv run sarasec run --target sample-app --profile fast
-uv run sarasec findings list --target sample-app --new-only
+uv run sarasec plan --target demo-app --profile fast --dry-run
+uv run sarasec plan --target demo-app --profile standard --json
 ```
 
-The first-release documentation must include tested installation steps for Windows and Linux, required scanner binaries, a **safe bundled sample target**, and troubleshooting for unavailable scanners. No live credentials or network access should be required for the initial demo.
+`examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
+
+**Planned, not yet executable:**
+
+```bash
+uv run sarasec tui
+uv run sarasec run --target demo-app --profile fast
+uv run sarasec findings list --target demo-app --new-only
+uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.md
+```
+
+Exit codes: `0` ok, `3` invalid configuration. The remaining codes (`1` policy blocked, `2` incomplete, `130` cancelled) arrive with scan execution.
+
+Scanner binaries, a bundled demo scan and troubleshooting will be documented when the corresponding adapters ship.
 
 ## Verification profiles
 

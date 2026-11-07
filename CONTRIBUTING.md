@@ -1,6 +1,15 @@
 # Contributing to SaraSec
 
-> This project is in the specification stage. Tool commands will be documented as working only after a tested implementation exists.
+> This project is in early development. Only commands listed as available in the README are implemented; document a command as working only after it has tests.
+
+Local checks, as run in CI:
+
+```bash
+uv sync
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+uv run pytest
+```
 
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
 
