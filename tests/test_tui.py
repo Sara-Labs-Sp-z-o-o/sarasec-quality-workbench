@@ -40,8 +40,10 @@ async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
         assert app.selected_target.id == "demo-app"
         select = app.query_one("#profile", Select)
         assert select.value == "standard"
-        select.value = "pre-commit"
-        assert select.value == "pre-commit"
+        select.focus()
+        await pilot.press("enter", "down", "enter")
+        assert select.value != "standard"
+        assert select.value in app.selected_target.profiles
         await pilot.press("question_mark")
         assert isinstance(app.screen, HelpScreen)
         await pilot.press("escape")
@@ -71,3 +73,20 @@ def test_cli_exposes_tui() -> None:
     result = CliRunner().invoke(cli_app, ["--help"])
     assert result.exit_code == 0
     assert "tui" in result.output
+
+
+async def test_registry_error_is_visible(tmp_path: Path) -> None:
+    state = tmp_path / "file"
+    state.write_text("not a directory")
+    app = WorkbenchApp(RegistryTargetSource(Store(state)))
+    async with app.run_test(size=(80, 24)):
+        assert "Unable to load target registry" in str(app.query_one("#status", Static).render())
+
+
+async def test_command_palette_opens(tmp_path: Path) -> None:
+    app = WorkbenchApp(RegistryTargetSource(Store(tmp_path / "state")))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("ctrl+p")
+        assert len(app.screen_stack) == 2
+        await pilot.press("escape")
+        assert len(app.screen_stack) == 1

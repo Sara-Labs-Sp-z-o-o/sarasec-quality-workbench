@@ -64,7 +64,7 @@ class WorkbenchApp(App[None]):
             yield Static("Loading targets…", id="status", markup=False)
             yield ListView(id="targets")
             yield Label("Profile (selection only)", id="profile-label")
-            yield Select([], allow_blank=True, id="profile", disabled=True)
+            yield Select([("standard", "standard")], allow_blank=False, id="profile", disabled=True)
             yield Static(
                 "Select a target. Scanning is not available yet.", id="selection", markup=False
             )
@@ -97,10 +97,9 @@ class WorkbenchApp(App[None]):
         target = self.targets[index]
         self.selected_target = target
         profile = self.query_one("#profile", Select)
-        profile.clear()
-        profile.set_options([(safe_text(name), name) for name in target.profiles])
         profile.disabled = bool(target.error) or not target.profiles
         if not profile.disabled:
+            profile.set_options([(safe_text(name), name) for name in target.profiles])
             profile.value = target.default_profile
         details = f"{target.id} — {target.manifest_path}"
         details += (
