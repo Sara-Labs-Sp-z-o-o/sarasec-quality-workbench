@@ -1,44 +1,73 @@
-"""Interaction checks for the backend-independent terminal shell."""
+"""Exercise the TUI with real synthetic registry entries and keyboard input."""
+
+from pathlib import Path
 
 from textual.widgets import Select, Static
+from typer.testing import CliRunner
 
+from sarasec.cli.app import app as cli_app
+from sarasec.config.loader import load_manifest
+from sarasec.core.store import Store
 from sarasec.tui.app import HelpScreen, WorkbenchApp
-from sarasec.tui.models import Target
+from sarasec.tui.models import RegistryTargetSource
 
 
-class FixtureTargets:
-    def list_targets(self) -> list[Target]:
-        return [Target("sample", "Sample", "/synthetic/sample")]
+def register_demo(tmp_path: Path) -> tuple[Store, Path]:
+    source = Path("examples/targets/demo/sarasec.yaml")
+    manifest = tmp_path / "target.yaml"
+    manifest.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    loaded = load_manifest(manifest)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, manifest, loaded.digest
+    )
+    return store, manifest
 
 
-class EmptyTargets:
-    def list_targets(self) -> list[Target]:
-        return []
-
-
-async def test_missing_registry_is_visible() -> None:
-    app = WorkbenchApp()
+async def test_empty_registry(tmp_path: Path) -> None:
+    app = WorkbenchApp(RegistryTargetSource(Store(tmp_path / "state")))
     async with app.run_test(size=(80, 24)):
-        assert "not connected" in str(app.query_one("#status", Static).render())
+        assert "No targets registered" in str(app.query_one("#status", Static).render())
+        assert app.query_one("#profile", Select).disabled
 
 
-async def test_empty_registry_is_distinct() -> None:
-    app = WorkbenchApp(EmptyTargets())
-    async with app.run_test(size=(80, 24)):
-        assert "No targets configured" in str(app.query_one("#status", Static).render())
-
-
-async def test_keyboard_target_profile_and_help() -> None:
-    app = WorkbenchApp(FixtureTargets())
+async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("down", "enter")
-        assert app.selected_target == Target("sample", "Sample", "/synthetic/sample")
+        assert app.selected_target is not None
+        assert app.selected_target.id == "demo-app"
         select = app.query_one("#profile", Select)
-        select.value = "deep"
-        assert select.value == "deep"
+        assert select.value == "standard"
+        select.value = "pre-commit"
+        assert select.value == "pre-commit"
         await pilot.press("question_mark")
         assert isinstance(app.screen, HelpScreen)
         await pilot.press("escape")
         assert not isinstance(app.screen, HelpScreen)
         await pilot.press("q")
         assert not app.is_running
+
+
+async def test_invalid_manifest_is_not_offered_as_ready(tmp_path: Path) -> None:
+    store, manifest = register_demo(tmp_path)
+    manifest.write_text("schema_version: invalid", encoding="utf-8")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+        assert "Invalid:" in str(app.query_one("#selection", Static).render())
+        assert app.query_one("#profile", Select).disabled
+
+
+def test_changed_identity_requires_registration(tmp_path: Path) -> None:
+    store, manifest = register_demo(tmp_path)
+    manifest.write_text(manifest.read_text().replace("id: demo-app", "id: other"))
+    target = RegistryTargetSource(store).list_targets()[0]
+    assert target.error is not None and "identity changed" in target.error
+
+
+def test_cli_exposes_tui() -> None:
+    result = CliRunner().invoke(cli_app, ["--help"])
+    assert result.exit_code == 0
+    assert "tui" in result.output

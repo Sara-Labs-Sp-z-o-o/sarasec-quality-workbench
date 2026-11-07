@@ -1,7 +1,6 @@
-"""Keyboard-first shell for the workbench.
+"""Keyboard-first interface backed by the shared target registry."""
 
-The target source is injected so presentation remains independent of storage.
-"""
+import sqlite3
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -9,25 +8,37 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Label, ListItem, ListView, Select, Static
 
-from sarasec.tui.models import Target, TargetSource, UnavailableTargetSource
+from sarasec.core.store import StoreError
+from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
+
+
+def safe_text(value: str) -> str:
+    """Keep terminal control characters out of externally supplied text."""
+    return "".join(c if c.isprintable() else "�" for c in value)
 
 
 class HelpScreen(ModalScreen[None]):
     BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("question_mark", "dismiss", "Close")]
     CSS = """
     HelpScreen { align: center middle; }
-    #help { width: 64; height: auto; max-width: 100%; padding: 1 2; border: solid $accent; background: $surface; }
+    #help { width: 64; height: auto; max-width: 100%; padding: 1 2;
+            border: solid $accent; background: $surface; }
     """
 
     def compose(self) -> ComposeResult:
         with Vertical(id="help"):
             yield Static("Help", classes="heading")
-            yield Static("Tab: move focus  |  Arrows: select  |  Enter: choose\nCtrl+P: command palette  |  ?: help  |  Q: quit\n\nTarget selection and profiles are previews. Scanning is not available.")
+            yield Static(
+                "Tab: move focus  |  Arrows: navigate  |  Enter: select\n"
+                "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
+                "Register targets with sarasec targets add <manifest>. "
+                "Profile selection does not run or save a scan."
+            )
 
 
 class WorkbenchApp(App[None]):
     TITLE = "SaraSec Quality Workbench"
-    SUB_TITLE = "Early preview"
+    SUB_TITLE = "Targets"
     BINDINGS = [Binding("q", "quit", "Quit"), Binding("question_mark", "help", "Help")]
     CSS = """
     Screen { layout: vertical; }
@@ -42,7 +53,7 @@ class WorkbenchApp(App[None]):
 
     def __init__(self, target_source: TargetSource | None = None) -> None:
         super().__init__()
-        self.target_source = target_source if target_source is not None else UnavailableTargetSource()
+        self.target_source = target_source if target_source is not None else RegistryTargetSource()
         self.targets: list[Target] = []
         self.selected_target: Target | None = None
 
@@ -53,29 +64,49 @@ class WorkbenchApp(App[None]):
             yield Static("Loading targets…", id="status", markup=False)
             yield ListView(id="targets")
             yield Label("Profile (selection only)", id="profile-label")
-            yield Select([(name.title(), name) for name in ("fast", "standard", "deep")], value="standard", allow_blank=False, id="profile")
-            yield Static("No target selected. Scanning is not available yet.", id="selection", markup=False)
+            yield Select([], allow_blank=True, id="profile", disabled=True)
+            yield Static(
+                "Select a target. Scanning is not available yet.", id="selection", markup=False
+            )
         yield Footer()
 
     def on_mount(self) -> None:
         try:
             self.targets = self.target_source.list_targets()
-        except Exception:
-            self.query_one("#status", Static).update("Unable to load targets. The target registry is not connected or could not be read.")
+        except (OSError, sqlite3.Error, StoreError) as exc:
+            self.query_one("#status", Static).update(
+                f"Unable to load target registry: {safe_text(str(exc))}"
+            )
             return
         if not self.targets:
-            self.query_one("#status", Static).update("No targets configured.")
+            self.query_one("#status", Static).update(
+                "No targets registered. Use sarasec targets add <manifest>."
+            )
             return
         self.query_one("#status", Static).update("Select a target. No scan will be started.")
         target_list = self.query_one("#targets", ListView)
         for target in self.targets:
-            target_list.append(ListItem(Label(f"{target.name} — {target.path}", markup=False)))
+            suffix = " [invalid]" if target.error else ""
+            label = f"{target.id} — {target.repository}{suffix}"
+            target_list.append(ListItem(Label(safe_text(label), markup=False)))
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         index = event.list_view.index
-        if index is not None and index < len(self.targets):
-            self.selected_target = self.targets[index]
-            self.query_one("#selection", Static).update(f"Selected: {self.selected_target.name}. Scanning is not available yet.")
+        if index is None or index >= len(self.targets):
+            return
+        target = self.targets[index]
+        self.selected_target = target
+        profile = self.query_one("#profile", Select)
+        profile.clear()
+        profile.set_options([(safe_text(name), name) for name in target.profiles])
+        profile.disabled = bool(target.error) or not target.profiles
+        if not profile.disabled:
+            profile.value = target.default_profile
+        details = f"{target.id} — {target.manifest_path}"
+        details += (
+            f" | Invalid: {target.error}" if target.error else " | Scan execution unavailable."
+        )
+        self.query_one("#selection", Static).update(safe_text(details))
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())

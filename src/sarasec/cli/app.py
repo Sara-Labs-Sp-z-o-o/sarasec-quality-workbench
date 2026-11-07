@@ -166,3 +166,11 @@ def plan(
     for e in result.entries:
         note = f"  ({e.reason})" if e.reason else ""
         typer.echo(f"  {e.key:<28} {e.mode:<9} {e.status.value}{note}")
+
+
+@app.command()
+def tui() -> None:
+    """Open the terminal interface."""
+    from sarasec.tui.app import WorkbenchApp
+
+    WorkbenchApp().run()
