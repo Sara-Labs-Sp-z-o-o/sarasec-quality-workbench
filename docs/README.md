@@ -1,0 +1,36 @@
+# SaraSec documentation
+
+The repository's [root README](../README.md) is the landing page. This index keeps the technical documentation navigable without creating a second website.
+
+## Start here
+
+1. [Project overview and planned quick start](../README.md) — audience, scope, safety boundaries, and CLI examples.
+2. [Architecture overview](ARCHITECTURE.md) — scan pipeline, typed findings, policies, interfaces and trust boundaries.
+3. [Screenshot and demo protocol](SCREENSHOTS.md) — synthetic fixtures, privacy requirements, filenames and visual QA.
+4. [Contributing](../CONTRIBUTING.md) — review discipline and test expectations.
+
+## Documentation deliverables as implementation progresses
+
+Add these focused guides when their underlying commands have been implemented and tested:
+
+| Guide | Must answer |
+|---|---|
+| Getting started | Windows/Linux install, prerequisites, first safe demo scan, uninstall |
+| Configuration | target manifests, profiles, effective config, toggles, local overrides versus version-controlled CI policy |
+| Scanners and capabilities | which binaries are needed, supported inputs, skipped/unavailable behavior, runtime budgets |
+| CI and baselines | GitHub Actions setup, finding fingerprints, waivers, changed-vs-existing policy, incomplete check handling |
+| Architecture | typed contracts, adapters, runner isolation, SQLite lifecycle, plugin extensibility |
+| Safety and privacy | data classifications, no-source-writes rule, advisory AI sharing, staging test permissions |
+| Troubleshooting | missing scanners, invalid config, unavailable tool, offline behavior, crash/report recovery |
+
+Every guide should use copy-pasteable tested commands, a clear applicability/version statement, and links back to the relevant reference documentation. Do not add dead-end navigation entries for pages that do not yet exist.
+
+## Repository presentation standards
+
+- GitHub root README remains concise: purpose, actual visuals, quick start, high-level architecture and documentation navigation.
+- Capture screenshots from working Textual UI using synthetic data. Never use fabricated images to imply that functionality is complete.
+- Accessibility: alt text, readable screenshot sizes and text captions.
+- CI badges and performance claims appear only after they reflect actual automated runs.
+- Do not publish private security findings or real customer data as examples.
+
+**Private material:** target-specific engineering plans and security audit details are maintained outside this repository. Do not commit them, or unresolved vulnerabilities, here.

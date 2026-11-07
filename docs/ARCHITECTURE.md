@@ -1,0 +1,61 @@
+# Architecture overview
+
+> **Stage:** planned contracts, not yet a claim of a working implementation. This document should evolve alongside tested code.
+
+SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification application** for Python, TypeScript and mixed-language repositories. It uses a CLI for automation, a Textual terminal UI for human operators, and independently launched CI runs.
+
+## Pipeline
+
+```mermaid
+flowchart LR
+  T[Versioned target manifest] --> P[Planner]
+  P --> R[Bounded runner]
+  R --> Q[Quality adapters]
+  R --> S[Security adapters]
+  Q --> N[Normalized findings]
+  S --> N
+  N --> B[Baseline matcher]
+  B --> G[Deterministic policy]
+  G --> O[CLI, TUI, CI, agent briefs]
+  A[Optional AI / PostHog] -. advisory only .-> N
+```
+
+## Core components
+
+| Component | Responsibility | Important boundary |
+|---|---|---|
+| Target registry/configuration | Typed target manifests, profiles, allowed contexts, module modes | Local UI overrides cannot silently alter approved CI policy |
+| Planner | Computes exact check plan and permissions | No implicit production network access |
+| Runner | Controls subprocesses, timeouts, concurrency and cancellation | Scanners cannot modify target source; artifacts are isolated |
+| Quality adapters | Reuse target lint, type, test and coverage checks; add architecture/test-integrity checks | Don't claim ESLint ran if the target's script only runs TypeScript |
+| Security adapters | Secrets, dependencies, SAST, container/IaC, authorized API/DAST checks | Active probes require synthetic targets and explicit scopes |
+| Findings store | Normalized location, evidence, severity, confidence, run ID, tool version | Strip secret values and minimize stored source snippets |
+| Baseline/policy engine | Compare new, existing and regressed findings; evaluate deterministic gates | Tool outages and skipped checks cannot return a passing verdict |
+| Advisory integrations | Optional LLM analysis and runtime signals | Never gate PRs without a verified deterministic rule; external source transfer requires opt-in |
+| CLI / Textual TUI | One shared engine for automation and keyboard-driven workflows | Presentation cannot bypass runner or policy safeguards |
+
+## Key design decisions
+
+- **Portfolio-first, reusable architecture:** configurable targets and scanner adapters; no hardcoded target paths or required SaaS deployment.
+- **Detect, explain, block:** coding agents perform fixes in the target repository. SaraSec never proposes or applies changes directly to source files.
+- **Explainable enforcement:** findings carry precise rule IDs, reproduction or fixture context, source location, baseline relation, and agent-ready acceptance checks.
+- **Local-first hybrid:** tests and scans run locally or inside GitHub Actions independently. A remote coordinator is optional in a later stage, not a prerequisite.
+- **No browser frontend:** the TUI is a Textual program and supports keyboard-only use; there is a plain CLI alternative.
+- **Versioned interfaces:** scanner adapters must declare capabilities, accepted modes, permissions, version and expected artifacts.
+
+## Operator workflow
+
+1. Select a target repository or a bundled demo fixture.
+2. View available checks and choose off, audit or gate where policy permits.
+3. Preview the exact execution plan and any network permissions.
+4. Run a fast/standard/deep profile within limits.
+5. Inspect evidence and baseline changes, then export an agent-ready remediation brief.
+6. Use a coding agent to implement fixes in the target repo; re-run checks and compare.
+
+## CI quality gate semantics
+
+A baseline contains reviewed existing findings. Newly introduced and regressed high-confidence deterministic issues can fail a PR according to versioned policy; existing findings remain visible. Critical exceptions require explicit policy approval. A scanner failure is **incomplete**, not a pass. AI and product telemetry remain advisory.
+
+## Security model
+
+Target source is read-only to the scanning process, except optional explicit writes of configuration/report artifacts outside the target tree. Real secrets are neither included in reports nor sent to cloud AI providers without explicit permission. DAST/fuzzing uses staging or synthetic environments with allowlists, budget caps and safe fixtures. No infrastructure- or runtime-protection claims are inferred from static scan results.
