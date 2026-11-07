@@ -1,0 +1,23 @@
+[project]
+name = "sarasec-quality-workbench"
+version = "0.1.0.dev0"
+description = "A local-first quality workbench for software development"
+requires-python = ">=3.12"
+dependencies = ["textual>=1.0,<2"]
+
+[project.scripts]
+sarasec = "sarasec.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<9", "pytest-asyncio>=0.25,<1"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sarasec"]
