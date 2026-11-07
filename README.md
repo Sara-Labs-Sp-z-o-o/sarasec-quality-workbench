@@ -5,7 +5,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status — specification stage.** The implementation roadmap is defined, but the executable, scanner integrations and Textual interface have not been released. Commands and terminal layouts below are **planned interfaces**, not claims of working software. Real application screenshots will be added as the corresponding features ship.
+> **Project status — early development.** An initial Textual shell is available, but the target registry, scanner integrations and scanning workflows are not implemented. The terminal layout below and the scan commands in the planned quick start are **planned interfaces**. Real application screenshots will be added as the corresponding features ship.
 
 ## Why SaraSec?
 
@@ -64,6 +64,17 @@ Every registered module can be configured independently. A local toggle does **n
 **Actual TUI screenshots are pending implementation.** The initial gallery will show: target selection, all-feature toggles, scan progress, baseline-aware findings, and a detailed agent-ready finding. Screenshots must come from real executions using a synthetic demo repository, not generated illustrations or private data.
 
 See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the corresponding screens are implemented, this section will contain embedded, captioned images from `docs/assets/screenshots/`.
+
+## Try the early terminal shell
+
+With Python 3.12+ and [uv](https://docs.astral.sh/uv/) installed, run from the repository root:
+
+```bash
+uv sync --frozen
+uv run sarasec tui
+```
+
+The shell runs offline. It currently reports that the target registry is unavailable; target data and scanning will arrive with the backend. Use Tab and the arrow keys to navigate, `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. Profile selection is a preview and does not execute checks or save configuration. Run the shell tests with `uv run pytest`.
 
 ## Planned quick start
 
