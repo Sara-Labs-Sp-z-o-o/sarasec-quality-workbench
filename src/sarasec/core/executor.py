@@ -139,6 +139,8 @@ def build_env(spec: CommandSpec, policy: CommandPolicy, workspace: Path) -> dict
 
 
 def _limits(spec: CommandSpec) -> None:  # pragma: no cover - runs in the child
+    if sys.platform == "win32":
+        return
     import resource
 
     if spec.cpu_seconds is not None:
@@ -147,25 +149,29 @@ def _limits(spec: CommandSpec) -> None:  # pragma: no cover - runs in the child
         resource.setrlimit(resource.RLIMIT_FSIZE, (spec.max_file_bytes, spec.max_file_bytes))
 
 
-def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
-    if proc.poll() is not None and not IS_WINDOWS:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
+def _killpg(pid: int, *, hard: bool) -> None:
+    if sys.platform == "win32":
         return
-    if IS_WINDOWS:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL if hard else signal.SIGTERM)
+
+
+def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
+    if sys.platform == "win32":
         subprocess.run(  # noqa: S603
             ["taskkill", "/F", "/T", "/PID", str(proc.pid)],  # noqa: S607
             capture_output=True,
             check=False,
         )
         return
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(proc.pid, signal.SIGTERM)
+    if proc.poll() is not None:
+        _killpg(proc.pid, hard=True)
+        return
+    _killpg(proc.pid, hard=False)
     deadline = time.monotonic() + KILL_GRACE_S
     while time.monotonic() < deadline and proc.poll() is None:
         time.sleep(POLL_INTERVAL_S)
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(proc.pid, signal.SIGKILL)
+    _killpg(proc.pid, hard=True)
 
 
 class _Capture:
@@ -222,8 +228,8 @@ def run_command(
             raise ExecError("workspace must be outside the target checkout")
         env = build_env(spec, policy, workspace)
         kwargs: dict[str, object] = {}
-        if IS_WINDOWS:
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             kwargs["start_new_session"] = True
             if spec.cpu_seconds is not None or spec.max_file_bytes is not None:
@@ -278,9 +284,8 @@ def run_command(
         finally:
             if status is not ExecStatus.COMPLETED or proc.poll() is None:
                 _kill_tree(proc)
-            elif not IS_WINDOWS:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)  # reap stragglers in the group
+            else:
+                _killpg(proc.pid, hard=True)  # reap stragglers in the group
             with contextlib.suppress(Exception):
                 proc.wait(timeout=KILL_GRACE_S)
             for t in threads:
