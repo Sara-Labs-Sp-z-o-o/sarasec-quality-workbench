@@ -21,9 +21,11 @@ from sarasec.config.loader import canonical_json
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import Adapter, AdapterContext
 from sarasec.core.executor import CommandPolicy, ExecError
+from sarasec.core.modules import Mode
 from sarasec.core.planner import Plan, PlanEntry, PlanStatus
 from sarasec.core.snapshot import SnapshotError, snapshot_tree
 from sarasec.findings.models import (
+    Coverage,
     ModuleResult,
     ModuleStatus,
     RunRecord,
@@ -72,12 +74,18 @@ def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> Modul
 
 
 def aggregate_status(modules: tuple[ModuleResult, ...]) -> RunStatus:
-    """Policy evaluation (policy_failed) arrives with the policy engine."""
+    """Policy evaluation (policy_failed) arrives with the policy engine.
+
+    Until then a gate-mode module with findings yields ``incomplete``: the gate was not
+    evaluated, so the run cannot be reported as passed.
+    """
     statuses = {m.status for m in modules}
     if ModuleStatus.CANCELLED in statuses:
         return RunStatus.CANCELLED
     if statuses & {ModuleStatus.ERROR, ModuleStatus.INCOMPLETE}:
         return RunStatus.INCOMPLETE
+    if any(m.status is ModuleStatus.FINDINGS and m.mode == Mode.GATE.value for m in modules):
+        return RunStatus.INCOMPLETE  # an unevaluated gate must never read as passed
     return RunStatus.PASSED
 
 
@@ -120,14 +128,24 @@ def _run_module(
             entry, ModuleStatus.ERROR, "target checkout was modified during the run"
         )
 
-    versions.update(result.scanner_versions)
-    if result.tool_version and entry.engine:
-        versions[entry.engine] = result.tool_version
+    tool_version = redact(result.tool_version, 64) if result.tool_version else None
+    coverage = (
+        Coverage(
+            analyzed=result.coverage.analyzed,
+            unit=redact(result.coverage.unit, 32),
+            detail=redact(result.coverage.detail, 200) if result.coverage.detail else None,
+        )
+        if result.coverage
+        else None
+    )
+    versions.update({redact(k, 64): redact(v, 64) for k, v in result.scanner_versions.items()})
+    if tool_version and entry.engine:
+        versions[entry.engine] = tool_version
     findings = tuple(
         normalize_findings(
             result.findings,
             engine=entry.engine or entry.key,
-            engine_version=result.tool_version,
+            engine_version=tool_version,
             seen_at=clock(),
             advisory=adapter.advisory,
         )
@@ -142,11 +160,13 @@ def _run_module(
     elif result.incomplete_reason:
         status = ModuleStatus.INCOMPLETE
         reason = redact(result.incomplete_reason, 200)
-    elif result.coverage is None or result.coverage.analyzed == 0:
+    elif coverage is None or coverage.analyzed == 0:
         status = ModuleStatus.INCOMPLETE
         reason = "nothing was analyzed; zero findings with zero coverage is not a pass"
     elif findings:
         status = ModuleStatus.FINDINGS
+        if entry.mode == Mode.GATE.value:
+            reason = "gate policy is not evaluated yet; findings cannot be treated as a pass"
     else:
         status = ModuleStatus.PASSED
     return ModuleResult(
@@ -155,8 +175,8 @@ def _run_module(
         mode=entry.mode,
         reason=reason,
         engine=entry.engine,
-        engine_version=result.tool_version,
-        coverage=result.coverage,
+        engine_version=tool_version,
+        coverage=coverage,
         duration_ms=duration_ms,
         findings=findings,
     )

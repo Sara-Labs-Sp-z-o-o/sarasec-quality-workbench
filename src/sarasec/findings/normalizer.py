@@ -69,7 +69,9 @@ def normalize_findings(
             verification = VerificationStatus.UNVERIFIED
         prov = {
             "engine": engine,
-            "source_diagnostic_id": item.source_diagnostic_id,
+            "source_diagnostic_id": (
+                redact(item.source_diagnostic_id, 128) if item.source_diagnostic_id else None
+            ),
             "line": item.span.line_start if item.span else None,
         }
         existing = merged.get(fp)
@@ -99,7 +101,7 @@ def normalize_findings(
                 category=redact(best.category, 64),
                 rule_id=redact(best.rule_id, 128),
                 engine=engine,
-                engine_version=engine_version,
+                engine_version=redact(engine_version, 64) if engine_version else None,
                 severity=best.severity,
                 confidence=entry["confidence"],
                 path=entry["path"],

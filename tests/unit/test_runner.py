@@ -9,10 +9,12 @@ from sarasec.config.loader import load_manifest
 from sarasec.core.adapter import AdapterContext, AdapterResult
 from sarasec.core.executor import CommandPolicy, ExecError
 from sarasec.core.planner import Context, build_plan
-from sarasec.core.runner import execute_plan
+from sarasec.core.runner import aggregate_status, execute_plan
 from sarasec.findings.models import (
     Confidence,
     Coverage,
+    ModuleResult,
+    ModuleStatus,
     RawFinding,
     RunStatus,
     Severity,
@@ -217,3 +219,31 @@ def test_report_digest_is_reproducible(demo_manifest: Path, repo: Path) -> None:
     assert a.report_digest == b.report_digest
     c = run(demo_manifest, repo, [Fake(k, clean) for k in keys])
     assert c.report_digest != a.report_digest
+
+
+def _module(status: ModuleStatus, mode: str) -> ModuleResult:
+    return ModuleResult(key="m", status=status, mode=mode)
+
+
+def test_gate_with_findings_is_never_passed() -> None:
+    assert aggregate_status((_module(ModuleStatus.FINDINGS, "gate"),)) is RunStatus.INCOMPLETE
+
+
+def test_audit_findings_do_not_block_a_pass() -> None:
+    assert aggregate_status((_module(ModuleStatus.FINDINGS, "audit"),)) is RunStatus.PASSED
+
+
+def test_adapter_metadata_is_redacted(demo_manifest: Path, repo: Path) -> None:
+    secret = "ghp_" + "z" * 36
+
+    def fn(ctx: AdapterContext) -> AdapterResult:
+        return AdapterResult(
+            findings=(finding(source_diagnostic_id=secret),),
+            coverage=Coverage(analyzed=1, unit=secret, detail=f"saw {secret}"),
+            tool_version=f"1.0 {secret}",
+            scanner_versions={secret: secret},
+        )
+
+    rec = run(demo_manifest, repo, [Fake("quality.ruff", fn)])
+    assert rec.module_status["quality.ruff"] == "findings"
+    assert secret not in rec.model_dump_json()
