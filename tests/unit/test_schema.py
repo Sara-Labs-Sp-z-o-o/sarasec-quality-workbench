@@ -79,3 +79,13 @@ def test_non_mapping_and_missing_file(tmp_path: Path) -> None:
         load_manifest(p)
     with pytest.raises(ConfigError):
         load_manifest(tmp_path / "absent.yaml")
+
+
+def test_symlink_loop_is_a_config_error(tmp_path: Path) -> None:
+    path = tmp_path / "loop.yaml"
+    try:
+        path.symlink_to(path.name)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is unavailable")
+    with pytest.raises(ConfigError, match="cannot (resolve manifest path|read manifest)"):
+        load_manifest(path)

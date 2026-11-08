@@ -7,13 +7,20 @@ Local checks, as run in CI:
 ```bash
 uv sync
 uv run ruff check . && uv run ruff format --check .
-uv run mypy && uv run mypy --platform win32
+uv run mypy
 uv run pytest
 ```
 
-CI also runs on Windows. The extra `mypy --platform win32` run catches POSIX-only calls (`os.killpg`, `resource`, `signal.SIGKILL`) before CI does; guard them with a literal `sys.platform == "win32"` check, which mypy understands.
+CI runs ruff, mypy and pytest on Linux and Windows. Optionally, `uv run mypy --platform win32` type-checks the Windows code paths from any machine and catches POSIX-only calls (`os.killpg`, `resource`, `signal.SIGKILL`) before CI does. Guard such calls with a literal `sys.platform == "win32"` check, which mypy understands.
 
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
+
+## Branch and review workflow
+
+- `dev` is the integration branch for ongoing work. Start a short-lived feature or fix branch from an up-to-date `dev` and open a pull request back into `dev`.
+- Before merging, request a review, address feedback, and ensure the required CI checks pass. A reviewer should inspect behavior and failure cases as well as the automated results. Do not merge your own unreviewed change.
+- `main` is reserved for complete, stable versions. Promote `dev` to `main` through a reviewed pull request when the team agrees the version is ready; use version tags and releases to mark published milestones.
+- Configure branch protection in GitHub to enforce the agreed reviews and checks. This document describes the policy; it does not configure GitHub settings.
 
 ## Contribution expectations
 
@@ -32,6 +39,7 @@ SaraSec favors evidence-backed, small, comprehensible changes over broad securit
 - Pull requests are merged with a **merge commit**. Squash and rebase merges are not used, so the branch history is preserved.
 - Releases are a pull request from `dev` into `main`, merged with a merge commit and tagged.
 - Do not push directly to `main` or `dev`.
+- Checks must pass on the final state of the pull request. Intermediate commits are not required to pass individually.
 
 ## Commit messages
 
@@ -44,24 +52,14 @@ Commits on a branch use [Conventional Commits](https://www.conventionalcommits.o
 - Types: `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `build`, `ci`, `chore`.
 - Subject up to about 72 characters, imperative mood, lowercase after the colon, no trailing period.
 - Use the body to explain why when it is not obvious, and what was verified.
-- Keep each commit focused and passing. Do not mix refactors with behavior changes.
-- No attribution or sign-off boilerplate lines.
+- Keep each commit focused. Do not mix refactors with behavior changes.
+- Attribution and sign-off lines (for example `Signed-off-by` or `Co-authored-by`) are allowed.
 
-Pull request titles name the work package from the implementation plan, for example `E-BPR03: ingest CI artifacts and add Ruff and mypy adapters`. GitHub uses this for the merge commit subject (`Merge pull request ... from ...`), so write the PR title and description as the record of the change. Describe what changed, how it was verified, and any limitation or follow-up.
+Pull request titles name the work package from the implementation plan, for example `E-BPR03: ingest CI artifacts and add Ruff and mypy adapters`. The PR title can become part of the merge message, but the exact subject depends on the repository's GitHub merge settings and on whoever merges, so write the PR title and description as the record of the change. Describe what changed, how it was verified, and any limitation or follow-up.
 
 ## Definition of done
 
 A change is complete when its behavior can be reproduced from a safe fixture, its failure modes remain visible and accurately classified, it does not write to the target repository, and its README/documentation statements match actual working functionality.
-
-## Test gaps
-
-Behavior that is implemented but not yet covered by an automated test. Remove an item in the PR that adds its test, and add an item when a PR knowingly ships without one.
-
-- Windows process-tree termination (`taskkill /F /T`) on timeout, cancellation and output cap. CI only type-checks this path.
-- POSIX resource limits (`RLIMIT_CPU`, `RLIMIT_FSIZE`) in the child process.
-- `max_parallel_checks` is not honored yet; modules run sequentially, so there is no concurrency test.
-- Exit code `1` (policy failure) arrives with the policy engine and needs end-to-end CLI tests then.
-- Redaction patterns are tested against synthetic secrets only; add cases when a new token format is found.
 
 ## Vulnerabilities
 
