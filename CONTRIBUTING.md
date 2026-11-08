@@ -57,6 +57,13 @@ Commits on a branch use [Conventional Commits](https://www.conventionalcommits.o
 
 Pull request titles name the work package from the implementation plan, for example `E-BPR03: ingest CI artifacts and add Ruff and mypy adapters`. The PR title can become part of the merge message, but the exact subject depends on the repository's GitHub merge settings and on whoever merges, so write the PR title and description as the record of the change. Describe what changed, how it was verified, and any limitation or follow-up.
 
+## Issues, labels and releases
+
+- Use an issue for a meaningful bug, feature or follow-up. Describe the problem, expected outcome and concise acceptance criteria; use synthetic examples and follow the vulnerability-reporting guidance below.
+- Link related issues in PR descriptions. Use `Closes #123` when the PR fully resolves an issue; merging into the default branch closes the linked issue. For partial work, link the issue without a closing keyword.
+- Apply a small number of relevant area and type labels to issues and PRs: `frontend`, `backend`, `security`, `bug`, `enhancement` and `documentation`. Add a priority label only when it helps the team decide what to work on next.
+- Use Git tags and GitHub releases for agreed milestones or releases, not individual PRs. Release notes should summarize the actual changes and known limitations; use genuine screenshots when they help demonstrate implemented functionality.
+
 ## Definition of done
 
 A change is complete when its behavior can be reproduced from a safe fixture, its failure modes remain visible and accurately classified, it does not write to the target repository, and its README/documentation statements match actual working functionality.
