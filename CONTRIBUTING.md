@@ -13,6 +13,13 @@ uv run pytest
 
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
 
+## Branch and review workflow
+
+- `dev` is the integration branch for ongoing work. Start a short-lived feature or fix branch from an up-to-date `dev` and open a pull request back into `dev`.
+- Before merging, request a review, address feedback, and ensure the required CI checks pass. A reviewer should inspect behavior and failure cases as well as the automated results. Do not merge your own unreviewed change.
+- `main` is reserved for complete, stable versions. Promote `dev` to `main` through a reviewed pull request when the team agrees the version is ready; use version tags and releases to mark published milestones.
+- Configure branch protection in GitHub to enforce the agreed reviews and checks. This document describes the policy; it does not configure GitHub settings.
+
 ## Contribution expectations
 
 1. Open a focused issue or describe the observed gap, expected behavior and relevant scanner/configuration version.

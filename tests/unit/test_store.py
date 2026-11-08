@@ -40,8 +40,12 @@ def test_failed_migration_rolls_back() -> None:
 
 def test_register_list_remove(isolated_home: Path) -> None:
     store = Store(isolated_home)
-    store.register_target("a", "o/r", Path("/m.yaml"), "abc")
-    store.register_target("a", "o/r", Path("/m2.yaml"), "def")
+    first_manifest = isolated_home / "m.yaml"
+    second_manifest = isolated_home / "m2.yaml"
+    store.register_target("a", "o/r", first_manifest, "abc")
+    store.register_target("a", "o/r", second_manifest, "def")
     rows = store.list_targets()
-    assert [(r.id, r.manifest_path, r.manifest_digest) for r in rows] == [("a", "/m2.yaml", "def")]
+    assert [(r.id, r.manifest_path, r.manifest_digest) for r in rows] == [
+        ("a", str(second_manifest), "def")
+    ]
     assert store.remove_target("a") and not store.remove_target("a")
