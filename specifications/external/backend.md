@@ -67,6 +67,8 @@ Each target defines `id`, repository identifier, languages, component paths, tru
 
 Precedence: **versioned defaults -> target profile -> explicit local/manual override**. Local overlays must never silently alter CI policy. CI uses an explicit, versioned manifest and records its digest. Local UI edits its own workbench configuration; exporting a manifest into a target repository requires an explicit operator action and normal code review.
 
+Local overrides are stored per target as versioned revisions in the workbench's SQLite store, outside the target repository. An explicit save validates the resulting configuration against the shared schema and atomically records a new, diffable and hashable revision. Rollback restores a selected prior revision as a new revision, preserving history. CLI and TUI use the same effective-configuration service and precedence rules; the same manifest, profile and local override must produce the same effective configuration and plan. CI continues to use its explicit versioned manifest and does not silently consume local overrides.
+
 Configuration stores **references to secrets** (environment variables, OS secret store, CI secret names), never secret contents. Profile examples must use synthetic placeholders.
 
 ### 3.2 Stable execution and findings models
