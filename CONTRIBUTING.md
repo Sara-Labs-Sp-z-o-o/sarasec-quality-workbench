@@ -23,6 +23,30 @@ SaraSec favors evidence-backed, small, comprehensible changes over broad securit
 6. Update CLI help, terminal Help, README and genuine screenshot assets when an operator workflow changes.
 7. Include changes to the affected contracts, documented migration behavior and examples when modifying configuration or findings schemas.
 
+## Branches and merging
+
+- `main` holds stable releases only. `dev` is the integration branch and the default.
+- Work happens on short-lived branches off `dev`, named `feat/<topic>`, `fix/<topic>` or `docs/<topic>`, and lands through a pull request into `dev`.
+- Pull requests are merged with a **merge commit**. Squash and rebase merges are not used, so the branch history is preserved.
+- Releases are a pull request from `dev` into `main`, merged with a merge commit and tagged.
+- Do not push directly to `main` or `dev`.
+
+## Commit messages
+
+Commits on a branch use [Conventional Commits](https://www.conventionalcommits.org/) because they stay in the history:
+
+```text
+<type>(<optional scope>): <imperative summary>
+```
+
+- Types: `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `build`, `ci`, `chore`.
+- Subject up to about 72 characters, imperative mood, lowercase after the colon, no trailing period.
+- Use the body to explain why when it is not obvious, and what was verified.
+- Keep each commit focused and passing. Do not mix refactors with behavior changes.
+- No attribution or sign-off boilerplate lines.
+
+Pull request titles name the work package from the implementation plan, for example `E-BPR03: ingest CI artifacts and add Ruff and mypy adapters`. GitHub uses this for the merge commit subject (`Merge pull request ... from ...`), so write the PR title and description as the record of the change. Describe what changed, how it was verified, and any limitation or follow-up.
+
 ## Definition of done
 
 A change is complete when its behavior can be reproduced from a safe fixture, its failure modes remain visible and accurately classified, it does not write to the target repository, and its README/documentation statements match actual working functionality.
