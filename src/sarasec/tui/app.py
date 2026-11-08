@@ -1,0 +1,114 @@
+"""Keyboard-first interface backed by the shared target registry."""
+
+import sqlite3
+
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Footer, Header, Label, ListItem, ListView, Select, Static
+
+from sarasec.core.store import StoreError
+from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
+
+
+def safe_text(value: str) -> str:
+    """Keep terminal control characters out of externally supplied text."""
+    return "".join(c if c.isprintable() else "�" for c in value)
+
+
+class HelpScreen(ModalScreen[None]):
+    BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("question_mark", "dismiss", "Close")]
+    CSS = """
+    HelpScreen { align: center middle; }
+    #help { width: 64; height: auto; max-width: 100%; padding: 1 2;
+            border: solid $accent; background: $surface; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="help"):
+            yield Static("Help", classes="heading")
+            yield Static(
+                "Tab: move focus  |  Arrows: navigate  |  Enter: select\n"
+                "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
+                "Register targets with sarasec targets add <manifest>. "
+                "Profile selection does not run or save a scan."
+            )
+
+
+class WorkbenchApp(App[None]):
+    TITLE = "SaraSec Quality Workbench"
+    SUB_TITLE = "Targets"
+    BINDINGS = [Binding("q", "quit", "Quit"), Binding("question_mark", "help", "Help")]
+    CSS = """
+    Screen { layout: vertical; }
+    #content { height: 1fr; padding: 1 2; }
+    .heading { text-style: bold; margin-bottom: 1; }
+    #status { height: auto; margin-bottom: 1; }
+    #targets { height: 1fr; min-height: 3; border: solid $primary; }
+    #profile-label { margin-top: 1; }
+    #profile { width: 100%; max-width: 32; }
+    #selection { height: auto; margin-top: 1; }
+    """
+
+    def __init__(self, target_source: TargetSource | None = None) -> None:
+        super().__init__()
+        self.target_source = target_source if target_source is not None else RegistryTargetSource()
+        self.targets: list[Target] = []
+        self.selected_target: Target | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="content"):
+            yield Static("Targets", classes="heading")
+            yield Static("Loading targets…", id="status", markup=False)
+            yield ListView(id="targets")
+            yield Label("Profile (selection only)", id="profile-label")
+            yield Select([("standard", "standard")], allow_blank=False, id="profile", disabled=True)
+            yield Static(
+                "Select a target. Scanning is not available yet.", id="selection", markup=False
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        try:
+            self.targets = self.target_source.list_targets()
+        except (OSError, sqlite3.Error, StoreError) as exc:
+            self.query_one("#status", Static).update(
+                f"Unable to load target registry: {safe_text(str(exc))}"
+            )
+            return
+        if not self.targets:
+            self.query_one("#status", Static).update(
+                "No targets registered. Use sarasec targets add <manifest>."
+            )
+            return
+        self.query_one("#status", Static).update("Select a target. No scan will be started.")
+        target_list = self.query_one("#targets", ListView)
+        for target in self.targets:
+            suffix = " [invalid]" if target.error else ""
+            label = f"{target.id} — {target.repository}{suffix}"
+            target_list.append(ListItem(Label(safe_text(label), markup=False)))
+        target_list.focus()
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        index = event.list_view.index
+        if index is None or index >= len(self.targets):
+            return
+        target = self.targets[index]
+        self.selected_target = target
+        profile = self.query_one("#profile", Select)
+        profile.disabled = bool(target.error) or not target.profiles
+        if not profile.disabled:
+            profile.set_options([(safe_text(name), name) for name in target.profiles])
+            profile.value = target.default_profile
+        details = f"{target.id} — {target.manifest_path}"
+        details += (
+            f" | Invalid: {target.error}" if target.error else " | Scan execution unavailable."
+        )
+        self.query_one("#selection", Static).update(safe_text(details))
+        if not profile.disabled:
+            profile.focus()
+
+    def action_help(self) -> None:
+        self.push_screen(HelpScreen())

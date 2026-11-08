@@ -5,7 +5,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status: early development (E-BPR02).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. **No scanner adapters exist yet**, so `sarasec run` reports every enabled module as `incomplete` rather than pretending a clean result. The Textual interface, baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
+> **Project status: early development (E-BPR02).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. The Textual shell can select registered targets and profiles. **No scanner adapters exist yet**, so `sarasec run` reports every enabled module as `incomplete` rather than pretending a clean result. Baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
 
 ## Why SaraSec?
 
@@ -61,13 +61,13 @@ Every registered module can be configured independently. A local toggle does **n
 
 ## Screenshots
 
-**Actual TUI screenshots are pending implementation.** The initial gallery will show: target selection, all-feature toggles, scan progress, baseline-aware findings, and a detailed agent-ready finding. Screenshots must come from real executions using a synthetic demo repository, not generated illustrations or private data.
+**Actual TUI screenshots are pending capture.** The initial gallery will show: target selection, all-feature toggles, scan progress, baseline-aware findings, and a detailed agent-ready finding. Screenshots must come from real executions using a synthetic demo repository, not generated illustrations or private data.
 
 See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the corresponding screens are implemented, this section will contain embedded, captioned images from `docs/assets/screenshots/`.
 
 ## Quick start
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). Tested on Linux and Windows in CI.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The CI configuration runs checks on Linux and Windows.
 
 **Available now** (validates configuration and prints a plan; runs no scanners and makes no network calls):
 
@@ -81,14 +81,16 @@ uv run sarasec plan --target demo-app --profile fast --dry-run
 uv run sarasec plan --target demo-app --profile standard --json
 uv run sarasec run --target demo-app --repo . --profile fast   # exits 2: no adapters yet
 uv run sarasec runs list
+uv run sarasec tui
 ```
 
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
 
+In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The CLI `plan` command above shows the corresponding dry-run plan. The TUI does not yet launch scans, manage modules, or display findings.
+
 **Planned, not yet executable:**
 
 ```bash
-uv run sarasec tui
 uv run sarasec findings list --target demo-app --new-only
 uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.md
 ```

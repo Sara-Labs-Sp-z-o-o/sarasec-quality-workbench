@@ -273,3 +273,11 @@ def runs_show(
         typer.echo(record.model_dump_json(indent=2))
     else:
         _print_run(record)
+
+
+@app.command()
+def tui() -> None:
+    """Open the terminal interface."""
+    from sarasec.tui.app import WorkbenchApp
+
+    WorkbenchApp().run()

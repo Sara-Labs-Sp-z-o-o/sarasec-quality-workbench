@@ -44,7 +44,10 @@ def manifest_digest(manifest: Manifest) -> str:
 
 
 def load_manifest(path: Path) -> LoadedManifest:
-    path = path.expanduser().resolve()
+    try:
+        path = path.expanduser().resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ConfigError(f"cannot resolve manifest path: {exc}") from exc
     try:
         size = path.stat().st_size
     except OSError as exc:
