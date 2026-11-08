@@ -139,3 +139,80 @@ async def test_command_palette_opens(tmp_path: Path) -> None:
         assert len(app.screen_stack) == 2
         await pilot.press("escape")
         assert len(app.screen_stack) == 1
+
+
+async def test_modules_preview_navigation_and_rollback(tmp_path: Path) -> None:
+    from textual.widgets import DataTable
+
+    from sarasec.tui.modules import DiffScreen, DiscardScreen, ModulesScreen
+
+    store, manifest = register_demo(tmp_path)
+    original = manifest.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        screen = app.screen
+        table = screen.query_one(DataTable)
+        assert table.row_count == len(screen.keys)
+        initial = screen.draft.mode("quality.ruff")[0]
+        await pilot.press("space")
+        assert screen.draft.mode("quality.ruff")[0] != initial
+        assert manifest.read_bytes() == original
+        await pilot.press("d")
+        assert isinstance(app.screen, DiffScreen)
+        await pilot.press("escape")
+        await pilot.press("escape")
+        assert isinstance(app.screen, DiscardScreen)
+        await pilot.press("n")
+        assert isinstance(app.screen, ModulesScreen)
+        await pilot.press("r")
+        assert isinstance(app.screen, DiscardScreen)
+        await pilot.press("y")
+        assert screen.draft.diff() == ""
+        await pilot.press("escape")
+        assert not isinstance(app.screen, ModulesScreen)
+    assert manifest.read_bytes() == original
+
+
+def test_module_draft_respects_schema_modes_and_integrations(demo_manifest: Path) -> None:
+    from sarasec.core.modules import INTEGRATIONS, MODULES
+    from sarasec.tui.modules import ModuleDraft
+
+    draft = ModuleDraft(load_manifest(demo_manifest).manifest)
+    for spec in MODULES:
+        for _ in spec.allowed_modes:
+            draft.cycle(spec.key)
+            assert draft.mode(spec.key)[0] in {mode.value for mode in spec.allowed_modes}
+    for name in INTEGRATIONS:
+        key = f"integrations.{name}"
+        old = draft.mode(key)[0]
+        draft.cycle(key)
+        assert draft.mode(key)[0] != old
+    draft.manifest()
+    draft.reset()
+    assert draft.diff() == ""
+
+
+async def test_modules_search_in_short_terminal(tmp_path: Path) -> None:
+    from textual.widgets import DataTable, Input
+
+    from sarasec.tui.modules import ModulesScreen
+
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        screen = app.screen
+        table = screen.query_one(DataTable)
+        await pilot.pause()
+        assert screen.query_one("#modules-content").region.contains_region(table.region)
+        await pilot.press("slash")
+        assert screen.query_one(Input).has_focus
+        await pilot.press(*"posthog")
+        assert screen.visible_keys == ["signals.posthog"]
+        await pilot.press("tab", "space")
+        assert screen.draft.mode("signals.posthog")[0] == "advisory"
+        await pilot.press("space")
+        assert screen.draft.mode("signals.posthog")[0] == "off"
