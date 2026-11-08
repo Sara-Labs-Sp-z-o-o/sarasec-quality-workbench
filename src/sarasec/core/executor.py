@@ -8,6 +8,7 @@ cancellation, and hard output caps.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import shutil
 import signal
@@ -60,6 +61,9 @@ class CommandPolicy:
 
     allowed_binaries: frozenset[str]
     search_path: str = field(default_factory=lambda: os.environ.get("PATH", os.defpath))
+    # Commands that do not declare ``network=True`` run inside an OS network sandbox, or
+    # are refused when none is available. Disable only for harmless local test commands.
+    isolate_network: bool = True
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,7 @@ class CommandSpec:
     max_output_bytes: int = 1_000_000
     cpu_seconds: int | None = None
     max_file_bytes: int | None = None
+    network: bool = False
     env_passthrough: tuple[str, ...] = ()
     extra_env: Mapping[str, str] = field(default_factory=dict)
 
@@ -136,6 +141,41 @@ def build_env(spec: CommandSpec, policy: CommandPolicy, workspace: Path) -> dict
             env[name] = os.environ[name]
     env.update(spec.extra_env)
     return env
+
+
+_DARWIN_SANDBOX = "/usr/bin/sandbox-exec"
+_DARWIN_PROFILE = "(version 1)(allow default)(deny network*)"
+
+
+def _probe(wrapper: tuple[str, ...]) -> bool:
+    true = shutil.which("true", path="/usr/bin:/bin")
+    if true is None:
+        return False
+    try:
+        done = subprocess.run(  # noqa: S603
+            [*wrapper, true], capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+@functools.lru_cache(maxsize=1)
+def network_isolation_wrapper() -> tuple[str, ...] | None:
+    """Argv prefix that denies all network access to the wrapped command, or None.
+
+    macOS uses sandbox-exec; Linux uses an unprivileged network namespace. The wrapper
+    is verified once by running a trivial command. Windows has no supported mechanism
+    yet, so offline execution is refused there rather than silently unenforced.
+    """
+    candidate: tuple[str, ...] | None = None
+    if sys.platform == "darwin" and Path(_DARWIN_SANDBOX).exists():
+        candidate = (_DARWIN_SANDBOX, "-p", _DARWIN_PROFILE)
+    elif sys.platform.startswith("linux"):
+        unshare = shutil.which("unshare", path="/usr/bin:/bin")
+        if unshare:
+            candidate = (unshare, "--net", "--map-root-user", "--")
+    return candidate if candidate and _probe(candidate) else None
 
 
 def _limits(spec: CommandSpec) -> None:  # pragma: no cover - runs in the child
@@ -220,6 +260,14 @@ def run_command(
     if not cwd.is_dir():
         raise ExecError(f"working directory does not exist: {cwd}")
     binary = resolve_binary(spec.argv[0], policy, cwd)
+    argv = [binary, *spec.argv[1:]]
+    if policy.isolate_network and not spec.network:
+        wrapper = network_isolation_wrapper()
+        if wrapper is None:
+            raise ExecError(
+                "cannot enforce offline execution on this platform; refusing to run the command"
+            )
+        argv = [*wrapper, *argv]
 
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp:
@@ -236,7 +284,7 @@ def run_command(
                 kwargs["preexec_fn"] = lambda: _limits(spec)
         try:
             proc = subprocess.Popen(  # noqa: S603
-                [binary, *spec.argv[1:]],
+                argv,
                 cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,

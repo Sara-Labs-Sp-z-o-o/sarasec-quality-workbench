@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import socket
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from sarasec.core import executor
 from sarasec.core.executor import (
     CommandPolicy,
     CommandSpec,
@@ -22,7 +25,9 @@ POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX behavior"
 
 @pytest.fixture
 def policy() -> CommandPolicy:
-    return CommandPolicy(allowed_binaries=frozenset({PY.name}), search_path=str(PY.parent))
+    return CommandPolicy(
+        allowed_binaries=frozenset({PY.name}), search_path=str(PY.parent), isolate_network=False
+    )
 
 
 @pytest.fixture
@@ -177,6 +182,55 @@ def test_exec_failure_is_failed_to_start(policy: CommandPolicy, target: Path) ->
     exe = bad / "tool"
     exe.write_text("not executable")
     exe.chmod(0o755)
-    pol = CommandPolicy(frozenset({"tool"}), search_path=str(bad))
+    pol = CommandPolicy(frozenset({"tool"}), search_path=str(bad), isolate_network=False)
     r = run_command(CommandSpec(("tool",), target), pol)
     assert r.status is ExecStatus.FAILED_TO_START and not r.ok
+
+
+CONNECT = (
+    "import socket, sys\n"
+    "try:\n"
+    "    socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=3).close()\n"
+    "except OSError:\n"
+    "    sys.exit(7)\n"
+)
+
+
+@pytest.fixture
+def listener() -> Iterator[int]:
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        yield int(srv.getsockname()[1])
+
+
+def connect_spec(target: Path, port: int, **kw: object) -> CommandSpec:
+    return CommandSpec((PY.name, "-c", CONNECT, str(port)), target, **kw)  # type: ignore[arg-type]
+
+
+def test_offline_execution_is_refused_when_no_boundary_exists(
+    target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(executor, "network_isolation_wrapper", lambda: None)
+    pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
+    with pytest.raises(ExecError, match="offline"):
+        run_command(py(target, "print(1)"), pol)
+
+
+def test_explicit_network_commands_do_not_need_the_boundary(
+    target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(executor, "network_isolation_wrapper", lambda: None)
+    pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
+    assert run_command(py(target, "print(1)", network=True), pol).ok
+
+
+@pytest.mark.skipif(
+    executor.network_isolation_wrapper() is None, reason="no network sandbox on this host"
+)
+def test_network_is_blocked_by_default_and_allowed_on_request(target: Path, listener: int) -> None:
+    pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
+    assert run_command(connect_spec(target, listener, network=True), pol).exit_code == 0
+    blocked = run_command(connect_spec(target, listener), pol)
+    assert blocked.status is ExecStatus.COMPLETED
+    assert blocked.exit_code == 7
