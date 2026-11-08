@@ -34,6 +34,18 @@ SaraSec favors evidence-backed, small, comprehensible changes over broad securit
 
 A change is complete when its behavior can be reproduced from a safe fixture, its failure modes remain visible and accurately classified, it does not write to the target repository, and its README/documentation statements match actual working functionality.
 
+## Known limitations and test gaps
+
+Behavior that is implemented but not fully covered by automated tests, and safety boundaries that are not yet preventive. Remove an item in the PR that closes it, and add one when a PR knowingly ships without it.
+
+- Read-only enforcement is detective, not preventive. The runner verifies the target (contents, `.git`, dependency-tree metadata) before and after each module and reports `error` on any change, but a scanner can still write during the run. A write-blocking sandbox or a run against a disposable copy is not implemented.
+- Offline execution uses `sandbox-exec` on macOS and an unprivileged network namespace on Linux. Where neither works (Windows today, or Linux with unprivileged namespaces disabled) commands that do not declare `network=True` are refused. The Linux path is skipped in CI when the runner does not allow it.
+- Windows process-tree cleanup uses a job object attached right after the process starts. A descendant spawned in that gap would not be tracked. Only CI exercises the Windows path.
+- POSIX resource limits (`RLIMIT_CPU`, `RLIMIT_FSIZE`) in the child have no test.
+- `max_parallel_checks` is not honored yet; modules run sequentially, so there is no concurrency test.
+- Gate policy is not evaluated: a gate-mode module with findings makes the run `incomplete`. Exit code `1` and `policy_failed` arrive with the policy engine and need end-to-end CLI tests then.
+- Redaction patterns are tested against synthetic secrets only; add cases when a new token format is found.
+
 ## Vulnerabilities
 
 Do not submit exploitable details, credentials or private target data through a public issue. Use the repository's private vulnerability reporting feature if it is enabled, or coordinate privately with the maintainer before disclosure. The repository should explicitly configure a maintainer-approved reporting channel before its first public release.

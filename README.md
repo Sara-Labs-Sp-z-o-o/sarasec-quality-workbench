@@ -67,7 +67,7 @@ See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the correspon
 
 ## Quick start
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The CI configuration runs checks on Linux and Windows.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The CI configuration runs checks on Linux and Windows. Scanner commands run offline inside an OS network sandbox (macOS and Linux); where none is available, including Windows for now, they are refused rather than run unisolated.
 
 **Available now** (validates configuration and prints a plan; runs no scanners and makes no network calls):
 

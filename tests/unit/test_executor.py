@@ -234,3 +234,29 @@ def test_network_is_blocked_by_default_and_allowed_on_request(target: Path, list
     blocked = run_command(connect_spec(target, listener), pol)
     assert blocked.status is ExecStatus.COMPLETED
     assert blocked.exit_code == 7
+
+
+GRANDCHILD = (
+    "import sys, time\n"
+    "while True:\n"
+    "    open(sys.argv[1], 'w').write(str(time.monotonic_ns()))\n"
+    "    time.sleep(0.05)\n"
+)
+
+
+def test_descendants_do_not_survive_a_normal_parent_exit(
+    policy: CommandPolicy, target: Path, tmp_path: Path
+) -> None:
+    beat = tmp_path / "beat.txt"
+    parent = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {GRANDCHILD!r}, {str(beat)!r}])\n"
+        "time.sleep(1)\n"
+    )
+    r = run_command(py(target, parent, timeout_s=20), policy)
+    assert r.status is ExecStatus.COMPLETED
+    assert beat.exists()
+    time.sleep(0.3)
+    first = beat.read_text()
+    time.sleep(0.5)
+    assert beat.read_text() == first, "grandchild kept running after the command finished"

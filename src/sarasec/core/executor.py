@@ -23,6 +23,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import IO
 
+from sarasec.core.winjob import JobObject
+
 IS_WINDOWS = sys.platform == "win32"
 POLL_INTERVAL_S = 0.02
 KILL_GRACE_S = 2.0
@@ -196,13 +198,29 @@ def _killpg(pid: int, *, hard: bool) -> None:
         os.killpg(pid, signal.SIGKILL if hard else signal.SIGTERM)
 
 
-def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
+def _attach_job(proc: subprocess.Popen[bytes]) -> JobObject | None:
+    """Put a freshly started process into a kill-on-close job (Windows only)."""
+    job = JobObject()
+    try:
+        job.assign(int(getattr(proc, "_handle")))  # noqa: B009
+    except OSError:
+        job.close()
+        if proc.poll() is not None:
+            return None  # already exited; nothing left to track
+        raise
+    return job
+
+
+def _kill_tree(proc: subprocess.Popen[bytes], job: JobObject | None = None) -> None:
     if sys.platform == "win32":
-        subprocess.run(  # noqa: S603
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],  # noqa: S607
-            capture_output=True,
-            check=False,
-        )
+        if job is not None:
+            job.terminate()  # covers descendants even after the parent has exited
+        else:
+            subprocess.run(  # noqa: S603
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],  # noqa: S607
+                capture_output=True,
+                check=False,
+            )
         return
     if proc.poll() is not None:
         _killpg(proc.pid, hard=True)
@@ -304,6 +322,24 @@ def run_command(
                 f"{type(exc).__name__}: {exc.strerror}",
             )
 
+        job: JobObject | None = None
+        if sys.platform == "win32":
+            try:
+                job = _attach_job(proc)
+            except OSError as exc:
+                _kill_tree(proc)
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=KILL_GRACE_S)
+                return ExecResult(
+                    ExecStatus.FAILED_TO_START,
+                    None,
+                    b"",
+                    b"",
+                    time.monotonic() - start,
+                    False,
+                    f"cannot contain the process tree: {exc.strerror}",
+                )
+
         out, err = _Capture(spec.max_output_bytes), _Capture(spec.max_output_bytes)
         threads = [
             threading.Thread(target=out.feed, args=(proc.stdout,), daemon=True),
@@ -327,10 +363,12 @@ def run_command(
                     break
                 time.sleep(POLL_INTERVAL_S)
         except BaseException:
-            _kill_tree(proc)
+            _kill_tree(proc, job)
             raise
         finally:
-            if status is not ExecStatus.COMPLETED or proc.poll() is None:
+            if sys.platform == "win32":
+                _kill_tree(proc, job)  # also reaps descendants after a normal exit
+            elif status is not ExecStatus.COMPLETED or proc.poll() is None:
                 _kill_tree(proc)
             else:
                 _killpg(proc.pid, hard=True)  # reap stragglers in the group
@@ -342,6 +380,8 @@ def run_command(
                 if stream is not None:
                     with contextlib.suppress(Exception):
                         stream.close()
+            if job is not None:
+                job.close()
 
         truncated = out.exceeded.is_set() or err.exceeded.is_set()
         if status is ExecStatus.COMPLETED and truncated:
