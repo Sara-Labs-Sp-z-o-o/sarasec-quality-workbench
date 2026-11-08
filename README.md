@@ -5,7 +5,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status: early development (E-BPR01).** The `sarasec` CLI can validate target manifests, register targets and print a deterministic dry-run plan. Scanner execution, baselines, exports and the Textual interface are **not implemented yet**; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
+> **Project status: early development (E-BPR02).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. **No scanner adapters exist yet**, so `sarasec run` reports every enabled module as `incomplete` rather than pretending a clean result. The Textual interface, baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
 
 ## Why SaraSec?
 
@@ -79,6 +79,8 @@ uv run sarasec targets add examples/targets/demo/sarasec.yaml
 uv run sarasec targets list
 uv run sarasec plan --target demo-app --profile fast --dry-run
 uv run sarasec plan --target demo-app --profile standard --json
+uv run sarasec run --target demo-app --repo . --profile fast   # exits 2: no adapters yet
+uv run sarasec runs list
 ```
 
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
@@ -87,12 +89,11 @@ uv run sarasec plan --target demo-app --profile standard --json
 
 ```bash
 uv run sarasec tui
-uv run sarasec run --target demo-app --profile fast
 uv run sarasec findings list --target demo-app --new-only
 uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.md
 ```
 
-Exit codes: `0` ok, `3` invalid configuration. The remaining codes (`1` policy blocked, `2` incomplete, `130` cancelled) arrive with scan execution.
+Exit codes: `0` complete and passed, `2` required checks incomplete or unavailable, `3` invalid configuration, `130` cancelled. Code `1` (policy blocked) arrives with the policy engine.
 
 Scanner binaries, a bundled demo scan and troubleshooting will be documented when the corresponding adapters ship.
 

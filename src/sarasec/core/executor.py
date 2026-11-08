@@ -1,0 +1,310 @@
+"""Safe subprocess execution (spec section 8).
+
+Fixed argument arrays, no shell, allowlisted binaries, scrubbed environment,
+temp workspace outside the target, process-group termination on timeout or
+cancellation, and hard output caps.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import IO
+
+IS_WINDOWS = sys.platform == "win32"
+POLL_INTERVAL_S = 0.02
+KILL_GRACE_S = 2.0
+PROXY_VARS = frozenset(
+    name.lower()
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "FTP_PROXY",
+        "REQUESTS_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+    )
+)
+_WINDOWS_ENV = ("SYSTEMROOT", "COMSPEC", "PATHEXT")
+
+
+class ExecError(Exception):
+    """The command was refused before anything ran."""
+
+
+class ExecStatus(StrEnum):
+    COMPLETED = "completed"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    OUTPUT_LIMIT = "output_limit"
+    FAILED_TO_START = "failed_to_start"
+
+
+@dataclass(frozen=True)
+class CommandPolicy:
+    """Which binaries may run and where they may be found."""
+
+    allowed_binaries: frozenset[str]
+    search_path: str = field(default_factory=lambda: os.environ.get("PATH", os.defpath))
+
+
+@dataclass(frozen=True)
+class CommandSpec:
+    argv: tuple[str, ...]
+    cwd: Path
+    timeout_s: float = 60.0
+    max_output_bytes: int = 1_000_000
+    cpu_seconds: int | None = None
+    max_file_bytes: int | None = None
+    env_passthrough: tuple[str, ...] = ()
+    extra_env: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ExecResult:
+    status: ExecStatus
+    exit_code: int | None
+    stdout: bytes
+    stderr: bytes
+    duration_s: float
+    truncated: bool
+    detail: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status is ExecStatus.COMPLETED and self.exit_code == 0
+
+
+def safe_path_arg(path: str) -> str:
+    """Prevent a hostile filename such as '-rf' from being parsed as an option."""
+    if "\x00" in path:
+        raise ExecError("path contains NUL")
+    return f"./{path}" if path.startswith("-") else path
+
+
+def resolve_binary(name: str, policy: CommandPolicy, cwd: Path) -> str:
+    if not name or os.sep in name or "/" in name or "\\" in name:
+        raise ExecError(f"binary must be a bare allowlisted name, got {name!r}")
+    if name not in policy.allowed_binaries:
+        raise ExecError(f"binary not allowlisted: {name!r}")
+    found = shutil.which(name, path=policy.search_path)
+    if found is None:
+        raise ExecError(f"binary not found on trusted search path: {name!r}")
+    resolved = Path(found).resolve()
+    root = cwd.resolve()
+    if resolved == root or root in resolved.parents:
+        raise ExecError(f"refusing to run a binary located inside the target: {resolved}")
+    return str(resolved)
+
+
+def build_env(spec: CommandSpec, policy: CommandPolicy, workspace: Path) -> dict[str, str]:
+    env: dict[str, str] = {
+        "PATH": policy.search_path,
+        "HOME": str(workspace),
+        "USERPROFILE": str(workspace),
+        "TMPDIR": str(workspace),
+        "TEMP": str(workspace),
+        "TMP": str(workspace),
+        "LC_ALL": "C.UTF-8" if not IS_WINDOWS else "",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "NO_COLOR": "1",
+    }
+    if IS_WINDOWS:
+        env.pop("LC_ALL")
+        for key in _WINDOWS_ENV:
+            if key in os.environ:
+                env[key] = os.environ[key]
+    for name in (*spec.env_passthrough, *spec.extra_env):
+        if name.lower() in PROXY_VARS:
+            raise ExecError(f"proxy/CA environment variable not permitted: {name}")
+    for name in spec.env_passthrough:
+        if name in os.environ:
+            env[name] = os.environ[name]
+    env.update(spec.extra_env)
+    return env
+
+
+def _limits(spec: CommandSpec) -> None:  # pragma: no cover - runs in the child
+    import resource
+
+    if spec.cpu_seconds is not None:
+        resource.setrlimit(resource.RLIMIT_CPU, (spec.cpu_seconds, spec.cpu_seconds))
+    if spec.max_file_bytes is not None:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (spec.max_file_bytes, spec.max_file_bytes))
+
+
+def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None and not IS_WINDOWS:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        return
+    if IS_WINDOWS:
+        subprocess.run(  # noqa: S603
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],  # noqa: S607
+            capture_output=True,
+            check=False,
+        )
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    deadline = time.monotonic() + KILL_GRACE_S
+    while time.monotonic() < deadline and proc.poll() is None:
+        time.sleep(POLL_INTERVAL_S)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+class _Capture:
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.chunks: list[bytes] = []
+        self.size = 0
+        self.exceeded = threading.Event()
+        self._lock = threading.Lock()
+
+    def feed(self, stream: IO[bytes] | None, chunk_size: int = 65536) -> None:
+        if stream is None:
+            return
+        read = getattr(stream, "read1", None) or stream.read
+        while True:
+            try:
+                data = read(chunk_size)
+            except (OSError, ValueError):
+                return
+            if not data:
+                return
+            with self._lock:
+                room = self.limit - self.size
+                if room > 0:
+                    self.chunks.append(data[:room])
+                    self.size += min(len(data), room)
+                if len(data) > room:
+                    self.exceeded.set()
+
+    def value(self) -> bytes:
+        with self._lock:
+            return b"".join(self.chunks)
+
+
+def run_command(
+    spec: CommandSpec,
+    policy: CommandPolicy,
+    cancel: threading.Event | None = None,
+) -> ExecResult:
+    """Run one allowlisted command. ExecError means refusal; runtime failures are results."""
+    if not spec.argv or any(not isinstance(a, str) or "\x00" in a for a in spec.argv):
+        raise ExecError("argv must be a non-empty sequence of NUL-free strings")
+    if spec.timeout_s <= 0 or spec.max_output_bytes <= 0:
+        raise ExecError("timeout and output cap must be positive")
+    cwd = spec.cwd.resolve()
+    if not cwd.is_dir():
+        raise ExecError(f"working directory does not exist: {cwd}")
+    binary = resolve_binary(spec.argv[0], policy, cwd)
+
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp:
+        workspace = Path(tmp)
+        if cwd == workspace.resolve() or cwd in workspace.resolve().parents:
+            raise ExecError("workspace must be outside the target checkout")
+        env = build_env(spec, policy, workspace)
+        kwargs: dict[str, object] = {}
+        if IS_WINDOWS:
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        else:
+            kwargs["start_new_session"] = True
+            if spec.cpu_seconds is not None or spec.max_file_bytes is not None:
+                kwargs["preexec_fn"] = lambda: _limits(spec)
+        try:
+            proc = subprocess.Popen(  # noqa: S603
+                [binary, *spec.argv[1:]],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                shell=False,
+                **kwargs,  # type: ignore[call-overload]
+            )
+        except OSError as exc:
+            return ExecResult(
+                ExecStatus.FAILED_TO_START,
+                None,
+                b"",
+                b"",
+                time.monotonic() - start,
+                False,
+                f"{type(exc).__name__}: {exc.strerror}",
+            )
+
+        out, err = _Capture(spec.max_output_bytes), _Capture(spec.max_output_bytes)
+        threads = [
+            threading.Thread(target=out.feed, args=(proc.stdout,), daemon=True),
+            threading.Thread(target=err.feed, args=(proc.stderr,), daemon=True),
+        ]
+        for t in threads:
+            t.start()
+
+        status = ExecStatus.COMPLETED
+        deadline = start + spec.timeout_s
+        try:
+            while proc.poll() is None:
+                if cancel is not None and cancel.is_set():
+                    status = ExecStatus.CANCELLED
+                    break
+                if out.exceeded.is_set() or err.exceeded.is_set():
+                    status = ExecStatus.OUTPUT_LIMIT
+                    break
+                if time.monotonic() >= deadline:
+                    status = ExecStatus.TIMEOUT
+                    break
+                time.sleep(POLL_INTERVAL_S)
+        except BaseException:
+            _kill_tree(proc)
+            raise
+        finally:
+            if status is not ExecStatus.COMPLETED or proc.poll() is None:
+                _kill_tree(proc)
+            elif not IS_WINDOWS:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)  # reap stragglers in the group
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=KILL_GRACE_S)
+            for t in threads:
+                t.join(timeout=KILL_GRACE_S)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(Exception):
+                        stream.close()
+
+        truncated = out.exceeded.is_set() or err.exceeded.is_set()
+        if status is ExecStatus.COMPLETED and truncated:
+            status = ExecStatus.OUTPUT_LIMIT
+        return ExecResult(
+            status,
+            proc.returncode if status is ExecStatus.COMPLETED else None,
+            out.value(),
+            err.value(),
+            time.monotonic() - start,
+            truncated,
+        )
+
+
+def argv_of(*parts: str | Sequence[str]) -> tuple[str, ...]:
+    flat: list[str] = []
+    for p in parts:
+        flat.extend([p] if isinstance(p, str) else list(p))
+    return tuple(flat)

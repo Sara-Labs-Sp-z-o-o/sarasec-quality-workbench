@@ -10,9 +10,13 @@ import typer
 
 from sarasec import __version__
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
+from sarasec.core.adapter import Adapter
+from sarasec.core.executor import CommandPolicy
 from sarasec.core.modules import MODULES
 from sarasec.core.planner import Context, PlanError, build_plan
+from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
+from sarasec.findings.models import RunRecord, RunStatus
 
 EXIT_OK = 0
 EXIT_INVALID_CONFIG = 3
@@ -166,3 +170,106 @@ def plan(
     for e in result.entries:
         note = f"  ({e.reason})" if e.reason else ""
         typer.echo(f"  {e.key:<28} {e.mode:<9} {e.status.value}{note}")
+
+
+runs_app = typer.Typer(help="Inspect stored runs.", no_args_is_help=True)
+app.add_typer(runs_app, name="runs")
+
+EXIT_INCOMPLETE = 2
+EXIT_CANCELLED = 130
+
+
+def default_adapters() -> dict[str, Adapter]:
+    """Registered module adapters. None exist yet, so enabled modules report incomplete."""
+    return {}
+
+
+def default_policy() -> CommandPolicy:
+    return CommandPolicy(allowed_binaries=frozenset())
+
+
+@app.command()
+def run(
+    target: TargetOpt = None,
+    manifest: ManifestOpt = None,
+    repo: Annotated[Path, typer.Option("--repo", help="Checkout to analyze (read-only).")] = Path(
+        "."
+    ),
+    profile: Annotated[
+        str | None, typer.Option(help="fast, standard, deep or a custom profile.")
+    ] = None,
+    context: Annotated[Context, typer.Option(help="Execution context.")] = Context.LOCAL,
+    head: Annotated[str | None, typer.Option(help="Head revision to record.")] = None,
+    base: Annotated[str | None, typer.Option(help="Base revision to record.")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON report.")] = False,
+) -> None:
+    """Execute a plan against a checkout and store the report."""
+    loaded = _resolve(target, manifest)
+    if not repo.is_dir():
+        raise _fail(f"--repo is not a directory: {repo}")
+    try:
+        plan_ = build_plan(loaded.manifest, loaded.digest, profile, context)
+        store = Store()
+        store.recover_interrupted()
+        record = execute_plan(
+            plan_,
+            loaded.manifest,
+            repo,
+            default_adapters(),
+            policy=default_policy(),
+            head_sha=head,
+            base_sha=base,
+            on_start=lambda rid, ts: store.begin_run(rid, plan_.target_id, ts),
+        )
+        store.save_run(record)
+    except PlanError as exc:
+        raise _fail(str(exc)) from exc
+    except StoreError as exc:
+        raise _fail(str(exc)) from exc
+    if as_json:
+        typer.echo(record.model_dump_json(indent=2))
+    else:
+        _print_run(record)
+    if record.status is RunStatus.CANCELLED:
+        raise typer.Exit(EXIT_CANCELLED)
+    if record.status is not RunStatus.PASSED:
+        raise typer.Exit(EXIT_INCOMPLETE)
+
+
+def _print_run(record: RunRecord) -> None:
+    typer.echo(f"run {record.run_id}  {record.status.value}  target {record.target_id}")
+    typer.echo(f"profile {record.profile}  report {record.report_digest[:12]}")
+    for m in record.modules:
+        note = f"  ({m.reason})" if m.reason else ""
+        typer.echo(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{note}")
+
+
+@runs_app.command("list")
+def runs_list(target: TargetOpt = None, limit: int = 20) -> None:
+    """List stored runs, newest first."""
+    try:
+        rows = Store().list_runs(target, limit)
+    except StoreError as exc:
+        raise _fail(str(exc)) from exc
+    for run_id, tid, status, started in rows:
+        typer.echo(f"{run_id}\t{tid}\t{status}\t{started}")
+    if not rows:
+        typer.echo("no runs recorded")
+
+
+@runs_app.command("show")
+def runs_show(
+    run_id: str,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show one stored run."""
+    try:
+        record = Store().get_run(run_id)
+    except StoreError as exc:
+        raise _fail(str(exc)) from exc
+    if record is None:
+        raise _fail(f"unknown run {run_id!r}")
+    if as_json:
+        typer.echo(record.model_dump_json(indent=2))
+    else:
+        _print_run(record)

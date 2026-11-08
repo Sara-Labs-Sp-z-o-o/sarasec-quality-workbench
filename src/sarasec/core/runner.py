@@ -1,0 +1,245 @@
+"""Run orchestration: plan -> module results -> run record.
+
+Truthfulness rules enforced here:
+* an enabled module without an adapter is ``incomplete``, never ``passed``
+* zero findings with zero coverage is ``incomplete``, never ``passed``
+* adapter crashes and target modification are ``error``, never ``passed``
+* adapter output is normalized and redacted before it is kept
+"""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sarasec.config.loader import canonical_json
+from sarasec.config.schema import Manifest
+from sarasec.core.adapter import Adapter, AdapterContext
+from sarasec.core.executor import CommandPolicy, ExecError
+from sarasec.core.planner import Plan, PlanEntry, PlanStatus
+from sarasec.core.snapshot import SnapshotError, snapshot_tree
+from sarasec.findings.models import (
+    ModuleResult,
+    ModuleStatus,
+    RunRecord,
+    RunStatus,
+)
+from sarasec.findings.normalizer import normalize_findings
+from sarasec.findings.redaction import redact
+
+Clock = Callable[[], str]
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+def new_run_id() -> str:
+    return uuid.uuid4().hex
+
+
+def compute_report_digest(record_body: dict[str, object]) -> str:
+    """Digest of reproducible content only: no run id and no timestamps."""
+    return hashlib.sha256(canonical_json(record_body).encode("utf-8")).hexdigest()
+
+
+def _stable_body(
+    plan: Plan, modules: tuple[ModuleResult, ...], versions: dict[str, str]
+) -> dict[str, object]:
+    stable_modules = []
+    for m in modules:
+        d = m.model_dump(mode="json", exclude={"duration_ms"})
+        for f in d["findings"]:
+            f.pop("first_seen"), f.pop("last_seen")
+        stable_modules.append(d)
+    return {
+        "plan_digest": plan.digest,
+        "manifest_digest": plan.manifest_digest,
+        "scanner_versions": dict(sorted(versions.items())),
+        "modules": stable_modules,
+    }
+
+
+def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> ModuleResult:
+    return ModuleResult(
+        key=entry.key, status=status, mode=entry.mode, reason=reason, engine=entry.engine
+    )
+
+
+def aggregate_status(modules: tuple[ModuleResult, ...]) -> RunStatus:
+    """Policy evaluation (policy_failed) arrives with the policy engine."""
+    statuses = {m.status for m in modules}
+    if ModuleStatus.CANCELLED in statuses:
+        return RunStatus.CANCELLED
+    if statuses & {ModuleStatus.ERROR, ModuleStatus.INCOMPLETE}:
+        return RunStatus.INCOMPLETE
+    return RunStatus.PASSED
+
+
+def _run_module(
+    entry: PlanEntry,
+    adapter: Adapter,
+    manifest: Manifest,
+    repo_path: Path,
+    cancel: threading.Event,
+    policy: CommandPolicy,
+    clock: Clock,
+    versions: dict[str, str],
+) -> ModuleResult:
+    started = time.monotonic()
+    try:
+        before = snapshot_tree(repo_path)
+    except SnapshotError as exc:
+        return _static_result(
+            entry, ModuleStatus.ERROR, f"cannot verify read-only: {redact(str(exc))}"
+        )
+    ctx = AdapterContext(manifest, repo_path, entry, cancel, policy)
+    try:
+        result = adapter.run(ctx)
+    except ExecError as exc:
+        return _static_result(entry, ModuleStatus.ERROR, f"command refused: {redact(str(exc))}")
+    except Exception as exc:  # adapter crash must not look like a clean scan
+        return _static_result(
+            entry, ModuleStatus.ERROR, f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
+        )
+    duration_ms = int((time.monotonic() - started) * 1000)
+
+    try:
+        after = snapshot_tree(repo_path)
+    except SnapshotError as exc:
+        return _static_result(
+            entry, ModuleStatus.ERROR, f"cannot verify read-only: {redact(str(exc))}"
+        )
+    if before != after:
+        return _static_result(
+            entry, ModuleStatus.ERROR, "target checkout was modified during the run"
+        )
+
+    versions.update(result.scanner_versions)
+    if result.tool_version and entry.engine:
+        versions[entry.engine] = result.tool_version
+    findings = tuple(
+        normalize_findings(
+            result.findings,
+            engine=entry.engine or entry.key,
+            engine_version=result.tool_version,
+            seen_at=clock(),
+            advisory=adapter.advisory,
+        )
+    )
+    reason: str | None = None
+    if cancel.is_set():
+        status = ModuleStatus.CANCELLED
+        reason = "cancelled"
+    elif result.errors:
+        status = ModuleStatus.ERROR
+        reason = "; ".join(redact(e, 200) for e in result.errors[:5])
+    elif result.incomplete_reason:
+        status = ModuleStatus.INCOMPLETE
+        reason = redact(result.incomplete_reason, 200)
+    elif result.coverage is None or result.coverage.analyzed == 0:
+        status = ModuleStatus.INCOMPLETE
+        reason = "nothing was analyzed; zero findings with zero coverage is not a pass"
+    elif findings:
+        status = ModuleStatus.FINDINGS
+    else:
+        status = ModuleStatus.PASSED
+    return ModuleResult(
+        key=entry.key,
+        status=status,
+        mode=entry.mode,
+        reason=reason,
+        engine=entry.engine,
+        engine_version=result.tool_version,
+        coverage=result.coverage,
+        duration_ms=duration_ms,
+        findings=findings,
+    )
+
+
+def execute_plan(
+    plan: Plan,
+    manifest: Manifest,
+    repo_path: Path,
+    adapters: Mapping[str, Adapter],
+    *,
+    policy: CommandPolicy,
+    cancel: threading.Event | None = None,
+    head_sha: str | None = None,
+    base_sha: str | None = None,
+    clock: Clock = utc_now,
+    run_id: str | None = None,
+    on_start: Callable[[str, str], None] | None = None,
+) -> RunRecord:
+    cancel = cancel or threading.Event()
+    run_id = run_id or new_run_id()
+    started_at = clock()
+    if on_start:
+        on_start(run_id, started_at)
+    repo_path = repo_path.resolve()
+    modules: list[ModuleResult] = []
+    versions: dict[str, str] = {}
+
+    try:
+        for entry in plan.entries:
+            if entry.status is PlanStatus.DISABLED:
+                modules.append(
+                    _static_result(entry, ModuleStatus.DISABLED, entry.reason or "disabled")
+                )
+            elif entry.status is PlanStatus.BLOCKED_NETWORK:
+                modules.append(
+                    _static_result(entry, ModuleStatus.SKIPPED, entry.reason or "blocked")
+                )
+            elif entry.status is PlanStatus.NOT_CONFIGURED:
+                modules.append(
+                    _static_result(entry, ModuleStatus.INCOMPLETE, entry.reason or "not configured")
+                )
+            elif cancel.is_set():
+                modules.append(
+                    _static_result(entry, ModuleStatus.CANCELLED, "cancelled before start")
+                )
+            elif (adapter := adapters.get(entry.key)) is None:
+                modules.append(
+                    _static_result(
+                        entry, ModuleStatus.INCOMPLETE, "no adapter installed for this module"
+                    )
+                )
+            else:
+                modules.append(
+                    _run_module(
+                        entry, adapter, manifest, repo_path, cancel, policy, clock, versions
+                    )
+                )
+    except KeyboardInterrupt:
+        cancel.set()
+        done = {m.key for m in modules}
+        for entry in plan.entries:
+            if entry.key not in done:
+                modules.append(_static_result(entry, ModuleStatus.CANCELLED, "interrupted"))
+
+    final = tuple(modules)
+    return RunRecord(
+        run_id=run_id,
+        target_id=plan.target_id,
+        repository=manifest.target.repository,
+        head_sha=head_sha,
+        base_sha=base_sha,
+        context=plan.context.value,
+        profile=plan.profile,
+        status=aggregate_status(final),
+        plan_digest=plan.digest,
+        manifest_digest=plan.manifest_digest,
+        policy_digest=None,
+        ruleset_digest=None,
+        scanner_versions=dict(sorted(versions.items())),
+        started_at=started_at,
+        finished_at=clock(),
+        limits_used={"modules_run": sum(1 for m in final if m.duration_ms or m.coverage)},
+        modules=final,
+        report_digest=compute_report_digest(_stable_body(plan, final, versions)),
+    )
