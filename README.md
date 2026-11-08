@@ -88,6 +88,8 @@ uv run sarasec tui
 
 In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The CLI `plan` command above shows the corresponding dry-run plan. The TUI does not yet launch scans, manage modules, or display findings.
 
+Press `M` after selecting a target to preview its modules and integrations. Use `/` to filter, Tab to return to the list, and Space to cycle the selected mode. `D` shows a diff, `V` validates the draft, and `R` rolls it back. These edits exist only in the current session: they are not saved, do not change CI policy, and are discarded when leaving the screen. Module configuration persistence is not implemented yet.
+
 **Planned, not yet executable:**
 
 ```bash
