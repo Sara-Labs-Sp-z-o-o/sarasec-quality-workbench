@@ -44,7 +44,8 @@ def test_register_list_remove(isolated_home: Path) -> None:
     store.register_target("a", "o/r", Path("/m.yaml"), "abc")
     store.register_target("a", "o/r", Path("/m2.yaml"), "def")
     rows = store.list_targets()
-    assert [(r.id, r.manifest_path, r.manifest_digest) for r in rows] == [("a", "/m2.yaml", "def")]
+    expected = [("a", str(Path("/m2.yaml")), "def")]
+    assert [(r.id, r.manifest_path, r.manifest_digest) for r in rows] == expected
     assert store.remove_target("a") and not store.remove_target("a")
 
 
