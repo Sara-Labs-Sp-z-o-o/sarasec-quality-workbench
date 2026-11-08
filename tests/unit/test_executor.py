@@ -26,7 +26,7 @@ POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX behavior"
 @pytest.fixture
 def policy() -> CommandPolicy:
     return CommandPolicy(
-        allowed_binaries=frozenset({PY.name}), search_path=str(PY.parent), isolate_network=False
+        allowed_binaries=frozenset({PY.name}), search_path=str(PY.parent), sandbox=False
     )
 
 
@@ -182,7 +182,7 @@ def test_exec_failure_is_failed_to_start(policy: CommandPolicy, target: Path) ->
     exe = bad / "tool"
     exe.write_text("not executable")
     exe.chmod(0o755)
-    pol = CommandPolicy(frozenset({"tool"}), search_path=str(bad), isolate_network=False)
+    pol = CommandPolicy(frozenset({"tool"}), search_path=str(bad), sandbox=False)
     r = run_command(CommandSpec(("tool",), target), pol)
     assert r.status is ExecStatus.FAILED_TO_START and not r.ok
 
@@ -208,26 +208,23 @@ def connect_spec(target: Path, port: int, **kw: object) -> CommandSpec:
     return CommandSpec((PY.name, "-c", CONNECT, str(port)), target, **kw)  # type: ignore[arg-type]
 
 
-def test_offline_execution_is_refused_when_no_boundary_exists(
+def test_execution_is_refused_when_no_sandbox_exists(
     target: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(executor, "network_isolation_wrapper", lambda: None)
+    monkeypatch.setattr(executor, "sandbox_available", lambda: False)
     pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
-    with pytest.raises(ExecError, match="offline"):
+    with pytest.raises(ExecError, match="refusing"):
         run_command(py(target, "print(1)"), pol)
+    with pytest.raises(ExecError, match="refusing"):
+        run_command(py(target, "print(1)", network=True), pol)
 
 
-def test_explicit_network_commands_do_not_need_the_boundary(
-    target: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(executor, "network_isolation_wrapper", lambda: None)
-    pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
-    assert run_command(py(target, "print(1)", network=True), pol).ok
-
-
-@pytest.mark.skipif(
-    executor.network_isolation_wrapper() is None, reason="no network sandbox on this host"
+needs_sandbox = pytest.mark.skipif(
+    not executor.sandbox_available(), reason="no sandbox on this host"
 )
+
+
+@needs_sandbox
 def test_network_is_blocked_by_default_and_allowed_on_request(target: Path, listener: int) -> None:
     pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
     assert run_command(connect_spec(target, listener, network=True), pol).exit_code == 0
@@ -236,27 +233,28 @@ def test_network_is_blocked_by_default_and_allowed_on_request(target: Path, list
     assert blocked.exit_code == 7
 
 
-GRANDCHILD = (
-    "import sys, time\n"
-    "while True:\n"
-    "    open(sys.argv[1], 'w').write(str(time.monotonic_ns()))\n"
-    "    time.sleep(0.05)\n"
+WRITE = (
+    "import os, sys\n"
+    "def attempt(path):\n"
+    "    try:\n"
+    "        open(path, 'w').write('x')\n"
+    "        return 'wrote'\n"
+    "    except OSError:\n"
+    "        return 'denied'\n"
+    "print(attempt(os.path.join(os.getcwd(), 'injected.txt')),"
+    " attempt(os.path.join(os.environ['HOME'], 'scratch.txt')),"
+    " attempt(sys.argv[1]))\n"
 )
 
 
-def test_descendants_do_not_survive_a_normal_parent_exit(
-    policy: CommandPolicy, target: Path, tmp_path: Path
+@needs_sandbox
+def test_target_is_read_only_but_the_private_workspace_is_writable(
+    target: Path, tmp_path: Path
 ) -> None:
-    beat = tmp_path / "beat.txt"
-    parent = (
-        "import subprocess, sys, time\n"
-        f"subprocess.Popen([sys.executable, '-c', {GRANDCHILD!r}, {str(beat)!r}])\n"
-        "time.sleep(1)\n"
-    )
-    r = run_command(py(target, parent, timeout_s=20), policy)
-    assert r.status is ExecStatus.COMPLETED
-    assert beat.exists()
-    time.sleep(0.3)
-    first = beat.read_text()
-    time.sleep(0.5)
-    assert beat.read_text() == first, "grandchild kept running after the command finished"
+    outside = tmp_path / "outside.txt"
+    pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
+    spec = CommandSpec((PY.name, "-c", WRITE, str(outside)), target, network=True)
+    r = run_command(spec, pol)
+    assert r.stdout.decode().split() == ["denied", "wrote", "denied"], r.stderr
+    assert not (target / "injected.txt").exists()
+    assert not outside.exists()

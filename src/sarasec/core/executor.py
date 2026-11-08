@@ -63,9 +63,10 @@ class CommandPolicy:
 
     allowed_binaries: frozenset[str]
     search_path: str = field(default_factory=lambda: os.environ.get("PATH", os.defpath))
-    # Commands that do not declare ``network=True`` run inside an OS network sandbox, or
-    # are refused when none is available. Disable only for harmless local test commands.
-    isolate_network: bool = True
+    # Commands run inside an OS sandbox that blocks file writes outside a private workspace
+    # (so the target stays read-only) and, unless ``network=True``, all network access.
+    # They are refused when no sandbox is available. Disable only for harmless test commands.
+    sandbox: bool = True
 
 
 @dataclass(frozen=True)
@@ -146,38 +147,67 @@ def build_env(spec: CommandSpec, policy: CommandPolicy, workspace: Path) -> dict
 
 
 _DARWIN_SANDBOX = "/usr/bin/sandbox-exec"
-_DARWIN_PROFILE = "(version 1)(allow default)(deny network*)"
+_SYSTEM_PATH = "/usr/bin:/bin"
 
 
-def _probe(wrapper: tuple[str, ...]) -> bool:
-    true = shutil.which("true", path="/usr/bin:/bin")
-    if true is None:
-        return False
-    try:
-        done = subprocess.run(  # noqa: S603
-            [*wrapper, true], capture_output=True, timeout=10, check=False, stdin=subprocess.DEVNULL
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+def _darwin_profile(workspace: str, network: bool) -> str:
+    rules = ["(version 1)", "(allow default)"]
+    if not network:
+        rules.append("(deny network*)")
+    rules += [
+        "(deny file-write*)",
+        f'(allow file-write* (subpath "{workspace}") (literal "/dev/null")'
+        ' (literal "/dev/dtracehelper") (regex #"^/dev/tty"))',
+    ]
+    return "".join(rules)
+
+
+def sandbox_wrapper(workspace: Path, network: bool) -> tuple[str, ...] | None:
+    """Argv prefix that blocks file writes outside ``workspace`` (and the network unless
+    ``network``), or None when this host cannot provide it.
+
+    macOS uses sandbox-exec. Linux uses bubblewrap with a read-only view of the whole
+    filesystem and a writable private workspace. Windows has no supported mechanism yet,
+    so confined execution is refused there instead of silently unenforced.
+    """
+    ws = str(workspace.resolve())
+    if sys.platform == "darwin" and Path(_DARWIN_SANDBOX).exists():
+        if '"' in ws or "\\" in ws:
+            return None
+        return (_DARWIN_SANDBOX, "-p", _darwin_profile(ws, network))
+    if sys.platform.startswith("linux"):
+        bwrap = shutil.which("bwrap", path=_SYSTEM_PATH)
+        if bwrap:
+            argv = [bwrap, "--die-with-parent", "--new-session", "--ro-bind", "/", "/"]
+            argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # noqa: S108
+            argv += ["--bind", ws, ws]
+            if not network:
+                argv.append("--unshare-net")
+            return (*argv, "--")
+    return None
 
 
 @functools.lru_cache(maxsize=1)
-def network_isolation_wrapper() -> tuple[str, ...] | None:
-    """Argv prefix that denies all network access to the wrapped command, or None.
-
-    macOS uses sandbox-exec; Linux uses an unprivileged network namespace. The wrapper
-    is verified once by running a trivial command. Windows has no supported mechanism
-    yet, so offline execution is refused there rather than silently unenforced.
-    """
-    candidate: tuple[str, ...] | None = None
-    if sys.platform == "darwin" and Path(_DARWIN_SANDBOX).exists():
-        candidate = (_DARWIN_SANDBOX, "-p", _DARWIN_PROFILE)
-    elif sys.platform.startswith("linux"):
-        unshare = shutil.which("unshare", path="/usr/bin:/bin")
-        if unshare:
-            candidate = (unshare, "--net", "--map-root-user", "--")
-    return candidate if candidate and _probe(candidate) else None
+def sandbox_available() -> bool:
+    """True when a confinement wrapper exists and a trivial command runs inside it."""
+    true = shutil.which("true", path=_SYSTEM_PATH)
+    if true is None:
+        return False
+    with tempfile.TemporaryDirectory(prefix="sarasec-probe-") as tmp:
+        wrapper = sandbox_wrapper(Path(tmp), network=False)
+        if wrapper is None:
+            return False
+        try:
+            done = subprocess.run(  # noqa: S603
+                [*wrapper, true],
+                capture_output=True,
+                timeout=10,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return done.returncode == 0
 
 
 def _limits(spec: CommandSpec) -> None:  # pragma: no cover - runs in the child
@@ -279,19 +309,20 @@ def run_command(
         raise ExecError(f"working directory does not exist: {cwd}")
     binary = resolve_binary(spec.argv[0], policy, cwd)
     argv = [binary, *spec.argv[1:]]
-    if policy.isolate_network and not spec.network:
-        wrapper = network_isolation_wrapper()
-        if wrapper is None:
-            raise ExecError(
-                "cannot enforce offline execution on this platform; refusing to run the command"
-            )
-        argv = [*wrapper, *argv]
 
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp:
         workspace = Path(tmp)
         if cwd == workspace.resolve() or cwd in workspace.resolve().parents:
             raise ExecError("workspace must be outside the target checkout")
+        if policy.sandbox:
+            wrapper = sandbox_wrapper(workspace, spec.network) if sandbox_available() else None
+            if wrapper is None:
+                raise ExecError(
+                    "cannot confine the command (read-only target, offline) on this platform;"
+                    " refusing to run it"
+                )
+            argv = [*wrapper, *argv]
         env = build_env(spec, policy, workspace)
         kwargs: dict[str, object] = {}
         if sys.platform == "win32":
