@@ -8,8 +8,6 @@ from pathlib import Path
 
 # Non-executable tool caches only. Everything else, including .git, is verified.
 DEFAULT_IGNORE = frozenset({".ruff_cache", ".mypy_cache", ".pytest_cache"})
-# Large dependency trees are checked by path, size, mode and mtime rather than content.
-METADATA_ONLY = frozenset({"node_modules", ".venv", "venv"})
 MAX_FILES = 200_000
 MAX_HASHED_TOTAL = 2 * 1024 * 1024 * 1024
 _CHUNK = 1024 * 1024
@@ -35,15 +33,14 @@ def snapshot_tree(
     root: Path,
     *,
     ignore: frozenset[str] = DEFAULT_IGNORE,
-    metadata_only: frozenset[str] = METADATA_ONLY,
 ) -> str:
     """Digest of paths, modes, sizes, mtimes and file contents under root.
 
     Content is hashed so a same-size edit with a restored mtime is still detected.
-    ``.git`` is included. Dependency directories in ``metadata_only`` are compared by
-    metadata instead of content. Symlinks are recorded, never followed. The function
-    fails closed (SnapshotError) when the tree is too large or unreadable, so a run is
-    never reported clean on a tree that could not be verified.
+    ``.git`` and dependency directories are included. Symlinks, including links to
+    directories, are recorded by target and never followed. The function fails closed
+    (SnapshotError) when the tree is too large or unreadable, so a run is never reported
+    clean on a tree that could not be verified.
     """
     root = root.resolve()
     if not root.is_dir():
@@ -54,7 +51,6 @@ def snapshot_tree(
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if d not in ignore)
         base = Path(dirpath)
-        meta_only = any(part in metadata_only for part in base.relative_to(root).parts)
         for name in sorted(filenames):
             count += 1
             if count > MAX_FILES:
@@ -68,7 +64,7 @@ def snapshot_tree(
             record = f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_mode}"
             if path.is_symlink():
                 record += f"\0->{os.readlink(path)}"
-            elif not meta_only:
+            else:
                 file_digest = hashlib.sha256()
                 hashed += _hash_file(path, rel, file_digest)
                 if hashed > MAX_HASHED_TOTAL:
@@ -76,9 +72,9 @@ def snapshot_tree(
                 record += "\0" + file_digest.hexdigest()
             digest.update(record.encode("utf-8", "surrogateescape") + b"\n")
         for d in dirnames:
-            digest.update(
-                f"dir\0{(base / d).relative_to(root).as_posix()}\n".encode(
-                    "utf-8", "surrogateescape"
-                )
-            )
+            dpath = base / d
+            record = f"dir\0{dpath.relative_to(root).as_posix()}"
+            if dpath.is_symlink():
+                record += f"\0->{os.readlink(dpath)}"
+            digest.update(record.encode("utf-8", "surrogateescape") + b"\n")
     return digest.hexdigest()

@@ -54,13 +54,30 @@ def test_git_directory_changes_are_detected(tmp_path: Path) -> None:
     assert snapshot_tree(root) != base
 
 
-def test_dependency_directories_are_checked_by_metadata(tmp_path: Path) -> None:
+def test_dependency_directory_same_size_edit_with_restored_mtime_is_detected(
+    tmp_path: Path,
+) -> None:
     root = make(tmp_path)
     (root / "node_modules" / "pkg").mkdir(parents=True)
     f = root / "node_modules" / "pkg" / "index.js"
-    f.write_text("a")
+    f.write_text("aaaa")
+    st = f.stat()
     base = snapshot_tree(root)
-    f.write_text("longer")
+    f.write_text("bbbb")
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert snapshot_tree(root) != base
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_retargeted_directory_symlink_is_detected(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    (root / "one").mkdir()
+    (root / "two").mkdir()
+    link = root / "link"
+    link.symlink_to(root / "one", target_is_directory=True)
+    base = snapshot_tree(root)
+    link.unlink()
+    link.symlink_to(root / "two", target_is_directory=True)
     assert snapshot_tree(root) != base
 
 
