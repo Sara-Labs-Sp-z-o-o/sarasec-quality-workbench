@@ -216,3 +216,37 @@ async def test_modules_search_in_short_terminal(tmp_path: Path) -> None:
         assert screen.draft.mode("signals.posthog")[0] == "advisory"
         await pilot.press("space")
         assert screen.draft.mode("signals.posthog")[0] == "off"
+
+
+def test_integration_sources_distinguish_defaults_and_explicit_values(demo_manifest: Path) -> None:
+    from sarasec.tui.modules import ModuleDraft
+
+    draft = ModuleDraft(load_manifest(demo_manifest).manifest)
+    assert draft.mode("integrations.ci_artifact_ingest") == ("on", "manifest")
+    assert draft.mode("integrations.github_feedback") == ("off", "default")
+    draft.cycle("integrations.github_feedback")
+    assert draft.mode("integrations.github_feedback") == ("on", "draft")
+    draft.cycle("integrations.github_feedback")
+    assert draft.mode("integrations.github_feedback") == ("off", "default")
+    draft.cycle("integrations.ci_artifact_ingest")
+    assert draft.mode("integrations.ci_artifact_ingest") == ("off", "draft")
+    draft.reset()
+    assert draft.mode("integrations.ci_artifact_ingest") == ("on", "manifest")
+
+
+async def test_integration_network_metadata_is_visible(tmp_path: Path) -> None:
+    from textual.widgets import DataTable
+
+    from sarasec.tui.modules import ModulesScreen
+
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        screen = app.screen
+        table = screen.query_one(DataTable)
+        github = table.get_row_at(screen.visible_keys.index("integrations.github_feedback"))
+        artifacts = table.get_row_at(screen.visible_keys.index("integrations.ci_artifact_ingest"))
+        assert github[2:] == ["default", "yes"]
+        assert artifacts[2:] == ["manifest", "unknown"]

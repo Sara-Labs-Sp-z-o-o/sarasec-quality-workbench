@@ -87,6 +87,11 @@ MODULES_BY_KEY: dict[str, ModuleSpec] = {m.key: m for m in MODULES}
 
 INTEGRATIONS: tuple[str, ...] = ("ci_artifact_ingest", "github_feedback")
 INTEGRATION_DEFAULTS: dict[str, str] = {"ci_artifact_ingest": "on", "github_feedback": "off"}
+# Artifact ingestion may use a local or remote source; no network requirement is known yet.
+INTEGRATION_NETWORK: dict[str, bool | None] = {
+    "ci_artifact_ingest": None,
+    "github_feedback": True,
+}
 
 DEFAULT_PROFILES: dict[str, tuple[str, ...]] = {
     "fast": ("quality.ruff", "quality.mypy", "quality.typescript", "security.secrets"),

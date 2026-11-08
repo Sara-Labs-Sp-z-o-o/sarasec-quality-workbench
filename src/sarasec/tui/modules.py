@@ -14,7 +14,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from sarasec.config.schema import Manifest
-from sarasec.core.modules import INTEGRATIONS, MODULES, MODULES_BY_KEY
+from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
 from sarasec.core.planner import effective_module
 
 
@@ -24,6 +24,7 @@ class ModuleDraft:
     def __init__(self, manifest: Manifest) -> None:
         self.original = manifest.model_dump(mode="json")
         self.data = deepcopy(self.original)
+        self.explicit_integrations = frozenset(manifest.integrations.model_fields_set)
 
     def manifest(self) -> Manifest:
         return Manifest.model_validate(self.data)
@@ -34,7 +35,8 @@ class ModuleDraft:
             name = key.split(".", 1)[1]
             mode = getattr(manifest.integrations, name).mode
             changed = self.data["integrations"][name] != self.original["integrations"][name]
-            return mode, "draft" if changed else "configured"
+            source = "manifest" if name in self.explicit_integrations else "default"
+            return mode, "draft" if changed else source
         spec = MODULES_BY_KEY[key]
         mode, source, _, _ = effective_module(manifest, spec)
         original_checks = self.original["checks"].get(spec.group, {})
@@ -170,7 +172,8 @@ class ModulesScreen(Screen[None]):
             mode, source = self.draft.mode(key)
             spec = MODULES_BY_KEY.get(key)
             if spec is None:
-                network = "n/a"
+                needs_network = INTEGRATION_NETWORK.get(key.split(".", 1)[1])
+                network = "unknown" if needs_network is None else "yes" if needs_network else "no"
             else:
                 _, _, _, provider = effective_module(self.draft.manifest(), spec)
                 network = "yes" if spec.network_active or provider == "cloud" else "no"
