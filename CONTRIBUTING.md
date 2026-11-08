@@ -11,6 +11,8 @@ uv run mypy
 uv run pytest
 ```
 
+CI runs ruff, mypy and pytest on Linux and Windows. Optionally, `uv run mypy --platform win32` type-checks the Windows code paths from any machine and catches POSIX-only calls (`os.killpg`, `resource`, `signal.SIGKILL`) before CI does. Guard such calls with a literal `sys.platform == "win32"` check, which mypy understands.
+
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
 
 ## Branch and review workflow
@@ -29,6 +31,38 @@ SaraSec favors evidence-backed, small, comprehensible changes over broad securit
 5. Never include real project secrets, user data or private security findings in examples, documentation or screenshots.
 6. Update CLI help, terminal Help, README and genuine screenshot assets when an operator workflow changes.
 7. Include changes to the affected contracts, documented migration behavior and examples when modifying configuration or findings schemas.
+
+## Branches and merging
+
+- `main` holds stable releases only. `dev` is the integration branch and the default.
+- Work happens on short-lived branches off `dev`, named `feat/<topic>`, `fix/<topic>` or `docs/<topic>`, and lands through a pull request into `dev`.
+- Pull requests are merged with a **merge commit**. Squash and rebase merges are not used, so the branch history is preserved.
+- Releases are a pull request from `dev` into `main`, merged with a merge commit and tagged.
+- Do not push directly to `main` or `dev`.
+- Checks must pass on the final state of the pull request. Intermediate commits are not required to pass individually.
+
+## Commit messages
+
+Commits on a branch use [Conventional Commits](https://www.conventionalcommits.org/) because they stay in the history:
+
+```text
+<type>(<optional scope>): <imperative summary>
+```
+
+- Types: `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `build`, `ci`, `chore`.
+- Subject up to about 72 characters, imperative mood, lowercase after the colon, no trailing period.
+- Use the body to explain why when it is not obvious, and what was verified.
+- Keep each commit focused. Do not mix refactors with behavior changes.
+- Attribution and sign-off lines (for example `Signed-off-by` or `Co-authored-by`) are allowed.
+
+Pull request titles name the work package from the implementation plan, for example `E-BPR03: ingest CI artifacts and add Ruff and mypy adapters`. The PR title can become part of the merge message, but the exact subject depends on the repository's GitHub merge settings and on whoever merges, so write the PR title and description as the record of the change. Describe what changed, how it was verified, and any limitation or follow-up.
+
+## Issues, labels and releases
+
+- Use an issue for a meaningful bug, feature or follow-up. Describe the problem, expected outcome and concise acceptance criteria; use synthetic examples and follow the vulnerability-reporting guidance below.
+- Link related issues in PR descriptions. Use `Closes #123` when the PR fully resolves an issue; merging into the default branch closes the linked issue. For partial work, link the issue without a closing keyword.
+- Apply a small number of relevant area and type labels to issues and PRs: `frontend`, `backend`, `security`, `bug`, `enhancement` and `documentation`. Add a priority label only when it helps the team decide what to work on next.
+- Use Git tags and GitHub releases for agreed milestones or releases, not individual PRs. Release notes should summarize the actual changes and known limitations; use genuine screenshots when they help demonstrate implemented functionality.
 
 ## Definition of done
 
