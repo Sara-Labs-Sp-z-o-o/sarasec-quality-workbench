@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from collections.abc import Sequence
-from contextlib import closing
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from platformdirs import user_data_dir
@@ -67,7 +68,16 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX findings_fingerprint ON findings (fingerprint);
     """,
+    "ALTER TABLE runs ADD COLUMN lease_until TEXT;",
 )
+
+
+LEASE_S = 60.0
+HEARTBEAT_S = 15.0
+
+
+def _utc_iso(offset_s: float = 0.0) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=offset_s)).isoformat(timespec="seconds")
 
 
 class StoreError(Exception):
@@ -162,9 +172,38 @@ class Store:
     def begin_run(self, run_id: str, target_id: str, started_at: str) -> None:
         with closing(self._connect()) as conn:
             conn.execute(
-                "INSERT INTO runs (run_id, target_id, status, started_at) VALUES (?, ?, ?, ?)",
-                (run_id, target_id, RunStatus.RUNNING.value, started_at),
+                "INSERT INTO runs (run_id, target_id, status, started_at, lease_until)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (run_id, target_id, RunStatus.RUNNING.value, started_at, _utc_iso(LEASE_S)),
             )
+
+    def heartbeat(self, run_id: str) -> None:
+        """Extend the lease of a live run so other invocations do not recover it."""
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "UPDATE runs SET lease_until = ? WHERE run_id = ? AND status = ?",
+                (_utc_iso(LEASE_S), run_id, RunStatus.RUNNING.value),
+            )
+
+    @contextmanager
+    def keep_alive(self, run_id: str, interval_s: float = HEARTBEAT_S) -> Iterator[None]:
+        """Renew the run's lease from a background thread while the run executes."""
+        stop = threading.Event()
+
+        def beat() -> None:
+            while not stop.wait(interval_s):
+                try:
+                    self.heartbeat(run_id)
+                except sqlite3.Error:
+                    continue  # a missed beat only matters if the lease then lapses
+
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=interval_s + 1)
 
     def save_run(self, record: RunRecord) -> None:
         """Persist a finished run atomically (run, module results and findings together)."""
@@ -247,14 +286,20 @@ class Store:
         return [(r[0], r[1], r[2], r[3]) for r in rows]
 
     def recover_interrupted(self) -> int:
-        """Mark runs left in 'running' (crash, power loss) as incomplete."""
+        """Mark 'running' runs whose lease lapsed (crash, power loss) as incomplete.
+
+        A run held by a live process renews its lease, so concurrent invocations never
+        touch it. Runs without a lease (written by an older version) count as abandoned.
+        """
         with closing(self._connect()) as conn:
             return conn.execute(
-                "UPDATE runs SET status = ?, note = ? WHERE status = ?",
+                "UPDATE runs SET status = ?, note = ?"
+                " WHERE status = ? AND (lease_until IS NULL OR lease_until < ?)",
                 (
                     RunStatus.INCOMPLETE.value,
                     "interrupted before completion",
                     RunStatus.RUNNING.value,
+                    _utc_iso(),
                 ),
             ).rowcount
 

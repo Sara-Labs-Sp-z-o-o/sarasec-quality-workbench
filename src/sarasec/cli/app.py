@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
 
@@ -211,17 +212,23 @@ def run(
         plan_ = build_plan(loaded.manifest, loaded.digest, profile, context)
         store = Store()
         store.recover_interrupted()
-        record = execute_plan(
-            plan_,
-            loaded.manifest,
-            repo,
-            default_adapters(),
-            policy=default_policy(),
-            head_sha=head,
-            base_sha=base,
-            on_start=lambda rid, ts: store.begin_run(rid, plan_.target_id, ts),
-        )
-        store.save_run(record)
+        with ExitStack() as leases:
+
+            def on_start(rid: str, ts: str) -> None:
+                store.begin_run(rid, plan_.target_id, ts)
+                leases.enter_context(store.keep_alive(rid))
+
+            record = execute_plan(
+                plan_,
+                loaded.manifest,
+                repo,
+                default_adapters(),
+                policy=default_policy(),
+                head_sha=head,
+                base_sha=base,
+                on_start=on_start,
+            )
+            store.save_run(record)
     except PlanError as exc:
         raise _fail(str(exc)) from exc
     except StoreError as exc:
