@@ -179,7 +179,7 @@ def sandbox_wrapper(workspace: Path, network: bool) -> tuple[str, ...] | None:
         bwrap = shutil.which("bwrap", path=_SYSTEM_PATH)
         if bwrap:
             argv = [bwrap, "--die-with-parent", "--new-session", "--ro-bind", "/", "/"]
-            argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]  # noqa: S108
+            argv += ["--dev", "/dev", "--proc", "/proc"]
             argv += ["--bind", ws, ws]
             if not network:
                 argv.append("--unshare-net")
