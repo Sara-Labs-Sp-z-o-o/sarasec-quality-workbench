@@ -4,7 +4,7 @@ import sqlite3
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Label, ListItem, ListView, Select, Static
 
@@ -59,7 +59,7 @@ class WorkbenchApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with Vertical(id="content"):
+        with VerticalScroll(id="content"):
             yield Static("Targets", classes="heading")
             yield Static("Loading targets…", id="status", markup=False)
             yield ListView(id="targets")
@@ -89,6 +89,7 @@ class WorkbenchApp(App[None]):
             suffix = " [invalid]" if target.error else ""
             label = f"{target.id} — {target.repository}{suffix}"
             target_list.append(ListItem(Label(safe_text(label), markup=False)))
+        target_list.focus()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         index = event.list_view.index
@@ -106,6 +107,8 @@ class WorkbenchApp(App[None]):
             f" | Invalid: {target.error}" if target.error else " | Scan execution unavailable."
         )
         self.query_one("#selection", Static).update(safe_text(details))
+        if not profile.disabled:
+            profile.focus()
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())

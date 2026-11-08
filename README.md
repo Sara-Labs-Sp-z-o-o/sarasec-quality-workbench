@@ -84,7 +84,7 @@ uv run sarasec tui
 
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
 
-In the TUI, use the arrow keys and Enter to select a registered target, then Tab to the profile selector. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The CLI `plan` command above shows the corresponding dry-run plan. The TUI does not yet launch scans, manage modules, or display findings.
+In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The CLI `plan` command above shows the corresponding dry-run plan. The TUI does not yet launch scans, manage modules, or display findings.
 
 **Planned, not yet executable:**
 

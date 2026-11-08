@@ -13,7 +13,7 @@ dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "platformdirs>=4.2",
-    "textual>=1.0,<2",
+    "textual>=6.12,<7",
 ]
 
 [project.scripts]

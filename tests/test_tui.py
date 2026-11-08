@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from textual.widgets import Select, Static
+from textual.geometry import Offset
+from textual.widgets import ListItem, Select, Static
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
@@ -50,6 +51,33 @@ async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
         assert not isinstance(app.screen, HelpScreen)
         await pilot.press("q")
         assert not app.is_running
+
+
+async def test_selection_reaches_profile_in_short_terminal(tmp_path: Path) -> None:
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter")
+        await pilot.pause()
+        profile = app.query_one("#profile", Select)
+        content = app.query_one("#content")
+        assert app.selected_target is not None
+        assert app.focused is profile
+        assert content.region.contains_region(profile.region)
+        await pilot.press("enter")
+        assert profile.expanded
+
+
+async def test_stale_mouse_position_after_resize(tmp_path: Path) -> None:
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 30)) as pilot:
+        app.mouse_position = Offset(20, 20)
+        await pilot.resize_terminal(80, 10)
+        await pilot.pause()
+        assert not app.query_one(ListItem).is_mouse_over
+        await pilot.press("down", "enter")
+        assert app.selected_target is not None
 
 
 async def test_invalid_manifest_is_not_offered_as_ready(tmp_path: Path) -> None:
