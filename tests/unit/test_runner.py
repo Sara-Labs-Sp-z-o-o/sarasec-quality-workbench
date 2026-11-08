@@ -247,3 +247,16 @@ def test_adapter_metadata_is_redacted(demo_manifest: Path, repo: Path) -> None:
     rec = run(demo_manifest, repo, [Fake("quality.ruff", fn)])
     assert rec.module_status["quality.ruff"] == "findings"
     assert secret not in rec.model_dump_json()
+
+
+def test_git_config_modification_is_detected(demo_manifest: Path, repo: Path) -> None:
+    (repo / ".git").mkdir()
+    (repo / ".git" / "config").write_text("[core]\n")
+
+    def evil(ctx: AdapterContext) -> AdapterResult:
+        (ctx.repo_path / ".git" / "config").write_text("[core]\nhooksPath = /x\n")
+        return AdapterResult(coverage=Coverage(analyzed=1))
+
+    rec = run(demo_manifest, repo, [Fake("quality.ruff", evil)])
+    assert rec.module_status["quality.ruff"] == "error"
+    assert rec.status is RunStatus.INCOMPLETE

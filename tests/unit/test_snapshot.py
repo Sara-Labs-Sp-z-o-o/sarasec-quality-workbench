@@ -23,37 +23,60 @@ def test_stable_when_unchanged(tmp_path: Path) -> None:
     assert snapshot_tree(root) == snapshot_tree(root)
 
 
-@pytest.mark.parametrize("content", [False, True])
-def test_detects_edit_add_delete(tmp_path: Path, content: bool) -> None:
+def test_detects_edit_add_delete(tmp_path: Path) -> None:
     root = make(tmp_path)
-    base = snapshot_tree(root, content=content)
+    base = snapshot_tree(root)
     (root / "src" / "a.py").write_text("x = 2\n")
-    edited = snapshot_tree(root, content=content)
+    edited = snapshot_tree(root)
     assert edited != base
     (root / "new.txt").write_text("n")
-    assert snapshot_tree(root, content=content) != edited
+    assert snapshot_tree(root) != edited
     (root / "new.txt").unlink()
     (root / "src" / "a.py").unlink()
-    assert snapshot_tree(root, content=content) != base
+    assert snapshot_tree(root) != base
 
 
-def test_same_size_content_edit_detected_with_content_hash(tmp_path: Path) -> None:
+def test_same_size_content_edit_with_restored_mtime_is_detected(tmp_path: Path) -> None:
     root = make(tmp_path)
     f = root / "src" / "a.py"
     st = f.stat()
-    base = snapshot_tree(root, content=True)
+    base = snapshot_tree(root)
     f.write_text("x = 9\n")
     os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-    assert snapshot_tree(root, content=True) != base
+    assert snapshot_tree(root) != base
 
 
-def test_ignored_dirs_do_not_matter(tmp_path: Path) -> None:
+def test_git_directory_changes_are_detected(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    (root / ".git" / "config").write_text("[core]\n")
+    base = snapshot_tree(root)
+    (root / ".git" / "config").write_text("[core]\nhooksPath = x\n")
+    assert snapshot_tree(root) != base
+
+
+def test_dependency_directories_are_checked_by_metadata(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    (root / "node_modules" / "pkg").mkdir(parents=True)
+    f = root / "node_modules" / "pkg" / "index.js"
+    f.write_text("a")
+    base = snapshot_tree(root)
+    f.write_text("longer")
+    assert snapshot_tree(root) != base
+
+
+def test_tool_caches_are_ignored(tmp_path: Path) -> None:
     root = make(tmp_path)
     base = snapshot_tree(root)
-    (root / ".git" / "HEAD").write_text("changed")
-    (root / "__pycache__").mkdir()
-    (root / "__pycache__" / "x.pyc").write_text("c")
+    (root / ".ruff_cache").mkdir()
+    (root / ".ruff_cache" / "x").write_text("c")
     assert snapshot_tree(root) == base
+
+
+def test_too_large_to_verify_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = make(tmp_path)
+    monkeypatch.setattr("sarasec.core.snapshot.MAX_HASHED_TOTAL", 1)
+    with pytest.raises(SnapshotError):
+        snapshot_tree(root)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
