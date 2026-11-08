@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from textual.geometry import Offset
 from textual.widgets import ListItem, Select, Static
 from typer.testing import CliRunner
@@ -87,6 +88,26 @@ async def test_invalid_manifest_is_not_offered_as_ready(tmp_path: Path) -> None:
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("down", "enter")
         assert "Invalid:" in str(app.query_one("#selection", Static).render())
+        assert app.query_one("#profile", Select).disabled
+
+
+@pytest.mark.parametrize("error", [RuntimeError("symlink loop"), OSError("resolution failed")])
+async def test_manifest_resolution_failure_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    store, manifest = register_demo(tmp_path)
+    original_resolve = Path.resolve
+
+    def resolve(path: Path, strict: bool = False) -> Path:
+        if path == manifest:
+            raise error
+        return original_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter")
+        assert "cannot resolve manifest path" in str(app.query_one("#selection", Static).render())
         assert app.query_one("#profile", Select).disabled
 
 
