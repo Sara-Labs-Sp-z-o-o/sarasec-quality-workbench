@@ -8,6 +8,7 @@ The repository's [root README](../README.md) is the landing page. This index kee
 2. [Architecture overview](ARCHITECTURE.md) — scan pipeline, typed findings, policies, interfaces and trust boundaries.
 3. [Screenshot and demo protocol](SCREENSHOTS.md) — synthetic fixtures, privacy requirements, filenames and visual QA.
 4. [Contributing](../CONTRIBUTING.md) — review discipline and test expectations.
+5. [Plugin standard](PLUGIN_STANDARD.md) — proposed contract for independently versioned checks, trust boundaries, lifecycle and conformance. Not implemented yet.
 
 ## Documentation deliverables as implementation progresses
 
