@@ -159,12 +159,13 @@ sarasec-quality-workbench/
 
 - [Documentation index](docs/README.md) — where to start and how the docs are organized
 - [Architecture overview](docs/ARCHITECTURE.md) — core packages, scanner execution, policy and privacy boundaries
+- [Plugin standard](docs/PLUGIN_STANDARD.md) — proposed interface and safety requirements for optional independently distributed checks
 - [Contribution guidelines](CONTRIBUTING.md) — review expectations and reproducible changes
 - [Screenshot and demo capture guide](docs/SCREENSHOTS.md) — genuine, sanitized images and repeatable demo data
 
 ## Roadmap and contribution
 
-The implementation starts with a working CLI/configuration engine, then the terminal module manager, deterministic scanner adapters and baseline-aware CI integration. More expensive testing and AI assistance are optional add-ons with explicit safety controls. See the two engineering specifications for the full PR sequence.
+The implementation starts with a working CLI/configuration engine and bounded runner, followed by a minimal plugin host and registry, deterministic scanner adapters and baseline-aware CI integration. The planned milestones also verify plugin results across CLI, TUI and CI. More expensive testing, independently distributed plugins and AI assistance are optional add-ons with explicit safety controls. See the two engineering specifications for the full PR sequence.
 
 The detailed engineering implementation plans are maintained in a separate planning bundle and should be reviewed before publishing sensitive target-specific material. This is a **portfolio-first engineering tool** with reusable architecture. It is designed to be genuinely useful across repositories, without introducing premature SaaS billing, tenants or a promotional website.
 

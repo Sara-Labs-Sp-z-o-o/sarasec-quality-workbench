@@ -34,6 +34,8 @@ flowchart LR
 | Advisory integrations | Optional LLM analysis and runtime signals | Never gate PRs without a verified deterministic rule; external source transfer requires opt-in |
 | CLI / Textual TUI | One shared engine for automation and keyboard-driven workflows | Presentation cannot bypass runner or policy safeguards |
 
+The proposed [plugin standard](PLUGIN_STANDARD.md) defines how separately distributed adapters register checks with the shared engine. The plugin host and protocol are not implemented yet; installing a plugin will not itself grant permissions or change CI policy.
+
 ## Key design decisions
 
 - **Portfolio-first, reusable architecture:** configurable targets and scanner adapters; no hardcoded target paths or required SaaS deployment.
