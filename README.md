@@ -11,7 +11,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 AI-generated code can look plausible while introducing broken assumptions, weak tests, unsafe authorization, unnecessary complexity or subtle regressions. SaraSec is designed to give developers one reproducible place to verify that code **before it is merged**.
 
-It combines existing linters, type checkers, tests and security scanners; normalizes their results; compares them with an approved baseline; and prepares evidence that a coding agent can use to fix the issue. **SaraSec does not rewrite target code.**
+The planned core coordinates verification, normalizes findings, compares them with an approved baseline and prepares evidence for a coding agent. Plugins integrate existing linters, type checkers, tests and security scanners. A default bundle will offer common checks; optional plugins will cover additional stacks. **SaraSec does not rewrite target code.**
 
 | Verify | Investigate | Control |
 |---|---|---|
@@ -22,8 +22,8 @@ It combines existing linters, type checkers, tests and security scanners; normal
 ```mermaid
 flowchart TB
     R[Local repository or CI checkout] --> P[Planner + target configuration]
-    P --> Q[Quality checks]
-    P --> S[Security checks]
+    P --> Q[Quality plugins]
+    P --> S[Security plugins]
     P --> A[Optional advisory AI / PostHog signals]
     Q --> F[Normalized findings + evidence]
     S --> F
@@ -118,7 +118,7 @@ AI recommendations and PostHog signals are advisory; they can be copied into an 
 
 ## Modular scanner stack
 
-The planned baseline is built around tools with existing ecosystems, not a custom AI security oracle:
+The planned default bundle uses first-party plugins around tools with existing ecosystems. Additional packages can be installed separately. Each check is independently configurable, and bundled plugins use the same host contract and policy as external plugins:
 
 | Focus | Planned adapter examples |
 |---|---|
@@ -137,11 +137,12 @@ sarasec-quality-workbench/
 ├── pyproject.toml
 ├── src/sarasec/
 │   ├── core/              # planner, runner, schema and policy
-│   ├── adapters/          # independent quality/security/AI modules
+│   ├── plugins/           # registry and shared host contracts
 │   ├── findings/          # normalized evidence and exports
 │   ├── cli/               # automation-facing commands
 │   └── tui/               # Textual console
 ├── tests/                 # synthetic fixtures and contract tests
+├── plugins/               # separately packaged first-party plugin bundle
 ├── docs/                  # guides and real TUI screenshots
 └── CONTRIBUTING.md        # development and review conventions
 ```
@@ -165,7 +166,7 @@ sarasec-quality-workbench/
 
 ## Roadmap and contribution
 
-The implementation starts with a working CLI/configuration engine and bounded runner, followed by a minimal plugin host and registry, deterministic scanner adapters and baseline-aware CI integration. The planned milestones also verify plugin results across CLI, TUI and CI. More expensive testing, independently distributed plugins and AI assistance are optional add-ons with explicit safety controls. See the two engineering specifications for the full PR sequence.
+The implementation starts with the CLI/configuration engine and bounded runner, followed by a minimal plugin host, a default bundle of scanner plugins and baseline-aware CI integration. The planned milestones verify bundled and independent plugin results across CLI, TUI and CI. More expensive testing, independently distributed plugins and AI assistance are optional add-ons with explicit safety controls. See the two engineering specifications for the full PR sequence.
 
 The detailed engineering implementation plans are maintained in a separate planning bundle and should be reviewed before publishing sensitive target-specific material. This is a **portfolio-first engineering tool** with reusable architecture. It is designed to be genuinely useful across repositories, without introducing premature SaaS billing, tenants or a promotional website.
 

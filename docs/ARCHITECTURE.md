@@ -2,7 +2,7 @@
 
 > **Stage:** planned contracts, not yet a claim of a working implementation. This document should evolve alongside tested code.
 
-SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification application** for Python, TypeScript and mixed-language repositories. It uses a CLI for automation, a Textual terminal UI for human operators, and independently launched CI runs.
+SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. Python and TypeScript support is planned through a default plugin bundle, while independently distributed packs add other stacks.
 
 ## Pipeline
 
@@ -10,8 +10,8 @@ SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only ve
 flowchart LR
   T[Versioned target manifest] --> P[Planner]
   P --> R[Bounded runner]
-  R --> Q[Quality adapters]
-  R --> S[Security adapters]
+  R --> Q[Quality plugins]
+  R --> S[Security plugins]
   Q --> N[Normalized findings]
   S --> N
   N --> B[Baseline matcher]
@@ -27,8 +27,9 @@ flowchart LR
 | Target registry/configuration | Typed target manifests, profiles, allowed contexts, module modes | Local UI overrides cannot silently alter approved CI policy |
 | Planner | Computes exact check plan and permissions | No implicit production network access |
 | Runner | Controls subprocesses, timeouts, concurrency and cancellation | Scanners cannot modify target source; artifacts are isolated |
-| Quality adapters | Reuse target lint, type, test and coverage checks; add architecture/test-integrity checks | Don't claim ESLint ran if the target's script only runs TypeScript |
-| Security adapters | Secrets, dependencies, SAST, container/IaC, authorized API/DAST checks | Active probes require synthetic targets and explicit scopes |
+| Plugin registry / default bundle | Registers bundled and optional independent check descriptors | The same host contract, permissions and policy apply to all plugins |
+| Quality plugins | Reuse target lint, type, test and coverage checks; add architecture/test-integrity checks | Don't claim ESLint ran if the target's script only runs TypeScript |
+| Security plugins | Secrets, dependencies, SAST, container/IaC, authorized API/DAST checks | Active probes require synthetic targets and explicit scopes |
 | Findings store | Normalized location, evidence, severity, confidence, run ID, tool version | Strip secret values and minimize stored source snippets |
 | Baseline/policy engine | Compare new, existing and regressed findings; evaluate deterministic gates | Tool outages and skipped checks cannot return a passing verdict |
 | Advisory integrations | Optional LLM analysis and runtime signals | Never gate PRs without a verified deterministic rule; external source transfer requires opt-in |
@@ -44,6 +45,7 @@ The proposed [plugin standard](PLUGIN_STANDARD.md) defines how separately distri
 - **Local-first hybrid:** tests and scans run locally or inside GitHub Actions independently. A remote coordinator is optional in a later stage, not a prerequisite.
 - **No browser frontend:** the TUI is a Textual program and supports keyboard-only use; there is a plain CLI alternative.
 - **Versioned interfaces:** scanner adapters must declare capabilities, accepted modes, permissions, version and expected artifacts.
+- **Plugin-first checks:** the default bundle is an optional distribution of first-party plugins; the core owns execution and verdicts, while each plugin supplies checks without a private policy engine.
 
 ## Operator workflow
 
