@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -233,6 +235,32 @@ def test_network_is_blocked_by_default_and_allowed_on_request(target: Path, list
     assert blocked.exit_code == 7
 
 
+GRANDCHILD = (
+    "import sys, time\n"
+    "while True:\n"
+    "    open(sys.argv[1], 'w').write(str(time.monotonic_ns()))\n"
+    "    time.sleep(0.05)\n"
+)
+
+
+def test_descendants_do_not_survive_a_normal_parent_exit(
+    policy: CommandPolicy, target: Path, tmp_path: Path
+) -> None:
+    beat = tmp_path / "beat.txt"
+    parent = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {GRANDCHILD!r}, {str(beat)!r}])\n"
+        "time.sleep(1)\n"
+    )
+    r = run_command(py(target, parent, timeout_s=20), policy)
+    assert r.status is ExecStatus.COMPLETED
+    assert beat.exists()
+    time.sleep(0.3)
+    first = beat.read_text()
+    time.sleep(0.5)
+    assert beat.read_text() == first, "grandchild kept running after the command finished"
+
+
 WRITE = (
     "import os, sys\n"
     "def attempt(path):\n"
@@ -258,3 +286,54 @@ def test_target_is_read_only_but_the_private_workspace_is_writable(
     assert r.stdout.decode().split() == ["denied", "wrote", "denied"], r.stderr
     assert not (target / "injected.txt").exists()
     assert not outside.exists()
+
+
+UNIX_CONNECT = (
+    "import socket, sys\n"
+    "try:\n"
+    "    c = socket.socket(socket.AF_UNIX)\n"
+    "    c.connect(sys.argv[1])\n"
+    "    print(c.recv(16).decode())\n"
+    "except OSError:\n"
+    "    print('denied')\n"
+)
+
+
+@needs_sandbox
+def test_offline_command_cannot_reach_a_host_unix_socket(target: Path) -> None:
+    sock_dir = Path(tempfile.mkdtemp(prefix="sarasec-sock-", dir="/tmp"))
+    path = sock_dir / "s"
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen(4)
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            conn.sendall(b"reached")
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
+        spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target)
+        blocked = run_command(spec, pol)
+        assert blocked.stdout.decode().strip() == "denied", blocked.stderr
+        if sys.platform != "win32":
+            open_spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target, network=True)
+            reached = run_command(open_spec, pol)
+            assert reached.stdout.decode().strip() == "reached", reached.stderr
+    finally:
+        server.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+def test_seccomp_filter_is_well_formed() -> None:
+    assert executor.seccomp_unix_socket_filter("x86_64")
+    assert executor.seccomp_unix_socket_filter("aarch64")
+    assert executor.seccomp_unix_socket_filter("riscv64") is None
+    blob = executor.seccomp_unix_socket_filter("x86_64")
+    assert blob is not None and len(blob) % 8 == 0

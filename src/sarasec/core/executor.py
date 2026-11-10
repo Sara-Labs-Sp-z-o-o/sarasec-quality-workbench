@@ -10,8 +10,10 @@ from __future__ import annotations
 import contextlib
 import functools
 import os
+import platform
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -162,7 +164,71 @@ def _darwin_profile(workspace: str, network: bool) -> str:
     return "".join(rules)
 
 
-def sandbox_wrapper(workspace: Path, network: bool) -> tuple[str, ...] | None:
+# Classic BPF that makes socket(AF_UNIX, ...) and io_uring_setup fail with EACCES. With the
+# network namespace unshared this closes the remaining route to host services: pathname Unix
+# sockets on the read-only host filesystem. socketpair() stays allowed (no filesystem path).
+_SECCOMP_ARCH = {
+    "x86_64": (0xC000003E, 41, 425),  # AUDIT_ARCH_X86_64, socket, io_uring_setup
+    "amd64": (0xC000003E, 41, 425),
+    "aarch64": (0xC00000B7, 198, 425),  # AUDIT_ARCH_AARCH64
+    "arm64": (0xC00000B7, 198, 425),
+}
+_BPF_LD_W_ABS = 0x20
+_BPF_JEQ_K = 0x15
+_BPF_JSET_K = 0x45
+_BPF_RET_K = 0x06
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_SECCOMP_RET_EACCES = 0x00050000 | 13
+_AF_UNIX = 1
+_X32_SYSCALL_BIT = 0x40000000
+
+
+def seccomp_unix_socket_filter(machine: str | None = None) -> bytes | None:
+    """Seccomp-BPF program denying AF_UNIX socket creation, or None on unsupported CPUs."""
+    entry = _SECCOMP_ARCH.get((machine or platform.machine()).lower())
+    if entry is None:
+        return None
+    audit_arch, nr_socket, nr_uring = entry
+    program = [
+        (_BPF_LD_W_ABS, 0, 0, 4),  # 0: arch
+        (_BPF_JEQ_K, 0, 8, audit_arch),  # 1: foreign ABI -> deny
+        (_BPF_LD_W_ABS, 0, 0, 0),  # 2: syscall number
+        (_BPF_JSET_K, 6, 0, _X32_SYSCALL_BIT),  # 3: x32 ABI -> deny
+        (_BPF_JEQ_K, 2, 0, nr_socket),  # 4: socket -> inspect domain
+        (_BPF_JEQ_K, 4, 0, nr_uring),  # 5: io_uring can open sockets -> deny
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW),  # 6
+        (_BPF_LD_W_ABS, 0, 0, 16),  # 7: arg0 (domain), low word
+        (_BPF_JEQ_K, 1, 0, _AF_UNIX),  # 8: AF_UNIX -> deny
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW),  # 9
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_EACCES),  # 10: deny
+    ]
+    return b"".join(struct.pack("=HBBI", *ins) for ins in program)
+
+
+def _seccomp_file() -> IO[bytes] | None:
+    blob = seccomp_unix_socket_filter()
+    if blob is None:
+        return None
+    handle = tempfile.TemporaryFile()  # noqa: SIM115 - closed by the caller
+    handle.write(blob)
+    handle.flush()
+    handle.seek(0)
+    return handle
+
+
+def _open_seccomp(stack: contextlib.ExitStack) -> int | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    handle = _seccomp_file()
+    if handle is None:
+        return None
+    stack.enter_context(handle)
+    return handle.fileno()
+
+
+def sandbox_wrapper(
+    workspace: Path, network: bool, seccomp_fd: int | None = None
+) -> tuple[str, ...] | None:
     """Argv prefix that blocks file writes outside ``workspace`` (and the network unless
     ``network``), or None when this host cannot provide it.
 
@@ -182,7 +248,9 @@ def sandbox_wrapper(workspace: Path, network: bool) -> tuple[str, ...] | None:
             argv += ["--dev", "/dev", "--proc", "/proc"]
             argv += ["--bind", ws, ws]
             if not network:
-                argv.append("--unshare-net")
+                if seccomp_fd is None:
+                    return None
+                argv += ["--unshare-net", "--seccomp", str(seccomp_fd)]
             return (*argv, "--")
     return None
 
@@ -194,19 +262,22 @@ def sandbox_available() -> bool:
     if true is None:
         return False
     with tempfile.TemporaryDirectory(prefix="sarasec-probe-") as tmp:
-        wrapper = sandbox_wrapper(Path(tmp), network=False)
-        if wrapper is None:
-            return False
-        try:
-            done = subprocess.run(  # noqa: S603
-                [*wrapper, true],
-                capture_output=True,
-                timeout=10,
-                check=False,
-                stdin=subprocess.DEVNULL,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
+        with contextlib.ExitStack() as stack:
+            fd = _open_seccomp(stack)
+            wrapper = sandbox_wrapper(Path(tmp), network=False, seccomp_fd=fd)
+            if wrapper is None:
+                return False
+            try:
+                done = subprocess.run(  # noqa: S603
+                    [*wrapper, true],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    pass_fds=() if fd is None else (fd,),
+                )
+            except (OSError, subprocess.SubprocessError):
+                return False
     return done.returncode == 0
 
 
@@ -311,12 +382,17 @@ def run_command(
     argv = [binary, *spec.argv[1:]]
 
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp, contextlib.ExitStack() as stack:
         workspace = Path(tmp)
         if cwd == workspace.resolve() or cwd in workspace.resolve().parents:
             raise ExecError("workspace must be outside the target checkout")
+        pass_fds: tuple[int, ...] = ()
         if policy.sandbox:
-            wrapper = sandbox_wrapper(workspace, spec.network) if sandbox_available() else None
+            wrapper = None
+            if sandbox_available():
+                fd = None if spec.network else _open_seccomp(stack)
+                wrapper = sandbox_wrapper(workspace, spec.network, seccomp_fd=fd)
+                pass_fds = () if fd is None else (fd,)
             if wrapper is None:
                 raise ExecError(
                     "cannot confine the command (read-only target, offline) on this platform;"
@@ -340,6 +416,7 @@ def run_command(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 shell=False,
+                pass_fds=pass_fds,
                 **kwargs,  # type: ignore[call-overload]
             )
         except OSError as exc:

@@ -96,6 +96,23 @@ def test_too_large_to_verify_fails_closed(tmp_path: Path, monkeypatch: pytest.Mo
         snapshot_tree(root)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="permission bits are not enforced on Windows or for root",
+)
+def test_unreadable_directory_fails_closed(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    locked = root / "src" / "locked"
+    locked.mkdir()
+    (locked / "secret.py").write_text("x")
+    locked.chmod(0)
+    try:
+        with pytest.raises(SnapshotError, match="locked"):
+            snapshot_tree(root)
+    finally:
+        locked.chmod(0o755)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_symlinks_are_recorded_not_followed(tmp_path: Path) -> None:
     root = make(tmp_path)

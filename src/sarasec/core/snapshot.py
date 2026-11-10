@@ -48,7 +48,12 @@ def snapshot_tree(
     digest = hashlib.sha256()
     count = 0
     hashed = 0
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+
+    def fail(exc: OSError) -> None:
+        name = exc.filename if isinstance(exc.filename, str) else str(root)
+        raise SnapshotError(f"cannot traverse {name}: {exc.strerror}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=fail):
         dirnames[:] = sorted(d for d in dirnames if d not in ignore)
         base = Path(dirpath)
         for name in sorted(filenames):
