@@ -5,7 +5,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status: early development (E-BPR01).** The `sarasec` CLI can validate target manifests, register targets and print a deterministic dry-run plan. The Textual shell can select registered targets and profiles. Scanner execution, baselines and exports are **not implemented yet**; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
+> **Project status: early development (E-BPR02).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. The Textual shell can select registered targets and profiles. **No scanner adapters exist yet**, so `sarasec run` reports every enabled module as `incomplete` rather than pretending a clean result. Baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
 
 ## Why SaraSec?
 
@@ -67,7 +67,7 @@ See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the correspon
 
 ## Quick start
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The CI configuration runs checks on Linux and Windows.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The CI configuration runs checks on Linux and Windows. Scanner commands run inside an OS sandbox that keeps the target read-only and blocks the network (`sandbox-exec` on macOS, bubblewrap on Linux); where none is available, including Windows for now, they are refused rather than run unconfined.
 
 **Available now** (validates configuration and prints a plan; runs no scanners and makes no network calls):
 
@@ -79,6 +79,8 @@ uv run sarasec targets add examples/targets/demo/sarasec.yaml
 uv run sarasec targets list
 uv run sarasec plan --target demo-app --profile fast --dry-run
 uv run sarasec plan --target demo-app --profile standard --json
+uv run sarasec run --target demo-app --repo . --profile fast   # exits 2: no adapters yet
+uv run sarasec runs list
 uv run sarasec tui
 ```
 
@@ -91,12 +93,11 @@ Press `M` after selecting a target to preview its modules and integrations. Use 
 **Planned, not yet executable:**
 
 ```bash
-uv run sarasec run --target demo-app --profile fast
 uv run sarasec findings list --target demo-app --new-only
 uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.md
 ```
 
-Exit codes: `0` ok, `3` invalid configuration. The remaining codes (`1` policy blocked, `2` incomplete, `130` cancelled) arrive with scan execution.
+Exit codes: `0` complete and passed, `2` required checks incomplete or unavailable, `3` invalid configuration, `130` cancelled. Code `1` (policy blocked) arrives with the policy engine.
 
 Scanner binaries, a bundled demo scan and troubleshooting will be documented when the corresponding adapters ship.
 

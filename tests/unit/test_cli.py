@@ -54,3 +54,50 @@ def test_no_dry_run_is_refused(demo_manifest: Path) -> None:
 def test_modules_lists_everything() -> None:
     r = runner.invoke(app, ["config", "modules"])
     assert "security.dast" in r.output and "signals.posthog" in r.output
+
+
+def test_run_without_adapters_is_incomplete_exit_2(demo_manifest: Path, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("x = 1\n")
+    r = runner.invoke(
+        app, ["run", "--manifest", str(demo_manifest), "--repo", str(repo), "--profile", "fast"]
+    )
+    assert r.exit_code == 2
+    assert "no adapter installed" in r.output
+    assert (repo / "a.py").read_text() == "x = 1\n"
+    assert sorted(p.name for p in repo.iterdir()) == ["a.py"]
+
+
+def test_run_is_stored_and_listed(demo_manifest: Path, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert runner.invoke(app, ["targets", "add", str(demo_manifest)]).exit_code == 0
+    r = runner.invoke(app, ["run", "--target", "demo-app", "--repo", str(repo), "--json"])
+    assert r.exit_code == 2
+    run_id = json.loads(r.output)["run_id"]
+    listing = runner.invoke(app, ["runs", "list", "--target", "demo-app"])
+    assert run_id in listing.output and "incomplete" in listing.output
+    shown = runner.invoke(app, ["runs", "show", run_id, "--json"])
+    assert json.loads(shown.output)["run_id"] == run_id
+    assert runner.invoke(app, ["runs", "show", "nope"]).exit_code == 3
+
+
+def test_run_rejects_missing_repo(demo_manifest: Path, tmp_path: Path) -> None:
+    r = runner.invoke(
+        app, ["run", "--manifest", str(demo_manifest), "--repo", str(tmp_path / "absent")]
+    )
+    assert r.exit_code == 3
+
+
+def test_run_with_everything_disabled_passes_exit_0(tmp_path: Path) -> None:
+    m = tmp_path / "m.yaml"
+    m.write_text(
+        "schema_version: 1\ntarget: {id: t1, repository: o/r, languages: [python]}\n"
+        "profiles: {none: [security.dast]}\n",
+        encoding="utf-8",
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    r = runner.invoke(app, ["run", "--manifest", str(m), "--repo", str(repo), "--profile", "none"])
+    assert r.exit_code == 0
