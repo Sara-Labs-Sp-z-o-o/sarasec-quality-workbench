@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -408,3 +410,82 @@ def test_detached_grandchild_dies_with_a_timed_out_command(target: Path) -> None
     while _processes_with(marker) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _processes_with(marker), "a setsid() grandchild survived the timeout"
+
+
+def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_exit_is_detected_without_reaping_the_leader() -> None:
+    if sys.platform == "win32":
+        pytest.skip("process groups are POSIX-only")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603
+    watch = executor._ExitWatch(proc)
+    try:
+        assert _wait_until(watch.exited)
+        assert proc.returncode is None, "exit detection must not reap the leader"
+        assert watch.group_reserved
+        os.kill(proc.pid, 0)  # the zombie still holds its PID, so the group ID is reserved
+    finally:
+        watch.close()
+        proc.wait()
+    assert not watch.group_reserved
+
+
+def test_exit_before_the_watch_starts_is_still_detected_unreaped() -> None:
+    if sys.platform == "win32":
+        pytest.skip("process groups are POSIX-only")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603
+    time.sleep(0.5)  # let it exit; nothing has reaped it
+    watch = executor._ExitWatch(proc)
+    try:
+        assert watch.exited()
+        assert proc.returncode is None
+    finally:
+        watch.close()
+        proc.wait()
+
+
+def test_stragglers_are_signalled_only_while_the_leader_is_unreaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("process groups are POSIX-only")
+    sent: list[tuple[int, int]] = []
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)  # noqa: S603
+    watch = executor._ExitWatch(proc)
+    try:
+        assert _wait_until(watch.exited)
+        monkeypatch.setattr("os.killpg", lambda pid, sig: sent.append((pid, sig)))
+        executor._kill_stragglers(watch)
+        assert sent == [(proc.pid, signal.SIGKILL)]
+        proc.wait()  # reaped: the PID and group ID may now be reused
+        sent.clear()
+        executor._kill_stragglers(watch)
+        assert sent == [], "a reaped leader's group must never be signalled"
+    finally:
+        watch.close()
+        proc.poll()
+
+
+def test_fallback_that_must_reap_never_signals_the_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("process groups are POSIX-only")
+    sent: list[tuple[int, int]] = []
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)  # noqa: S603
+    watch = executor._ExitWatch(proc)
+    watch.close()  # no kqueue
+    monkeypatch.delattr("os.waitid", raising=False)  # and no waitid
+    monkeypatch.setattr("sys.platform", "unknown-unix")
+    assert _wait_until(watch.exited)
+    assert proc.returncode is not None, "without a non-reaping wait the leader is reaped"
+    monkeypatch.setattr("os.killpg", lambda pid, sig: sent.append((pid, sig)))
+    executor._kill_stragglers(watch)
+    assert sent == []

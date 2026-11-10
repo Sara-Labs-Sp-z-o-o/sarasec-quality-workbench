@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import platform
+import select
 import shutil
 import signal
 import struct
@@ -330,31 +331,82 @@ def _killpg(pid: int, *, hard: bool) -> None:
         os.killpg(pid, signal.SIGKILL if hard else signal.SIGTERM)
 
 
-def _exited(proc: subprocess.Popen[bytes]) -> bool:
-    """Whether the leader exited, leaving it unreaped where the platform allows.
+class _ExitWatch:
+    """Detect the leader's exit without reaping it.
 
     An unreaped (zombie) leader keeps its PID, and so the process-group ID, reserved:
-    signalling the group afterwards can never hit an unrelated, recycled group.
+    signalling the group cannot reach an unrelated, recycled group. Linux uses
+    ``waitid(WNOWAIT)``. macOS has no ``os.waitid`` and uses a kqueue ``NOTE_EXIT`` event.
+    Elsewhere ``poll()`` must reap the leader, and the group is then no longer signalled.
     """
-    if sys.platform != "win32" and proc.returncode is None and hasattr(os, "waitid"):
-        try:
-            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-        except ChildProcessError:
-            pass
-    return proc.poll() is not None
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self.proc = proc
+        self._done = False
+        self._kq: object | None = None
+        if sys.platform == "darwin":
+            kq = select.kqueue()
+            event = select.kevent(
+                proc.pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                fflags=select.KQ_NOTE_EXIT,
+            )
+            try:
+                kq.control([event], 0, 0)
+            except ProcessLookupError:
+                kq.close()
+                self._done = True  # exited before registration; still unreaped
+            except OSError:
+                kq.close()
+            else:
+                self._kq = kq
+
+    @property
+    def group_reserved(self) -> bool:
+        """Whether the process-group ID provably still belongs to this run."""
+        return self.proc.returncode is None  # the leader has not been reaped
+
+    def exited(self) -> bool:
+        if self._done or self.proc.returncode is not None:
+            return True
+        if sys.platform == "win32":
+            return self.proc.poll() is not None
+        if sys.platform == "darwin":
+            if self._kq is not None:
+                assert isinstance(self._kq, select.kqueue)
+                try:
+                    fired = bool(self._kq.control(None, 1, 0))
+                except OSError:
+                    fired = self.proc.poll() is not None
+                if fired:
+                    self._done = True
+                    self.close()
+                return self._done
+        elif hasattr(os, "waitid"):
+            try:
+                options = os.WEXITED | os.WNOHANG | os.WNOWAIT
+                self._done = os.waitid(os.P_PID, self.proc.pid, options) is not None
+                return self._done
+            except ChildProcessError:
+                pass
+        return self.proc.poll() is not None
+
+    def close(self) -> None:
+        if sys.platform == "darwin" and isinstance(self._kq, select.kqueue):
+            self._kq.close()
+        self._kq = None
 
 
-def _kill_stragglers(proc: subprocess.Popen[bytes]) -> None:
-    """SIGKILL whatever is left in the group after the leader exited."""
-    if sys.platform == "win32":
+def _kill_stragglers(watch: _ExitWatch) -> None:
+    """SIGKILL whatever is left in the group after the leader exited.
+
+    Only while the leader is unreaped: once it has been reaped its PID and group ID may
+    already belong to an unrelated process, so the group is left alone.
+    """
+    if sys.platform == "win32" or not watch.group_reserved:
         return
-    if proc.returncode is not None:
-        # Leader already reaped (no waitid): only a non-empty group keeps its ID reserved.
-        try:
-            os.killpg(proc.pid, 0)
-        except (ProcessLookupError, PermissionError):
-            return
-    _killpg(proc.pid, hard=True)
+    _killpg(watch.proc.pid, hard=True)
 
 
 def _attach_job(proc: subprocess.Popen[bytes]) -> JobObject | None:
@@ -370,7 +422,8 @@ def _attach_job(proc: subprocess.Popen[bytes]) -> JobObject | None:
     return job
 
 
-def _kill_tree(proc: subprocess.Popen[bytes], job: JobObject | None = None) -> None:
+def _kill_tree(watch: _ExitWatch, job: JobObject | None = None) -> None:
+    proc = watch.proc
     if sys.platform == "win32":
         if job is not None:
             job.terminate()  # covers descendants even after the parent has exited
@@ -381,14 +434,14 @@ def _kill_tree(proc: subprocess.Popen[bytes], job: JobObject | None = None) -> N
                 check=False,
             )
         return
-    if _exited(proc):
-        _kill_stragglers(proc)
+    if watch.exited():
+        _kill_stragglers(watch)
         return
     _killpg(proc.pid, hard=False)
     deadline = time.monotonic() + KILL_GRACE_S
-    while time.monotonic() < deadline and not _exited(proc):
+    while time.monotonic() < deadline and not watch.exited():
         time.sleep(POLL_INTERVAL_S)
-    _kill_stragglers(proc)
+    _kill_stragglers(watch)
 
 
 class _Capture:
@@ -488,12 +541,14 @@ def run_command(
                 f"{type(exc).__name__}: {exc.strerror}",
             )
 
+        watch = _ExitWatch(proc)
+        stack.callback(watch.close)
         job: JobObject | None = None
         if sys.platform == "win32":
             try:
                 job = _attach_job(proc)
             except OSError as exc:
-                _kill_tree(proc)
+                _kill_tree(watch)
                 with contextlib.suppress(Exception):
                     proc.wait(timeout=KILL_GRACE_S)
                 return ExecResult(
@@ -517,7 +572,7 @@ def run_command(
         status = ExecStatus.COMPLETED
         deadline = start + spec.timeout_s
         try:
-            while not _exited(proc):
+            while not watch.exited():
                 if cancel is not None and cancel.is_set():
                     status = ExecStatus.CANCELLED
                     break
@@ -529,15 +584,15 @@ def run_command(
                     break
                 time.sleep(POLL_INTERVAL_S)
         except BaseException:
-            _kill_tree(proc, job)
+            _kill_tree(watch, job)
             raise
         finally:
             if sys.platform == "win32":
-                _kill_tree(proc, job)  # also reaps descendants after a normal exit
-            elif status is not ExecStatus.COMPLETED or not _exited(proc):
-                _kill_tree(proc)
+                _kill_tree(watch, job)  # also reaps descendants after a normal exit
+            elif status is not ExecStatus.COMPLETED or not watch.exited():
+                _kill_tree(watch)
             else:
-                _kill_stragglers(proc)
+                _kill_stragglers(watch)
             with contextlib.suppress(Exception):
                 proc.wait(timeout=KILL_GRACE_S)
             for t in threads:
