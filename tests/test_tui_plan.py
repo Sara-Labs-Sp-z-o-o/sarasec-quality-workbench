@@ -81,7 +81,10 @@ async def test_plan_uses_selected_profile_and_leaves_files_unchanged(tmp_path: P
         assert len(table.columns) == 2
         scroll = app.screen.query_one("#plan-content", VerticalScroll)
         await pilot.press("end")
-        await pilot.pause()
+        for _ in range(30):
+            if scroll.scroll_y == scroll.max_scroll_y:
+                break
+            await pilot.pause(0.1)
         assert scroll.max_scroll_y > 0
         assert scroll.scroll_y == scroll.max_scroll_y
         assert "Execution" in app.export_screenshot()
