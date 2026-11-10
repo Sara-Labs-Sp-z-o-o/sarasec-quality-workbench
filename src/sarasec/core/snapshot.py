@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from pathlib import Path
 
 # Non-executable tool caches only. Everything else, including .git, is verified.
@@ -37,8 +38,9 @@ def snapshot_tree(
     """Digest of paths, modes, sizes, mtimes and file contents under root.
 
     Content is hashed so a same-size edit with a restored mtime is still detected.
-    ``.git`` and dependency directories are included. Symlinks, including links to
-    directories, are recorded by target and never followed. The function fails closed
+    ``.git`` and dependency directories are included. Special files (pipes, sockets, devices)
+    are refused rather than opened, since reading one can block forever. Symlinks, including
+    links to directories, are recorded by target and never followed. The function fails closed
     (SnapshotError) when the tree is too large or unreadable, so a run is never reported
     clean on a tree that could not be verified.
     """
@@ -66,6 +68,8 @@ def snapshot_tree(
                 st = path.lstat()
             except OSError as exc:
                 raise SnapshotError(f"cannot stat {rel}: {exc.strerror}") from exc
+            if not stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+                raise SnapshotError(f"cannot verify special file {rel} (pipe, socket or device)")
             record = f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_mode}"
             if path.is_symlink():
                 record += f"\0->{os.readlink(path)}"

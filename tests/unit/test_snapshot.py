@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,27 @@ def test_unreadable_directory_fails_closed(tmp_path: Path) -> None:
             snapshot_tree(root)
     finally:
         locked.chmod(0o755)
+
+
+def test_special_files_fail_closed_without_blocking(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("FIFOs are POSIX only")
+    root = make(tmp_path)
+    os.mkfifo(root / "src" / "pipe")
+    outcome: list[object] = []
+
+    def run() -> None:
+        try:
+            outcome.append(snapshot_tree(root))
+        except SnapshotError as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "snapshot_tree blocked on a FIFO"
+    assert isinstance(outcome[0], SnapshotError)
+    assert "pipe" in str(outcome[0])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
