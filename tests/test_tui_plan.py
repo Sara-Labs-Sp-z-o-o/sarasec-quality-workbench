@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 from rich.console import Console
+from rich.table import Table
+from textual.containers import VerticalScroll
 from textual.widgets import Select, Static
 
 from sarasec.config.loader import load_manifest
@@ -75,6 +77,18 @@ async def test_plan_uses_selected_profile_and_leaves_files_unchanged(tmp_path: P
         assert isinstance(app.screen, PlanScreen)
         loaded = load_manifest(path)
         assert app.screen.plan == build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL)
+        table = next(item for item in app.screen.preview.renderables if isinstance(item, Table))
+        assert len(table.columns) == 2
+        scroll = app.screen.query_one("#plan-content", VerticalScroll)
+        await pilot.press("end")
+        await pilot.pause()
+        assert scroll.max_scroll_y > 0
+        assert scroll.scroll_y == scroll.max_scroll_y
+        assert "Execution" in app.export_screenshot()
+        await pilot.resize_terminal(120, 24)
+        await pilot.pause()
+        table = next(item for item in app.screen.preview.renderables if isinstance(item, Table))
+        assert len(table.columns) == 4
         await pilot.press("escape")
         assert not isinstance(app.screen, PlanScreen)
     assert path.read_bytes() == before
@@ -100,3 +114,14 @@ async def test_plan_refuses_stale_profile(tmp_path: Path) -> None:
         await pilot.press("p")
         assert not isinstance(app.screen, PlanScreen)
         assert "unknown profile" in str(app.query_one("#selection", Static).render())
+
+
+async def test_plan_refuses_manifest_that_becomes_invalid(tmp_path: Path) -> None:
+    store, path = registered_target(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+        path.write_text("not: [valid yaml", encoding="utf-8")
+        await pilot.press("p")
+        assert not isinstance(app.screen, PlanScreen)
+        assert "Cannot open plan:" in str(app.query_one("#selection", Static).render())
