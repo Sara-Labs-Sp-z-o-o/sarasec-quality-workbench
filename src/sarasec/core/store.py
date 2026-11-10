@@ -69,6 +69,28 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX findings_fingerprint ON findings (fingerprint);
     """,
     "ALTER TABLE runs ADD COLUMN lease_until TEXT;",
+    """
+    CREATE TABLE plugins (
+        plugin_id TEXT PRIMARY KEY,
+        plugin_version TEXT NOT NULL,
+        package_digest TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        descriptor_json TEXT NOT NULL,
+        registered_at TEXT NOT NULL
+    );
+    CREATE TABLE plugin_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        plugin_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        from_version TEXT,
+        to_version TEXT,
+        package_digest TEXT,
+        host_api TEXT NOT NULL,
+        note TEXT,
+        at TEXT NOT NULL
+    );
+    CREATE INDEX plugin_events_plugin ON plugin_events (plugin_id, id);
+    """,
 )
 
 
@@ -107,6 +129,28 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[str] = MIGRATIONS) ->
             conn.execute("ROLLBACK")
             raise
     return len(migrations)
+
+
+@dataclass(frozen=True)
+class StoredPlugin:
+    plugin_id: str
+    plugin_version: str
+    package_digest: str
+    source_path: str
+    descriptor_json: str
+    registered_at: str
+
+
+@dataclass(frozen=True)
+class PluginEvent:
+    plugin_id: str
+    action: str
+    from_version: str | None
+    to_version: str | None
+    package_digest: str | None
+    host_api: str
+    note: str | None
+    at: str
 
 
 @dataclass(frozen=True)
@@ -166,6 +210,92 @@ class Store:
     def remove_target(self, target_id: str) -> bool:
         with closing(self._connect()) as conn:
             return conn.execute("DELETE FROM targets WHERE id = ?", (target_id,)).rowcount > 0
+
+    # ---- plugins ----------------------------------------------------------
+
+    _PLUGIN_COLUMNS = (
+        "plugin_id, plugin_version, package_digest, source_path, descriptor_json, registered_at"
+    )
+
+    def list_plugins(self) -> list[StoredPlugin]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"SELECT {self._PLUGIN_COLUMNS} FROM plugins ORDER BY plugin_id"
+            ).fetchall()
+        return [StoredPlugin(*r) for r in rows]
+
+    def get_plugin(self, plugin_id: str) -> StoredPlugin | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                f"SELECT {self._PLUGIN_COLUMNS} FROM plugins WHERE plugin_id = ?", (plugin_id,)
+            ).fetchone()
+        return StoredPlugin(*row) if row else None
+
+    def save_plugin(self, plugin: StoredPlugin, event: PluginEvent) -> None:
+        """Insert or replace a registration and record its lifecycle event atomically."""
+        with closing(self._connect()) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    f"INSERT OR REPLACE INTO plugins ({self._PLUGIN_COLUMNS})"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        plugin.plugin_id,
+                        plugin.plugin_version,
+                        plugin.package_digest,
+                        plugin.source_path,
+                        plugin.descriptor_json,
+                        plugin.registered_at,
+                    ),
+                )
+                self._insert_event(conn, event)
+                conn.execute("COMMIT")
+            except sqlite3.Error:
+                conn.execute("ROLLBACK")
+                raise
+
+    def remove_plugin(self, plugin_id: str, event: PluginEvent) -> bool:
+        """Remove a registration. Historical run reports are kept."""
+        with closing(self._connect()) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                removed = (
+                    conn.execute("DELETE FROM plugins WHERE plugin_id = ?", (plugin_id,)).rowcount
+                    > 0
+                )
+                if removed:
+                    self._insert_event(conn, event)
+                conn.execute("COMMIT")
+            except sqlite3.Error:
+                conn.execute("ROLLBACK")
+                raise
+        return removed
+
+    def plugin_events(self, plugin_id: str) -> list[PluginEvent]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT plugin_id, action, from_version, to_version, package_digest, host_api,"
+                " note, at FROM plugin_events WHERE plugin_id = ? ORDER BY id",
+                (plugin_id,),
+            ).fetchall()
+        return [PluginEvent(*r) for r in rows]
+
+    @staticmethod
+    def _insert_event(conn: sqlite3.Connection, event: PluginEvent) -> None:
+        conn.execute(
+            "INSERT INTO plugin_events (plugin_id, action, from_version, to_version,"
+            " package_digest, host_api, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                event.plugin_id,
+                event.action,
+                event.from_version,
+                event.to_version,
+                event.package_digest,
+                event.host_api,
+                event.note,
+                event.at,
+            ),
+        )
 
     # ---- runs -------------------------------------------------------------
 

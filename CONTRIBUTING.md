@@ -31,7 +31,7 @@ SaraSec favors evidence-backed, small, comprehensible changes over broad securit
 5. Never include real project secrets, user data or private security findings in examples, documentation or screenshots.
 6. Update CLI help, terminal Help, README and genuine screenshot assets when an operator workflow changes.
 7. Include changes to the affected contracts, documented migration behavior and examples when modifying configuration or findings schemas.
-8. For plugin contracts or adapters, follow the proposed [plugin standard](docs/PLUGIN_STANDARD.md), including versioning, isolation and conformance fixtures. Do not describe a planned plugin API as already implemented.
+8. For plugin contracts or adapters, follow the [plugin standard](docs/PLUGIN_STANDARD.md), including versioning, isolation and conformance fixtures. When a descriptor model changes, regenerate `src/sarasec/plugins/schema/plugin-descriptor.v1.json` (`uv run sarasec plugins schema`) and update the conformance cases in the same change. Do not describe planned plugin behaviour (such as executing checks) as implemented.
 
 ## Branches and merging
 

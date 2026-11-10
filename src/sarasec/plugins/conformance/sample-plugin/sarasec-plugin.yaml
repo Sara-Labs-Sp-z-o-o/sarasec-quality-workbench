@@ -1,0 +1,49 @@
+# Synthetic sample plugin for the v1 host conformance suite. It ships no executable code.
+schema_version: 1
+plugin_id: org.example.sample
+plugin_version: 1.0.0
+host_api: {major: 1, min_minor: 0}
+title: SaraSec sample plugin
+publisher: Example Org (synthetic)
+documentation: https://example.org/sarasec-sample
+license: MIT
+checks:
+  - id: lint
+    title: Sample lint check
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    config:
+      version: 1
+      options:
+        max_line_length: {type: integer, minimum: 40, maximum: 400, default: 100}
+        strict: {type: boolean, default: false}
+        profile: {type: enum, choices: [minimal, recommended], default: recommended}
+        exclude: {type: string_list, max_items: 32, max_length: 256, default: []}
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    tools:
+      - {name: sample-lint, version: ">=1.0,<2"}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 120, max_output_bytes: 1000000}
+    permissions: {network: false, writable_output: false}
+  - id: review
+    title: Sample advisory review
+    category: assist
+    kind: advisory
+    contexts: [local, manual]
+    modes: ["off", advisory]
+    permissions: {network: true}
+  - id: artifact_ingest
+    title: Sample artifact ingestion switch
+    category: integration
+    kind: integration
+    contexts: [pull_request, scheduled]
+    modes: ["off", "on"]
+    inputs: [ci_artifacts]
+extensions:
+  org.example.sample: {notes: "namespaced extension data is allowed"}

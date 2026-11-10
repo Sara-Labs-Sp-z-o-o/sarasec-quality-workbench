@@ -1,0 +1,691 @@
+{
+  "$defs": {
+    "Applicability": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "default": [],
+          "items": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Files",
+          "type": "array"
+        },
+        "languages": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Languages",
+          "type": "array"
+        }
+      },
+      "title": "Applicability",
+      "type": "object"
+    },
+    "BooleanOption": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "boolean",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "BooleanOption",
+      "type": "object"
+    },
+    "Category": {
+      "enum": [
+        "quality",
+        "security",
+        "ai",
+        "assist",
+        "signals",
+        "integration"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "CheckDescriptor": {
+      "additionalProperties": false,
+      "properties": {
+        "aliases": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Aliases",
+          "type": "array"
+        },
+        "applicability": {
+          "$ref": "#/$defs/Applicability"
+        },
+        "category": {
+          "$ref": "#/$defs/Category"
+        },
+        "config": {
+          "$ref": "#/$defs/ConfigSchema"
+        },
+        "contexts": {
+          "items": {
+            "$ref": "#/$defs/Context"
+          },
+          "maxItems": 4,
+          "title": "Contexts",
+          "type": "array"
+        },
+        "default_mode": {
+          "$ref": "#/$defs/CheckMode",
+          "default": "off"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "inputs": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/CheckKind"
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/CheckMode"
+          },
+          "maxItems": 3,
+          "title": "Modes",
+          "type": "array"
+        },
+        "outputs": {
+          "default": [
+            "findings"
+          ],
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "permissions": {
+          "$ref": "#/$defs/Permissions"
+        },
+        "resources": {
+          "$ref": "#/$defs/Resources"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolRequirement"
+          },
+          "maxItems": 16,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "category",
+        "kind",
+        "contexts",
+        "modes"
+      ],
+      "title": "CheckDescriptor",
+      "type": "object"
+    },
+    "CheckKind": {
+      "enum": [
+        "deterministic",
+        "advisory",
+        "integration"
+      ],
+      "title": "CheckKind",
+      "type": "string"
+    },
+    "CheckMode": {
+      "enum": [
+        "off",
+        "audit",
+        "gate",
+        "advisory",
+        "on"
+      ],
+      "title": "CheckMode",
+      "type": "string"
+    },
+    "ConfigSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "options": {
+          "maxProperties": 64,
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "discriminator": {
+                "mapping": {
+                  "boolean": "#/$defs/BooleanOption",
+                  "enum": "#/$defs/EnumOption",
+                  "integer": "#/$defs/IntegerOption",
+                  "string": "#/$defs/StringOption",
+                  "string_list": "#/$defs/StringListOption"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/BooleanOption"
+                },
+                {
+                  "$ref": "#/$defs/IntegerOption"
+                },
+                {
+                  "$ref": "#/$defs/StringOption"
+                },
+                {
+                  "$ref": "#/$defs/EnumOption"
+                },
+                {
+                  "$ref": "#/$defs/StringListOption"
+                }
+              ]
+            }
+          },
+          "title": "Options",
+          "type": "object"
+        },
+        "version": {
+          "default": 1,
+          "maximum": 999,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "title": "ConfigSchema",
+      "type": "object"
+    },
+    "Context": {
+      "enum": [
+        "local",
+        "pull_request",
+        "scheduled",
+        "manual"
+      ],
+      "title": "Context",
+      "type": "string"
+    },
+    "EnumOption": {
+      "additionalProperties": false,
+      "properties": {
+        "choices": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Choices",
+          "type": "array"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "enum",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "choices"
+      ],
+      "title": "EnumOption",
+      "type": "object"
+    },
+    "HostApiRange": {
+      "additionalProperties": false,
+      "description": "Compatible host API: same ``major``, host minor within [min_minor, max_minor].",
+      "properties": {
+        "major": {
+          "maximum": 999,
+          "minimum": 1,
+          "title": "Major",
+          "type": "integer"
+        },
+        "max_minor": {
+          "anyOf": [
+            {
+              "maximum": 999,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Minor"
+        },
+        "min_minor": {
+          "default": 0,
+          "maximum": 999,
+          "minimum": 0,
+          "title": "Min Minor",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "major"
+      ],
+      "title": "HostApiRange",
+      "type": "object"
+    },
+    "IntegerOption": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "maximum": {
+          "maximum": 9007199254740992,
+          "minimum": -9007199254740992,
+          "title": "Maximum",
+          "type": "integer"
+        },
+        "minimum": {
+          "maximum": 9007199254740992,
+          "minimum": -9007199254740992,
+          "title": "Minimum",
+          "type": "integer"
+        },
+        "type": {
+          "const": "integer",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "minimum",
+        "maximum"
+      ],
+      "title": "IntegerOption",
+      "type": "object"
+    },
+    "Permissions": {
+      "additionalProperties": false,
+      "description": "Requests only. The host decides what is granted.",
+      "properties": {
+        "network": {
+          "default": false,
+          "title": "Network",
+          "type": "boolean"
+        },
+        "writable_output": {
+          "default": false,
+          "title": "Writable Output",
+          "type": "boolean"
+        }
+      },
+      "title": "Permissions",
+      "type": "object"
+    },
+    "Resources": {
+      "additionalProperties": false,
+      "properties": {
+        "cpu_seconds": {
+          "anyOf": [
+            {
+              "maximum": 3600,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cpu Seconds"
+        },
+        "max_output_bytes": {
+          "default": 1000000,
+          "maximum": 67108864,
+          "minimum": 1,
+          "title": "Max Output Bytes",
+          "type": "integer"
+        },
+        "timeout_s": {
+          "default": 120,
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Timeout S",
+          "type": "integer"
+        }
+      },
+      "title": "Resources",
+      "type": "object"
+    },
+    "StringListOption": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "max_items": {
+          "maximum": 256,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_length": {
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "type": {
+          "const": "string_list",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "max_items",
+        "max_length"
+      ],
+      "title": "StringListOption",
+      "type": "object"
+    },
+    "StringOption": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "max_length": {
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "type": {
+          "const": "string",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "max_length"
+      ],
+      "title": "StringOption",
+      "type": "object"
+    },
+    "ToolRequirement": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ToolRequirement",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "v1 plugin descriptor.",
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/CheckDescriptor"
+      },
+      "maxItems": 64,
+      "title": "Checks",
+      "type": "array"
+    },
+    "documentation": {
+      "maxLength": 512,
+      "title": "Documentation",
+      "type": "string"
+    },
+    "extensions": {
+      "additionalProperties": true,
+      "maxProperties": 16,
+      "title": "Extensions",
+      "type": "object"
+    },
+    "host_api": {
+      "$ref": "#/$defs/HostApiRange"
+    },
+    "license": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "License",
+      "type": "string"
+    },
+    "plugin_id": {
+      "maxLength": 255,
+      "pattern": "^[a-z][a-z0-9-]{0,62}(\\.[a-z0-9][a-z0-9-]{0,62}){1,7}$",
+      "title": "Plugin Id",
+      "type": "string"
+    },
+    "plugin_version": {
+      "maxLength": 64,
+      "title": "Plugin Version",
+      "type": "string"
+    },
+    "publisher": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Publisher",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "plugin_id",
+    "plugin_version",
+    "host_api",
+    "title",
+    "publisher",
+    "documentation",
+    "license",
+    "checks"
+  ],
+  "title": "PluginDescriptor",
+  "type": "object"
+}

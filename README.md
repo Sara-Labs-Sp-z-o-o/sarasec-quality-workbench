@@ -5,7 +5,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status: early development (E-BPR02).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. The Textual shell can select registered targets and profiles. **No scanner adapters exist yet**, so `sarasec run` reports every enabled module as `incomplete` rather than pretending a clean result. Baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
+> **Project status: early development (E-BPR02a).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. Local plugin packages can be validated and registered against a pinned content digest, but **registered plugin checks do not run yet** (E-BPR02b) and **no scanner plugins exist yet**, so `sarasec run` reports every enabled module as `incomplete` rather than pretending a clean result. The Textual shell can select registered targets and profiles. Baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
 
 ## Why SaraSec?
 
@@ -82,6 +82,18 @@ uv run sarasec plan --target demo-app --profile standard --json
 uv run sarasec run --target demo-app --repo . --profile fast   # exits 2: no adapters yet
 uv run sarasec runs list
 uv run sarasec tui
+```
+
+Plugin packages are registered explicitly, pinned to a digest you have reviewed. Registration reads the package's `sarasec-plugin.yaml` descriptor only: it downloads nothing and runs no plugin code. Declared permissions are requests, not grants, and checks stay disabled until a manifest enables them. The synthetic sample package from the conformance fixture:
+
+```bash
+PKG=src/sarasec/plugins/conformance/sample-plugin
+uv run sarasec plugins validate $PKG
+uv run sarasec plugins add $PKG --digest "$(uv run sarasec plugins digest $PKG)" --dry-run
+uv run sarasec plugins add $PKG --digest "$(uv run sarasec plugins digest $PKG)"
+uv run sarasec plugins list
+uv run sarasec plugins show org.example.sample
+uv run sarasec plugins schema > plugin-descriptor.v1.json
 ```
 
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).

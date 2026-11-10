@@ -1,0 +1,16 @@
+schema_version: 1
+plugin_id: org.example.ruff-like
+plugin_version: 2.0.0
+host_api: {major: 1, min_minor: 0, max_minor: 9}
+title: Alias-preserving plugin
+publisher: Example Org (synthetic)
+documentation: https://example.org/ruff-like
+license: MIT
+checks:
+  - id: ruff
+    title: Ruff-compatible lint
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request]
+    modes: ["off", audit, gate]
+    aliases: [quality.ruff]

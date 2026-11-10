@@ -1,0 +1,32 @@
+# Host conformance cases for v1 plugin descriptors.
+# outcome: valid | invalid | incompatible. `error` is a substring the host must report.
+- {file: valid-minimal.yaml, outcome: valid}
+- {file: valid-alias.yaml, outcome: valid}
+- {file: incompatible-major.yaml, outcome: incompatible, error: "requires host API 2.x"}
+- {file: incompatible-minor.yaml, outcome: incompatible, error: "requires host API >= 1.7"}
+- {file: invalid-unknown-field.yaml, outcome: invalid, error: "homepage: Extra inputs are not permitted"}
+- {file: invalid-unknown-check-field.yaml, outcome: invalid, error: "checks.0.command: Extra inputs"}
+- {file: invalid-unknown-permission.yaml, outcome: invalid, error: "permissions.sudo: Extra inputs"}
+- {file: invalid-schema-version.yaml, outcome: invalid, error: "schema_version"}
+- {file: invalid-plugin-id.yaml, outcome: invalid, error: "plugin_id"}
+- {file: invalid-semver.yaml, outcome: invalid, error: "semantic version"}
+- {file: invalid-http-docs.yaml, outcome: invalid, error: "https://"}
+- {file: invalid-missing-license.yaml, outcome: invalid, error: "license: Field required"}
+- {file: invalid-no-checks.yaml, outcome: invalid, error: "at least one check"}
+- {file: invalid-duplicate-check.yaml, outcome: invalid, error: "duplicate check ids: only"}
+- {file: invalid-advisory-gate.yaml, outcome: invalid, error: "advisory checks allow only"}
+- {file: invalid-no-off-mode.yaml, outcome: invalid, error: "must include 'off'"}
+- {file: invalid-default-not-in-modes.yaml, outcome: invalid, error: "default_mode must be one of modes"}
+- {file: invalid-unknown-context.yaml, outcome: invalid, error: "contexts.0"}
+- {file: invalid-unknown-alias.yaml, outcome: invalid, error: "not a built-in module key"}
+- {file: invalid-alias-kind.yaml, outcome: invalid, error: "is advisory, check is deterministic"}
+- {file: invalid-unbounded-timeout.yaml, outcome: invalid, error: "resources.timeout_s"}
+- {file: invalid-unbounded-string.yaml, outcome: invalid, error: "max_length: Field required"}
+- {file: invalid-integer-no-bounds.yaml, outcome: invalid, error: "minimum: Field required"}
+- {file: invalid-default-out-of-range.yaml, outcome: invalid, error: "default is outside"}
+- {file: invalid-unknown-option-type.yaml, outcome: invalid, error: "'regex'"}
+- {file: invalid-hostile-glob.yaml, outcome: invalid, error: "must not contain '..'"}
+- {file: invalid-tool-path.yaml, outcome: invalid, error: "tools.0.name"}
+- {file: invalid-tool-constraint.yaml, outcome: invalid, error: "invalid version constraint"}
+- {file: invalid-extension-namespace.yaml, outcome: invalid, error: "reverse-domain namespace"}
+- {file: invalid-api-range.yaml, outcome: invalid, error: "max_minor must be >= min_minor"}
