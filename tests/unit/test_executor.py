@@ -301,6 +301,8 @@ UNIX_CONNECT = (
 
 @needs_sandbox
 def test_offline_command_cannot_reach_a_host_unix_socket(target: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Unix sockets are not available on Windows")
     sock_dir = Path(tempfile.mkdtemp(prefix="sarasec-sock-", dir="/tmp"))
     path = sock_dir / "s"
     server = socket.socket(socket.AF_UNIX)
@@ -322,10 +324,9 @@ def test_offline_command_cannot_reach_a_host_unix_socket(target: Path) -> None:
         spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target)
         blocked = run_command(spec, pol)
         assert blocked.stdout.decode().strip() == "denied", blocked.stderr
-        if sys.platform != "win32":
-            open_spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target, network=True)
-            reached = run_command(open_spec, pol)
-            assert reached.stdout.decode().strip() == "reached", reached.stderr
+        open_spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target, network=True)
+        reached = run_command(open_spec, pol)
+        assert reached.stdout.decode().strip() == "reached", reached.stderr
     finally:
         server.close()
         shutil.rmtree(sock_dir, ignore_errors=True)
