@@ -28,7 +28,7 @@ Build a **portfolio-first, production-useful, local-first hybrid** development t
 
 Recommended stack: **Python 3.12+**, `uv` or equivalent pinned environment manager, **Typer** (CLI), **Pydantic** (configuration/contracts), **Textual** (TUI in the companion spec), **SQLite** local state (migrated via a tested schema version), `pytest` and typed interfaces. An optional thin FastAPI coordinator can be deployed when remote use becomes necessary; it must not be needed for local/CI scanning.
 
-Suggested package boundaries (illustrative; names may vary, boundaries must not):
+Suggested package boundaries (illustrative; names may vary, boundaries must not). Scanner-specific implementations live in plugin packages. The default distribution bundles reviewed first-party plugins; core-only operation must not depend on their binaries or libraries.
 
 ```text
 sarasec-quality-workbench/
@@ -38,11 +38,7 @@ sarasec-quality-workbench/
     cli/                # commands, output and exit codes
     core/               # models, planner, runner, cancellation, budgets
     config/             # schema, profiles, versioned policy, validation
-    adapters/quality/   # lints, types, tests, coverage, architecture
-    adapters/security/  # SAST, secrets, dependencies, container/IaC
-    adapters/dynamic/   # explicitly authorized API/DAST/prompt tests
-    adapters/signals/   # optional PostHog and other runtime signals
-    adapters/ai/        # local/cloud advisory review providers
+    plugins/            # host registry, contracts and lifecycle (planned)
     baseline/           # diff matching, finding identity, waivers
     policy/             # deterministic CI decisions
     findings/           # normalization, evidence, exports, run history
@@ -50,6 +46,7 @@ sarasec-quality-workbench/
     tui/                # Textual entry point; specified in frontend.md
     api/                # optional thin remote coordinator
   tests/{unit,integration,fixtures,contract,security}/
+  plugins/              # separately packaged first-party default-bundle plugins
   examples/targets/
   docs/
     README.md          # documentation navigation
@@ -57,7 +54,9 @@ sarasec-quality-workbench/
     assets/screenshots/ # real images from functioning Textual application
 ```
 
-Dependency direction: **CLI/TUI/CI/API -> application services -> interfaces -> scanner adapters**. Adapter outputs never become executable instructions. Scanners remain replaceable without changing the finding schema or terminal UI.
+Dependency direction: **CLI/TUI/CI/API -> core application services -> host interfaces <- plugin check adapters**. Plugin checks run through the host's bounded runner; outputs never become executable instructions. The host owns state, policy and verdicts. A default bundle uses the same contract, controls and conformance tests as an external package; packaging does not grant permissions. Preserve existing built-in module keys as stable aliases until a reviewed migration maps plugin IDs, config and baseline fingerprints. Core-only installation remains usable with no plugin checks installed and reports missing required checks honestly.
+
+All check adapters, bundled or independently distributed, follow the proposed [plugin standard](../../docs/PLUGIN_STANDARD.md). The standard defines a future host contract; external plugin registration and execution are not implemented. It extends these shared contracts without creating a separate policy engine or changing core language requirements. Python/TypeScript, scanner, test/coverage, dynamic and advisory integrations are planned as plugins; the core owns generic infrastructure.
 
 ## 3. Shared data models and interfaces
 
@@ -278,9 +277,12 @@ The canonical public-facing name is **SaraSec Quality Workbench**, repository sl
 |---|---|---|
 | **E-BPR01** | Core package, project identity and `sarasec` CLI, initial README/docs index, strict manifest schema, target registry, profiles, CLI `plan`, SQLite migrations and deterministic fixtures | No network by default; invalid configs rejected; identical plan serializes identically; CI green. |
 | **E-BPR02** | Safe execution adapter, cancellation, timeouts, statuses, report store, normalizer, privacy redaction | Hostile filenames/output tests; scan failures distinguishable from findings; no target-source modification. |
-| **E-BPR03** | Existing CI artifact ingestion; Ruff, mypy, TypeScript/ESLint, test/coverage adapters | Accurate test/coverage provenance; no false lint equivalence; no-tests/skipped not green. |
-| **E-BPR04** | TruffleHog, OSV-Scanner, Semgrep adapters, synthetic rule fixtures | Scanner versions pinned; controlled vulnerable examples detected; secret values redacted. |
-| **E-BPR05** | Baseline differ, waivers, deterministic policy/exit codes, portable exports, GitHub Actions integration | New/regressed findings block under explicit policy; existing debt tracked; error returns incomplete. |
+| **E-BPR02a** | Plugin host foundation: trusted explicit registration, descriptor/config validation, version compatibility, shared registry and dry-run | After E-BPR01/E-BPR02; implement the [plugin standard](../../docs/PLUGIN_STANDARD.md) and conformance fixture. No automatic install, network or plugin-owned policy. |
+| **E-BPR02b** | Integrate external plugin checks with bounded runner, findings, CLI/TUI and policy inputs | After E-BPR02a; enforce available isolation, preserve existing status/exit semantics, reject malformed output and test cancellation/read-only boundaries. Do not mark plugin isolation as supported where not enforceable. |
+| **E-BPR03** | Default-bundle CI artifact ingestion, Ruff, mypy, TypeScript/ESLint and test/coverage plugins | After E-BPR02a/E-BPR02b. Use the shared plugin contract, preserve existing check keys via aliases, and verify accurate provenance, no false lint equivalence and no-tests/skipped not green. |
+| **E-BPR04** | Default-bundle TruffleHog, OSV-Scanner and Semgrep plugins, synthetic rule fixtures | After host conformance; pinned scanner versions, controlled vulnerable examples, redacted secrets; no privileged bundled-plugin bypass. |
+| **E-BPR05** | Baseline differ, waivers, deterministic policy/exit codes, portable exports, GitHub Actions integration | New/regressed findings block under explicit policy; existing debt tracked; error returns incomplete. Compare plugin findings only with compatible plugin, rule, config and scope provenance; required unavailable checks are incomplete. |
+| **E-BPR05a** | End-to-end plugin integration and versioned conformance suite | After E-BPR02b/E-BPR05 and TUI module registry. The same suite exercises a default-bundle plugin and a synthetic independently packaged plugin; verify identical CLI/TUI/CI plans and verdicts, core-only install, upgrade, removal, incompatible version, missing tool, partial runs, aliases and baseline drift. |
 | **E-BPR06** | Architecture/complexity/duplicate/test-integrity modules and selective mutation runner | Synthetic false-positive and positive coverage; bounded execution; per-target thresholds. |
 | **E-BPR07** | Trivy container/IaC and performance-budget artifact adapter | Only applicable files analyzed; missing artifacts classified honestly. |
 | **E-BPR08** | Schemathesis API contracts and explicit ownership/persona tests | Isolated target allowlist and budgets verified; deliberate BOLA fixture detected; production refused. |
@@ -288,7 +290,7 @@ The canonical public-facing name is **SaraSec Quality Workbench**, repository sl
 | **E-BPR10** | Local/cloud advisory AI adapters and optional read-only PostHog ingestion | No source upload without opt-in; suggestions nonblocking; least-privilege PostHog scopes. |
 | **E-BPR11** | Optional thin remote coordinator, shared runner protocol and authenticated artifact sync | Core local/CI workflows remain independent; target access boundaries and data retention tested. |
 
-TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.md).
+TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.md). Plugin-specific packs, including a separately maintained Rust/GIS pack, follow the host and conformance milestones; they are not core dependencies or part of the base release claim. Until the host is implemented, plugin examples and commands remain planned.
 
 ## 12. Global acceptance criteria
 
@@ -297,6 +299,7 @@ TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.
 - [ ] README, guides and screenshot gallery are updated in the same PR as relevant CLI/TUI workflow changes.
 - [ ] Workbench checks **never alter target application source** or generate fixes.
 - [ ] Every check and optional integration is togglable and visible per target; `off`, error and not-applicable are distinct from pass.
+- [ ] A synthetic separately packaged plugin can register, plan, run and report through the same CLI/TUI/CI engine without changing policy; required unavailable plugins and incomplete plugin checks cannot pass CI.
 - [ ] Baseline-aware comparison handles renames, scanner-version drift, skipped suites and missing artifacts without false clean verdicts.
 - [ ] Deterministic findings alone determine CI gates; AI and PostHog cannot silently affect merge status.
 - [ ] A synthetic secret, known vulnerable dependency, unsafe code pattern, broken ownership fixture and bad test outcome are found by the appropriate adapters.

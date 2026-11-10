@@ -81,11 +81,11 @@ This is an informational mockup; the UI must render actual state, not hardcoded 
 
 ## 4. Module management: the primary feature
 
-The Modules screen is an authoritative representation of **all workbench capabilities**. The list is generated from registered adapter descriptors, not a handwritten second list.
+The Modules screen is an authoritative representation of **all installed workbench capabilities**. The list is generated from the common registry of default-bundle and independently installed plugin descriptors, not a handwritten second list. The host also displays a required but unavailable configured check as unavailable/incomplete; an absent optional package is not presented as an installed plugin. Plugin installation, modes and CI policy are separate concerns.
 
 Each row shows at least: `key`, `display_name`, `category`, `current_mode`, `inherited_from`, `availability`, `last_result`, `last_run_sha`, `context_support`, `estimated_cost` and `requires_network`.
 
-Supported registered module keys (identical to `backend.md`):
+Planned first-party module keys (identical to `backend.md`), preserved as aliases during migration to package-scoped plugin IDs:
 
 | Group | Modules |
 |---|---|
@@ -206,6 +206,7 @@ The GitHub README serves as the project's landing page. The **Textual interface 
 |---|---|---|
 | **E-FPR01** | Textual application shell, command palette/help, target list, profile selection, terminal compatibility smoke tests, README first-run walkthrough | After backend E-BPR01. `sarasec tui` works offline on Windows/Linux; no scanner logic in UI. |
 | **E-FPR02** | Full dynamic module list, typed editor, on/off/audit/gate controls, config diff/validate/rollback, reproducible Modules screenshot | Backend module registry and config schema. Every declared capability appears and can be configured; AI/PostHog cannot gate; integration on/off is independent of the policy verdict. |
+| **E-FPR02a** | Render plugin-provided descriptors, compatibility and availability in the existing Modules and plan views | After E-FPR02 and backend E-BPR02a/E-BPR02b. Required unavailable checks are visibly incomplete; plugin settings use the same validated configuration and cannot override CI policy. End-to-end parity is verified in E-BPR05a. |
 | **E-FPR03** | Plan/preview/launch screen, safe network confirmation, run monitor, cancellation and sanitized logs | Backend runner and security constraints. Ineligible production destinations blocked; scanner errors visible. |
 | **E-FPR04** | Findings explorer, baseline comparison, waiver workflow, history, export and agent-ready brief; gallery captures from fixture targets | Backend normalization and baseline policy. No source modifications, complete provenance. |
 | **E-FPR05** | AI provider and PostHog configuration, advisory review views, remote coordinator readiness | Backend advisory adapters. Cloud source transfer opt-in and minimal PostHog data permissions tested. |
