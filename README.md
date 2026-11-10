@@ -86,9 +86,11 @@ uv run sarasec tui
 
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
 
-In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The CLI `plan` command above shows the corresponding dry-run plan. The TUI does not yet launch scans, manage modules, or display findings.
+In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The TUI does not yet launch scans or display findings.
 
 Press `M` after selecting a target to preview its modules and integrations. Use `/` to filter, Tab to return to the list, and Space to cycle the selected mode. `D` shows a diff, `V` validates the draft, and `R` rolls it back. These edits exist only in the current session: they are not saved, do not change CI policy, and are discarded when leaving the screen. Module configuration persistence is not implemented yet.
+
+Press `P` to preview the plan for the selected profile in the local context. It uses the saved manifest, so session-only module drafts are not included. The preview separates planner decisions from adapter availability, shows the network settings, and runs no checks. Scroll to see the full plan and press Escape to return. The CLI `plan` command above provides the corresponding dry-run plan.
 
 **Planned, not yet executable:**
 

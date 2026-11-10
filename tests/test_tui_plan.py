@@ -1,0 +1,130 @@
+"""Exercise the read-only plan preview with synthetic targets."""
+
+from io import StringIO
+from pathlib import Path
+
+import yaml
+from rich.console import Console
+from rich.table import Table
+from textual.containers import VerticalScroll
+from textual.widgets import Select, Static
+
+from sarasec.config.loader import load_manifest
+from sarasec.core.planner import Context, PlanStatus, build_plan
+from sarasec.core.store import Store
+from sarasec.tui.app import WorkbenchApp
+from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.plan import PlanScreen, render_plan
+
+
+def registered_target(tmp_path: Path) -> tuple[Store, Path]:
+    path = tmp_path / "sarasec.yaml"
+    data = yaml.safe_load(Path("examples/targets/demo/sarasec.yaml").read_text(encoding="utf-8"))
+    data["checks"]["security"]["dast"]["mode"] = "audit"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    return store, path
+
+
+def test_plan_preview_shows_real_planner_restrictions(tmp_path: Path) -> None:
+    _, path = registered_target(tmp_path)
+    loaded = load_manifest(path)
+    plan = build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL)
+    dast = next(e for e in plan.entries if e.key == "security.dast")
+    assert dast.status is PlanStatus.BLOCKED_NETWORK
+    output = StringIO()
+    Console(file=output, width=120, color_system=None).print(
+        render_plan(plan, loaded.manifest, {"quality.complexity"})
+    )
+    text = output.getvalue()
+    assert "PLAN PREVIEW" in text
+    assert "Read-only · no checks will run" in text
+    assert text.index("OVERVIEW") < text.index("NETWORK") < text.index("CHECKS")
+    assert text.index("INTEGRATIONS") < text.index("PLAN DETAILS")
+    assert "session-only module drafts are not included" in text
+    assert "network-active" in text
+    assert "execution.network" in text
+    assert "denied" in text
+    assert "unavailable" in text
+    assert "(no adapter)" in text
+    assert "available" in text
+    assert "Allowlisted hosts: none" in text
+    assert plan.digest in text
+
+    narrow_output = StringIO()
+    Console(file=narrow_output, width=60, color_system=None).print(
+        render_plan(plan, loaded.manifest, {"quality.complexity"}, compact=True)
+    )
+    narrow_text = narrow_output.getvalue()
+    assert "quality.complexity" in narrow_text
+    assert "blocked_network" in narrow_text
+    assert "unavailable" in narrow_text
+    assert plan.digest in "".join(narrow_text.split())
+
+
+async def test_plan_uses_selected_profile_and_leaves_files_unchanged(tmp_path: Path) -> None:
+    store, path = registered_target(tmp_path)
+    before = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter")
+        app.query_one("#profile", Select).value = "deep"
+        await pilot.press("p")
+        assert isinstance(app.screen, PlanScreen)
+        loaded = load_manifest(path)
+        assert app.screen.plan == build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL)
+        table = next(item for item in app.screen.preview.renderables if isinstance(item, Table))
+        assert len(table.columns) == 2
+        scroll = app.screen.query_one("#plan-content", VerticalScroll)
+        await pilot.press("end")
+        for _ in range(30):
+            if scroll.scroll_y == scroll.max_scroll_y:
+                break
+            await pilot.pause(0.1)
+        assert scroll.max_scroll_y > 0
+        assert scroll.scroll_y == scroll.max_scroll_y
+        assert "Execution" in app.export_screenshot()
+        await pilot.resize_terminal(120, 24)
+        await pilot.pause()
+        table = next(item for item in app.screen.preview.renderables if isinstance(item, Table))
+        assert len(table.columns) == 4
+        await pilot.press("escape")
+        assert not isinstance(app.screen, PlanScreen)
+    assert path.read_bytes() == before
+
+
+async def test_plan_without_valid_selection_is_refused(tmp_path: Path) -> None:
+    app = WorkbenchApp(RegistryTargetSource(Store(tmp_path / "state")))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("p")
+        assert not isinstance(app.screen, PlanScreen)
+        assert "Select a valid target" in str(app.query_one("#selection", Static).render())
+
+
+async def test_plan_refuses_stale_profile(tmp_path: Path) -> None:
+    store, path = registered_target(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+        app.query_one("#profile", Select).value = "pre-commit"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        del data["profiles"]["pre-commit"]
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        await pilot.press("p")
+        assert not isinstance(app.screen, PlanScreen)
+        assert "unknown profile" in str(app.query_one("#selection", Static).render())
+
+
+async def test_plan_refuses_manifest_that_becomes_invalid(tmp_path: Path) -> None:
+    store, path = registered_target(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+        path.write_text("not: [valid yaml", encoding="utf-8")
+        await pilot.press("p")
+        assert not isinstance(app.screen, PlanScreen)
+        assert "Cannot open plan:" in str(app.query_one("#selection", Static).render())

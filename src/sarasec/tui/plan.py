@@ -1,0 +1,137 @@
+"""Read-only local plan preview backed by the shared planner."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+
+from rich import box
+from rich.console import Group
+from rich.table import Table
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import VerticalScroll
+from textual.events import Resize
+from textual.screen import Screen
+from textual.widgets import Footer, Header, Static
+
+from sarasec.config.schema import Manifest
+from sarasec.core.planner import Plan, PlanStatus
+
+
+def _safe(value: object) -> str:
+    """Keep terminal control characters out of values from a manifest or registry."""
+    return "".join(c if c.isprintable() else "�" for c in str(value))
+
+
+def render_plan(
+    plan: Plan, manifest: Manifest, available: Collection[str], *, compact: bool = False
+) -> Group:
+    """Render planner decisions and adapter availability without implying execution."""
+    hosts = ", ".join(_safe(host) for host in manifest.network_tests.allowed_hosts) or "none"
+    environments = ", ".join(
+        _safe(env.value) for env in manifest.network_tests.allowed_environments
+    )
+    overview = Text()
+    overview.append("PLAN PREVIEW\n", style="bold cyan")
+    overview.append("Read-only · no checks will run\n", style="bold yellow")
+    overview.append("Uses the saved manifest; session-only module drafts are not included.\n\n")
+    overview.append("OVERVIEW\n", style="bold cyan")
+    overview.append(
+        f"  Target: {_safe(plan.target_id)}   Profile: {_safe(plan.profile)}"
+        f"   Context: {_safe(plan.context)}\n"
+    )
+    overview.append("\nNETWORK\n", style="bold cyan")
+    overview.append(
+        f"  Setting: {_safe(plan.network)}   Allowlisted hosts: {hosts}\n"
+        f"  Allowed environments: {environments or 'none'}\n"
+    )
+    overview.append("\nCHECKS\n", style="bold cyan")
+    overview.append("  Planner decisions and adapter availability are separate.\n")
+
+    table = Table(box=box.HORIZONTALS, expand=True, show_lines=True, padding=(0, 1))
+    table.add_column("Check", style="bold", ratio=4, overflow="fold")
+    if compact:
+        table.add_column("Details", ratio=6, overflow="fold")
+    else:
+        table.add_column("Mode (source)", ratio=3, overflow="fold")
+        table.add_column("Planner decision", ratio=3, overflow="fold")
+        table.add_column("Adapter", ratio=3, overflow="fold")
+    for entry in plan.entries:
+        check = Text(_safe(entry.key), style="bold")
+        if entry.engine:
+            check.append(f"\nEngine: {_safe(entry.engine)}", style="dim")
+        if entry.network_active:
+            check.append("\nNetwork-active", style="yellow")
+        decision = Text(
+            _safe(entry.status),
+            style="red" if entry.status == PlanStatus.BLOCKED_NETWORK else "cyan",
+        )
+        if entry.reason:
+            decision.append(f"\n{_safe(entry.reason)}", style="yellow")
+        is_available = entry.key in available
+        adapter = Text(
+            "available" if is_available else "unavailable (no adapter)",
+            style="green" if is_available else "yellow",
+        )
+        if compact:
+            cell = Text(f"Mode: {_safe(entry.mode)} ({_safe(entry.mode_source)})\nPlan: ")
+            cell.append_text(decision)
+            cell.append("\nAdapter: ")
+            cell.append_text(adapter)
+            table.add_row(check, cell)
+        else:
+            table.add_row(
+                check,
+                Text(f"{_safe(entry.mode)}\n({_safe(entry.mode_source)})"),
+                decision,
+                adapter,
+            )
+
+    details = Text()
+    if not plan.entries:
+        details.append("This profile contains no checks; nothing would be verified.\n")
+    details.append("\nINTEGRATIONS", style="bold cyan")
+    details.append(" (independent of checks)\n")
+    for key, mode in sorted(plan.integrations.items()):
+        details.append(f"  {_safe(key)}: {_safe(mode)}\n")
+    details.append("\nPLAN DETAILS\n", style="bold cyan")
+    details.append(
+        f"  Manifest digest: {_safe(plan.manifest_digest)}\n"
+        f"  Plan digest: {_safe(plan.digest)}\n\n"
+        "Execution and run monitoring are not available from this screen."
+    )
+    return Group(overview, table, details)
+
+
+class PlanScreen(Screen[None]):
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    CSS = """
+    #plan-content { height: 1fr; padding: 0 1; }
+    #plan-text { height: auto; }
+    """
+
+    def __init__(self, plan: Plan, manifest: Manifest, available: Collection[str]) -> None:
+        super().__init__()
+        self.plan = plan
+        self.manifest = manifest
+        self.available = available
+        self.preview = render_plan(plan, manifest, available)
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="plan-content"):
+            yield Static(self.preview, id="plan-text", markup=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#plan-content", VerticalScroll).focus()
+
+    def on_resize(self, event: Resize) -> None:
+        self.preview = render_plan(
+            self.plan, self.manifest, self.available, compact=event.size.width < 90
+        )
+        self.query_one("#plan-text", Static).update(self.preview)
+
+    def action_back(self) -> None:
+        self.app.pop_screen()

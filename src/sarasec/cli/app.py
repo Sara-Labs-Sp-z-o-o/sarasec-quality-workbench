@@ -11,7 +11,7 @@ import typer
 
 from sarasec import __version__
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
-from sarasec.core.adapter import Adapter
+from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
 from sarasec.core.modules import MODULES
 from sarasec.core.planner import Context, PlanError, build_plan
@@ -178,11 +178,6 @@ app.add_typer(runs_app, name="runs")
 
 EXIT_INCOMPLETE = 2
 EXIT_CANCELLED = 130
-
-
-def default_adapters() -> dict[str, Adapter]:
-    """Registered module adapters. None exist yet, so enabled modules report incomplete."""
-    return {}
 
 
 def default_policy() -> CommandPolicy:
