@@ -45,3 +45,8 @@ class Adapter(Protocol):
     advisory: bool
 
     def run(self, ctx: AdapterContext) -> AdapterResult: ...
+
+
+def default_adapters() -> dict[str, Adapter]:
+    """Return the adapters available to both the CLI and the terminal UI."""
+    return {}
