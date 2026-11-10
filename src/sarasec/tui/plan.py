@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
+from rich import box
+from rich.console import Group
+from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
+from textual.events import Resize
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Static
 
 from sarasec.config.schema import Manifest
-from sarasec.core.planner import Plan
+from sarasec.core.planner import Plan, PlanStatus
 
 
 def _safe(value: object) -> str:
@@ -20,85 +24,84 @@ def _safe(value: object) -> str:
     return "".join(c if c.isprintable() else "�" for c in str(value))
 
 
-def render_plan(plan: Plan, manifest: Manifest, available: Collection[str]) -> str:
+def render_plan(
+    plan: Plan, manifest: Manifest, available: Collection[str], *, compact: bool = False
+) -> Group:
     """Render planner decisions and adapter availability without implying execution."""
     hosts = ", ".join(_safe(host) for host in manifest.network_tests.allowed_hosts) or "none"
     environments = ", ".join(
         _safe(env.value) for env in manifest.network_tests.allowed_environments
     )
-    lines = [
-        "PLAN PREVIEW",
-        "Read-only · no checks will run",
-        "Uses the saved manifest; session-only module drafts are not included.",
-        "",
-        "OVERVIEW",
-        f"  Target   {_safe(plan.target_id)}",
-        f"  Profile  {_safe(plan.profile)}",
-        f"  Context  {_safe(plan.context)}",
-        "",
-        "NETWORK",
-        f"  Setting               {_safe(plan.network)}",
-        f"  Allowlisted hosts: {hosts}",
-        f"  Allowed environments  {environments or 'none'}",
-        "",
-        "CHECKS",
-        "  Planner decisions and adapter availability are shown separately.",
-    ]
-    if not plan.entries:
-        lines.append("\n  This profile contains no checks; nothing would be verified.")
+    overview = Text()
+    overview.append("PLAN PREVIEW\n", style="bold cyan")
+    overview.append("Read-only · no checks will run\n", style="bold yellow")
+    overview.append("Uses the saved manifest; session-only module drafts are not included.\n\n")
+    overview.append("OVERVIEW\n", style="bold cyan")
+    overview.append(
+        f"  Target: {_safe(plan.target_id)}   Profile: {_safe(plan.profile)}"
+        f"   Context: {_safe(plan.context)}\n"
+    )
+    overview.append("\nNETWORK\n", style="bold cyan")
+    overview.append(
+        f"  Setting: {_safe(plan.network)}   Allowlisted hosts: {hosts}\n"
+        f"  Allowed environments: {environments or 'none'}\n"
+    )
+    overview.append("\nCHECKS\n", style="bold cyan")
+    overview.append("  Planner decisions and adapter availability are separate.\n")
+
+    table = Table(box=box.HORIZONTALS, expand=True, show_lines=True, padding=(0, 1))
+    table.add_column("Check", style="bold", ratio=4, overflow="fold")
+    if compact:
+        table.add_column("Details", ratio=6, overflow="fold")
+    else:
+        table.add_column("Mode (source)", ratio=3, overflow="fold")
+        table.add_column("Planner decision", ratio=3, overflow="fold")
+        table.add_column("Adapter", ratio=3, overflow="fold")
     for entry in plan.entries:
-        availability = "available" if entry.key in available else "unavailable (no adapter)"
-        lines.extend(
-            [
-                "",
-                f"  {_safe(entry.key)}",
-                f"    mode: {_safe(entry.mode)} ({_safe(entry.mode_source)})"
-                f"  ·  plan: {_safe(entry.status)}",
-                f"    adapter: {availability}",
-            ]
-        )
-        if entry.network_active:
-            lines.append("    network-active")
+        check = Text(_safe(entry.key), style="bold")
         if entry.engine:
-            lines.append(f"    engine: {_safe(entry.engine)}")
+            check.append(f"\nEngine: {_safe(entry.engine)}", style="dim")
+        if entry.network_active:
+            check.append("\nNetwork-active", style="yellow")
+        decision = Text(
+            _safe(entry.status),
+            style="red" if entry.status == PlanStatus.BLOCKED_NETWORK else "cyan",
+        )
         if entry.reason:
-            lines.append(f"    reason: {_safe(entry.reason)}")
-    lines.extend(["", "INTEGRATIONS", "  Independent of checks:"])
-    lines.extend(
-        f"  {_safe(key)}: {_safe(mode)}" for key, mode in sorted(plan.integrations.items())
-    )
-    lines.extend(
-        [
-            "",
-            "PLAN DETAILS",
-            f"  Manifest digest: {_safe(plan.manifest_digest)}",
-            f"  Plan digest: {_safe(plan.digest)}",
-            "",
-            "Execution and run monitoring are not available from this screen.",
-        ]
-    )
-    return "\n".join(lines)
-
-
-def style_plan(preview: str, plan: Plan) -> Text:
-    """Apply presentation styles without interpreting manifest values as markup."""
-    headings = {"PLAN PREVIEW", "OVERVIEW", "NETWORK", "CHECKS", "INTEGRATIONS", "PLAN DETAILS"}
-    check_names = {f"  {_safe(entry.key)}" for entry in plan.entries}
-    result = Text()
-    for line in preview.splitlines(keepends=True):
-        content = line.rstrip("\n")
-        if content in headings:
-            style = "bold cyan"
-        elif content in check_names:
-            style = "bold"
-        elif content.startswith("Read-only"):
-            style = "bold yellow"
-        elif content.startswith("    reason:"):
-            style = "yellow"
+            decision.append(f"\n{_safe(entry.reason)}", style="yellow")
+        is_available = entry.key in available
+        adapter = Text(
+            "available" if is_available else "unavailable (no adapter)",
+            style="green" if is_available else "yellow",
+        )
+        if compact:
+            cell = Text(f"Mode: {_safe(entry.mode)} ({_safe(entry.mode_source)})\nPlan: ")
+            cell.append_text(decision)
+            cell.append("\nAdapter: ")
+            cell.append_text(adapter)
+            table.add_row(check, cell)
         else:
-            style = ""
-        result.append(line, style=style)
-    return result
+            table.add_row(
+                check,
+                Text(f"{_safe(entry.mode)}\n({_safe(entry.mode_source)})"),
+                decision,
+                adapter,
+            )
+
+    details = Text()
+    if not plan.entries:
+        details.append("This profile contains no checks; nothing would be verified.\n")
+    details.append("\nINTEGRATIONS", style="bold cyan")
+    details.append(" (independent of checks)\n")
+    for key, mode in sorted(plan.integrations.items()):
+        details.append(f"  {_safe(key)}: {_safe(mode)}\n")
+    details.append("\nPLAN DETAILS\n", style="bold cyan")
+    details.append(
+        f"  Manifest digest: {_safe(plan.manifest_digest)}\n"
+        f"  Plan digest: {_safe(plan.digest)}\n\n"
+        "Execution and run monitoring are not available from this screen."
+    )
+    return Group(overview, table, details)
 
 
 class PlanScreen(Screen[None]):
@@ -111,16 +114,24 @@ class PlanScreen(Screen[None]):
     def __init__(self, plan: Plan, manifest: Manifest, available: Collection[str]) -> None:
         super().__init__()
         self.plan = plan
+        self.manifest = manifest
+        self.available = available
         self.preview = render_plan(plan, manifest, available)
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="plan-content"):
-            yield Static(style_plan(self.preview, self.plan), id="plan-text", markup=False)
+            yield Static(self.preview, id="plan-text", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#plan-content", VerticalScroll).focus()
+
+    def on_resize(self, event: Resize) -> None:
+        self.preview = render_plan(
+            self.plan, self.manifest, self.available, compact=event.size.width < 90
+        )
+        self.query_one("#plan-text", Static).update(self.preview)
 
     def action_back(self) -> None:
         self.app.pop_screen()

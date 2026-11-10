@@ -1,8 +1,10 @@
 """Exercise the read-only plan preview with synthetic targets."""
 
+from io import StringIO
 from pathlib import Path
 
 import yaml
+from rich.console import Console
 from textual.widgets import Select, Static
 
 from sarasec.config.loader import load_manifest
@@ -32,17 +34,34 @@ def test_plan_preview_shows_real_planner_restrictions(tmp_path: Path) -> None:
     plan = build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL)
     dast = next(e for e in plan.entries if e.key == "security.dast")
     assert dast.status is PlanStatus.BLOCKED_NETWORK
-    text = render_plan(plan, loaded.manifest, {"quality.complexity"})
+    output = StringIO()
+    Console(file=output, width=120, color_system=None).print(
+        render_plan(plan, loaded.manifest, {"quality.complexity"})
+    )
+    text = output.getvalue()
     assert "PLAN PREVIEW" in text
     assert "Read-only · no checks will run" in text
     assert text.index("OVERVIEW") < text.index("NETWORK") < text.index("CHECKS")
     assert text.index("INTEGRATIONS") < text.index("PLAN DETAILS")
     assert "session-only module drafts are not included" in text
-    assert "network-active module; execution.network is denied" in text
-    assert "adapter: unavailable (no adapter)" in text
-    assert "adapter: available" in text
+    assert "network-active" in text
+    assert "execution.network" in text
+    assert "denied" in text
+    assert "unavailable" in text
+    assert "(no adapter)" in text
+    assert "available" in text
     assert "Allowlisted hosts: none" in text
     assert plan.digest in text
+
+    narrow_output = StringIO()
+    Console(file=narrow_output, width=60, color_system=None).print(
+        render_plan(plan, loaded.manifest, {"quality.complexity"}, compact=True)
+    )
+    narrow_text = narrow_output.getvalue()
+    assert "quality.complexity" in narrow_text
+    assert "blocked_network" in narrow_text
+    assert "unavailable" in narrow_text
+    assert plan.digest in "".join(narrow_text.split())
 
 
 async def test_plan_uses_selected_profile_and_leaves_files_unchanged(tmp_path: Path) -> None:
@@ -56,8 +75,6 @@ async def test_plan_uses_selected_profile_and_leaves_files_unchanged(tmp_path: P
         assert isinstance(app.screen, PlanScreen)
         loaded = load_manifest(path)
         assert app.screen.plan == build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL)
-        assert "no checks will run" in app.screen.preview
-        assert "unavailable (no adapter)" in app.screen.preview
         await pilot.press("escape")
         assert not isinstance(app.screen, PlanScreen)
     assert path.read_bytes() == before
