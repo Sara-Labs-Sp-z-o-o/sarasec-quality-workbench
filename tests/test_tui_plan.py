@@ -33,7 +33,10 @@ def test_plan_preview_shows_real_planner_restrictions(tmp_path: Path) -> None:
     dast = next(e for e in plan.entries if e.key == "security.dast")
     assert dast.status is PlanStatus.BLOCKED_NETWORK
     text = render_plan(plan, loaded.manifest, {"quality.complexity"})
-    assert "READ-ONLY PLAN PREVIEW" in text
+    assert "PLAN PREVIEW" in text
+    assert "Read-only · no checks will run" in text
+    assert text.index("OVERVIEW") < text.index("NETWORK") < text.index("CHECKS")
+    assert text.index("INTEGRATIONS") < text.index("PLAN DETAILS")
     assert "session-only module drafts are not included" in text
     assert "network-active module; execution.network is denied" in text
     assert "adapter: unavailable (no adapter)" in text
