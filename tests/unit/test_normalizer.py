@@ -49,6 +49,7 @@ def test_fingerprint_changes_with_rule_path_symbol_context() -> None:
     assert base != fingerprint("r", "p2", "s", "c", "m")
     assert base != fingerprint("r", "p", "s2", "c", "m")
     assert base != fingerprint("r", "p", "s", "c2", "m")
+    assert base != fingerprint("r", "p", "s", "c", "m", "other-engine")
     assert fingerprint("r", "p", "s", "a   b", "m") == fingerprint("r", "p", "s", "a b", "m")
 
 

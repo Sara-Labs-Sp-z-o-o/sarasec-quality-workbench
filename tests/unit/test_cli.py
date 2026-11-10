@@ -90,7 +90,7 @@ def test_run_rejects_missing_repo(demo_manifest: Path, tmp_path: Path) -> None:
     assert r.exit_code == 3
 
 
-def test_run_with_everything_disabled_passes_exit_0(tmp_path: Path) -> None:
+def test_run_with_everything_disabled_is_incomplete(tmp_path: Path) -> None:
     m = tmp_path / "m.yaml"
     m.write_text(
         "schema_version: 1\ntarget: {id: t1, repository: o/r, languages: [python]}\n"
@@ -100,4 +100,4 @@ def test_run_with_everything_disabled_passes_exit_0(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     r = runner.invoke(app, ["run", "--manifest", str(m), "--repo", str(repo), "--profile", "none"])
-    assert r.exit_code == 0
+    assert r.exit_code == 2  # nothing was verified, so the run cannot pass

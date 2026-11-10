@@ -8,7 +8,6 @@ cancellation, and hard output caps.
 from __future__ import annotations
 
 import contextlib
-import functools
 import os
 import platform
 import shutil
@@ -152,11 +151,28 @@ _DARWIN_SANDBOX = "/usr/bin/sandbox-exec"
 _SYSTEM_PATH = "/usr/bin:/bin"
 
 
+# System resolver socket: getaddrinfo() needs it whenever network access is allowed.
+_DARWIN_DNS_SOCKET = "/private/var/run/mDNSResponder"
+
+
 def _darwin_profile(workspace: str, network: bool) -> str:
     rules = ["(version 1)", "(allow default)"]
-    if not network:
+    if network:
+        # Host Unix sockets (docker.sock, ssh-agent, ...) reach services that can write
+        # outside the sandbox; only the DNS resolver stays reachable.
+        rules += [
+            "(deny network-outbound (remote unix-socket))",
+            f'(allow network-outbound (remote unix-socket (path-literal "{_DARWIN_DNS_SOCKET}")))',
+        ]
+    else:
         rules.append("(deny network*)")
     rules += [
+        # Unsandboxed helpers (LaunchServices, Apple Events targets) would act on the
+        # command's behalf outside the sandbox.
+        "(deny appleevent-send)",
+        "(deny lsopen)",
+        '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd")'
+        ' (global-name "com.apple.coreservices.appleevents"))',
         "(deny file-write*)",
         f'(allow file-write* (subpath "{workspace}") (literal "/dev/null")'
         ' (literal "/dev/dtracehelper") (regex #"^/dev/tty"))',
@@ -164,9 +180,9 @@ def _darwin_profile(workspace: str, network: bool) -> str:
     return "".join(rules)
 
 
-# Classic BPF that makes socket(AF_UNIX, ...) and io_uring_setup fail with EACCES. With the
-# network namespace unshared this closes the remaining route to host services: pathname Unix
-# sockets on the read-only host filesystem. socketpair() stays allowed (no filesystem path).
+# Classic BPF that makes socket(AF_UNIX, ...) and io_uring_setup fail with EACCES. This closes
+# the route to host services through pathname Unix sockets on the read-only host filesystem,
+# with or without network access. socketpair() stays allowed (no filesystem path).
 _SECCOMP_ARCH = {
     "x86_64": (0xC000003E, 41, 425),  # AUDIT_ARCH_X86_64, socket, io_uring_setup
     "amd64": (0xC000003E, 41, 425),
@@ -243,21 +259,36 @@ def sandbox_wrapper(
         return (_DARWIN_SANDBOX, "-p", _darwin_profile(ws, network))
     if sys.platform.startswith("linux"):
         bwrap = shutil.which("bwrap", path=_SYSTEM_PATH)
-        if bwrap:
-            argv = [bwrap, "--die-with-parent", "--new-session", "--ro-bind", "/", "/"]
-            argv += ["--dev", "/dev", "--proc", "/proc"]
-            argv += ["--bind", ws, ws]
+        # The Unix-socket filter applies in both modes: host sockets reach services that
+        # can write outside the read-only view even when TCP/UDP is allowed.
+        if bwrap and seccomp_fd is not None:
+            # A private PID namespace: killing bwrap tears down every descendant, and the
+            # command cannot signal host processes.
+            argv = [bwrap, "--die-with-parent", "--new-session", "--unshare-pid"]
+            argv += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+            argv += ["--bind", ws, ws, "--seccomp", str(seccomp_fd)]
             if not network:
-                if seccomp_fd is None:
-                    return None
-                argv += ["--unshare-net", "--seccomp", str(seccomp_fd)]
+                argv.append("--unshare-net")
             return (*argv, "--")
     return None
 
 
-@functools.lru_cache(maxsize=1)
+_sandbox_ok = False
+
+
 def sandbox_available() -> bool:
-    """True when a confinement wrapper exists and a trivial command runs inside it."""
+    """True when a confinement wrapper exists and a trivial command runs inside it.
+
+    Only success is cached: a transient probe failure must not disable confined
+    execution for the rest of a long-lived process.
+    """
+    global _sandbox_ok
+    if not _sandbox_ok:
+        _sandbox_ok = _probe_sandbox()
+    return _sandbox_ok
+
+
+def _probe_sandbox() -> bool:
     true = shutil.which("true", path=_SYSTEM_PATH)
     if true is None:
         return False
@@ -299,6 +330,33 @@ def _killpg(pid: int, *, hard: bool) -> None:
         os.killpg(pid, signal.SIGKILL if hard else signal.SIGTERM)
 
 
+def _exited(proc: subprocess.Popen[bytes]) -> bool:
+    """Whether the leader exited, leaving it unreaped where the platform allows.
+
+    An unreaped (zombie) leader keeps its PID, and so the process-group ID, reserved:
+    signalling the group afterwards can never hit an unrelated, recycled group.
+    """
+    if sys.platform != "win32" and proc.returncode is None and hasattr(os, "waitid"):
+        try:
+            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            pass
+    return proc.poll() is not None
+
+
+def _kill_stragglers(proc: subprocess.Popen[bytes]) -> None:
+    """SIGKILL whatever is left in the group after the leader exited."""
+    if sys.platform == "win32":
+        return
+    if proc.returncode is not None:
+        # Leader already reaped (no waitid): only a non-empty group keeps its ID reserved.
+        try:
+            os.killpg(proc.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+    _killpg(proc.pid, hard=True)
+
+
 def _attach_job(proc: subprocess.Popen[bytes]) -> JobObject | None:
     """Put a freshly started process into a kill-on-close job (Windows only)."""
     job = JobObject()
@@ -323,14 +381,14 @@ def _kill_tree(proc: subprocess.Popen[bytes], job: JobObject | None = None) -> N
                 check=False,
             )
         return
-    if proc.poll() is not None:
-        _killpg(proc.pid, hard=True)
+    if _exited(proc):
+        _kill_stragglers(proc)
         return
     _killpg(proc.pid, hard=False)
     deadline = time.monotonic() + KILL_GRACE_S
-    while time.monotonic() < deadline and proc.poll() is None:
+    while time.monotonic() < deadline and not _exited(proc):
         time.sleep(POLL_INTERVAL_S)
-    _killpg(proc.pid, hard=True)
+    _kill_stragglers(proc)
 
 
 class _Capture:
@@ -390,7 +448,7 @@ def run_command(
         if policy.sandbox:
             wrapper = None
             if sandbox_available():
-                fd = None if spec.network else _open_seccomp(stack)
+                fd = _open_seccomp(stack)
                 wrapper = sandbox_wrapper(workspace, spec.network, seccomp_fd=fd)
                 pass_fds = () if fd is None else (fd,)
             if wrapper is None:
@@ -459,7 +517,7 @@ def run_command(
         status = ExecStatus.COMPLETED
         deadline = start + spec.timeout_s
         try:
-            while proc.poll() is None:
+            while not _exited(proc):
                 if cancel is not None and cancel.is_set():
                     status = ExecStatus.CANCELLED
                     break
@@ -476,10 +534,10 @@ def run_command(
         finally:
             if sys.platform == "win32":
                 _kill_tree(proc, job)  # also reaps descendants after a normal exit
-            elif status is not ExecStatus.COMPLETED or proc.poll() is None:
+            elif status is not ExecStatus.COMPLETED or not _exited(proc):
                 _kill_tree(proc)
             else:
-                _killpg(proc.pid, hard=True)  # reap stragglers in the group
+                _kill_stragglers(proc)
             with contextlib.suppress(Exception):
                 proc.wait(timeout=KILL_GRACE_S)
             for t in threads:

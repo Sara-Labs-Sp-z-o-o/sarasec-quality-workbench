@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import socket
 import sys
@@ -300,7 +301,7 @@ UNIX_CONNECT = (
 
 
 @needs_sandbox
-def test_offline_command_cannot_reach_a_host_unix_socket(target: Path) -> None:
+def test_host_unix_sockets_are_unreachable_with_or_without_network(target: Path) -> None:
     if sys.platform == "win32":
         pytest.skip("Unix sockets are not available on Windows")
     sock_dir = Path(tempfile.mkdtemp(prefix="sarasec-sock-", dir="/tmp"))
@@ -325,8 +326,8 @@ def test_offline_command_cannot_reach_a_host_unix_socket(target: Path) -> None:
         blocked = run_command(spec, pol)
         assert blocked.stdout.decode().strip() == "denied", blocked.stderr
         open_spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target, network=True)
-        reached = run_command(open_spec, pol)
-        assert reached.stdout.decode().strip() == "reached", reached.stderr
+        networked = run_command(open_spec, pol)
+        assert networked.stdout.decode().strip() == "denied", networked.stderr
     finally:
         server.close()
         shutil.rmtree(sock_dir, ignore_errors=True)
@@ -338,3 +339,72 @@ def test_seccomp_filter_is_well_formed() -> None:
     assert executor.seccomp_unix_socket_filter("riscv64") is None
     blob = executor.seccomp_unix_socket_filter("x86_64")
     assert blob is not None and len(blob) % 8 == 0
+
+
+def test_darwin_profile_blocks_out_of_sandbox_helpers() -> None:
+    for network in (False, True):
+        profile = executor._darwin_profile("/ws", network)
+        assert "(deny appleevent-send)" in profile
+        assert "(deny lsopen)" in profile
+        assert "com.apple.coreservices.launchservicesd" in profile
+    networked = executor._darwin_profile("/ws", True)
+    assert "(deny network-outbound (remote unix-socket))" in networked
+    assert "mDNSResponder" in networked
+    assert "(deny network*)" in executor._darwin_profile("/ws", False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox")
+@needs_sandbox
+def test_sandboxed_command_cannot_send_apple_events(target: Path) -> None:
+    osa = "osascript"
+    pol = CommandPolicy(frozenset({osa}), search_path="/usr/bin")
+    spec = CommandSpec(
+        (osa, "-e", 'tell application "Finder" to get count of windows'), target, timeout_s=20
+    )
+    r = run_command(spec, pol)
+    assert r.exit_code != 0
+    assert b"-54" in r.stderr or b"-1743" in r.stderr, r.stderr
+
+
+def test_a_failed_sandbox_probe_is_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    results = iter([False, True])
+    monkeypatch.setattr(executor, "_sandbox_ok", False)
+    monkeypatch.setattr(executor, "_probe_sandbox", lambda: next(results))
+    assert executor.sandbox_available() is False
+    assert executor.sandbox_available() is True
+    assert executor.sandbox_available() is True  # success is cached; no third probe
+
+
+ESCAPER = (
+    "import os, subprocess, sys, time\n"
+    "subprocess.Popen([sys.executable, '-c',"
+    " 'import os, time; os.setsid(); time.sleep(30)', sys.argv[1]])\n"
+    "time.sleep(300)\n"
+)
+
+
+def _processes_with(marker: str) -> list[int]:
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                cmdline = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if marker.encode() in cmdline:
+                found.append(int(entry.name))
+    return found
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux PID namespace")
+@needs_sandbox
+def test_detached_grandchild_dies_with_a_timed_out_command(target: Path) -> None:
+    marker = f"sarasec-escape-{os.getpid()}-{time.monotonic_ns()}"
+    pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
+    r = run_command(CommandSpec((PY.name, "-c", ESCAPER, marker), target, timeout_s=1.5), pol)
+    assert r.status is ExecStatus.TIMEOUT
+    assert r.duration_s < 10, "run_command waited on a detached grandchild"
+    deadline = time.monotonic() + 3
+    while _processes_with(marker) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _processes_with(marker), "a setsid() grandchild survived the timeout"

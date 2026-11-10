@@ -90,6 +90,23 @@ def test_tool_caches_are_ignored(tmp_path: Path) -> None:
     assert snapshot_tree(root) == base
 
 
+def test_nested_cache_named_directories_are_verified(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    (root / "src" / ".pytest_cache").mkdir()
+    (root / "src" / ".pytest_cache" / "payload.py").write_text("a = 1\n")
+    base = snapshot_tree(root)
+    (root / "src" / ".pytest_cache" / "payload.py").write_text("a = 2\n")
+    assert snapshot_tree(root) != base
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_directory_mode_change_is_detected(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    base = snapshot_tree(root)
+    (root / "src").chmod(0o777)
+    assert snapshot_tree(root) != base
+
+
 def test_too_large_to_verify_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = make(tmp_path)
     monkeypatch.setattr("sarasec.core.snapshot.MAX_HASHED_TOTAL", 1)

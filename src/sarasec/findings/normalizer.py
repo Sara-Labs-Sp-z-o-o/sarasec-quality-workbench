@@ -39,10 +39,18 @@ def _sanitize_path(path: str) -> str:
     return redact(path, max_len=512)
 
 
-def fingerprint(rule_id: str, path: str, symbol: str | None, context: str, message: str) -> str:
-    """Stable identity from rule, path, symbol and context. Line numbers are excluded."""
+def fingerprint(
+    rule_id: str, path: str, symbol: str | None, context: str, message: str, engine: str = ""
+) -> str:
+    """Stable identity from engine, rule, path, symbol and context. Line numbers are excluded.
+
+    The engine is part of the identity: two tools sharing a rule id (e.g. 'E501') at the
+    same place are distinct findings, not one.
+    """
     basis = _WS.sub(" ", context).strip() or _WS.sub(" ", message).strip()
-    payload = canonical_json({"rule": rule_id, "path": path, "symbol": symbol or "", "ctx": basis})
+    payload = canonical_json(
+        {"engine": engine, "rule": rule_id, "path": path, "symbol": symbol or "", "ctx": basis}
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -60,7 +68,7 @@ def normalize_findings(
         unsafe = clean_path is None
         path = UNSAFE_PATH if clean_path is None else _sanitize_path(clean_path)
         context = redact(item.context or "", max_len=None)
-        fp = fingerprint(item.rule_id, path, item.symbol, context, item.message)
+        fp = fingerprint(item.rule_id, path, item.symbol, context, item.message, engine)
         confidence = Confidence.LOW if unsafe else item.confidence
         verification = item.verification_status
         if unsafe:

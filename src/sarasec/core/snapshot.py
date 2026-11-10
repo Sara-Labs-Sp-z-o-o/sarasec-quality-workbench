@@ -7,7 +7,8 @@ import os
 import stat
 from pathlib import Path
 
-# Non-executable tool caches only. Everything else, including .git, is verified.
+# Non-executable tool caches at the repository root only. Everything else, including .git,
+# is verified.
 DEFAULT_IGNORE = frozenset({".ruff_cache", ".mypy_cache", ".pytest_cache"})
 MAX_FILES = 200_000
 MAX_HASHED_TOTAL = 2 * 1024 * 1024 * 1024
@@ -56,8 +57,11 @@ def snapshot_tree(
         raise SnapshotError(f"cannot traverse {name}: {exc.strerror}") from exc
 
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=fail):
-        dirnames[:] = sorted(d for d in dirnames if d not in ignore)
         base = Path(dirpath)
+        # Ignored names apply at the repository root only: a nested '.pytest_cache' is
+        # ordinary content a hostile repository could use to hide a modification.
+        at_root = base == root
+        dirnames[:] = sorted(d for d in dirnames if not (at_root and d in ignore))
         for name in sorted(filenames):
             count += 1
             if count > MAX_FILES:
@@ -71,8 +75,11 @@ def snapshot_tree(
             if not stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
                 raise SnapshotError(f"cannot verify special file {rel} (pipe, socket or device)")
             record = f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_mode}"
-            if path.is_symlink():
-                record += f"\0->{os.readlink(path)}"
+            if stat.S_ISLNK(st.st_mode):
+                try:
+                    record += f"\0->{os.readlink(path)}"
+                except OSError as exc:
+                    raise SnapshotError(f"cannot read link {rel}: {exc.strerror}") from exc
             else:
                 file_digest = hashlib.sha256()
                 hashed += _hash_file(path, rel, file_digest)
@@ -82,8 +89,14 @@ def snapshot_tree(
             digest.update(record.encode("utf-8", "surrogateescape") + b"\n")
         for d in dirnames:
             dpath = base / d
-            record = f"dir\0{dpath.relative_to(root).as_posix()}"
-            if dpath.is_symlink():
-                record += f"\0->{os.readlink(dpath)}"
+            rel = dpath.relative_to(root).as_posix()
+            try:
+                st = dpath.lstat()
+                link = os.readlink(dpath) if stat.S_ISLNK(st.st_mode) else None
+            except OSError as exc:
+                raise SnapshotError(f"cannot stat {rel}: {exc.strerror}") from exc
+            record = f"dir\0{rel}\0{st.st_mode}"
+            if link is not None:
+                record += f"\0->{link}"
             digest.update(record.encode("utf-8", "surrogateescape") + b"\n")
     return digest.hexdigest()
