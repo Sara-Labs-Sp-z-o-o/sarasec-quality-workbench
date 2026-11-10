@@ -1,0 +1,82 @@
+"""Exercise the read-only plan preview with synthetic targets."""
+
+from pathlib import Path
+
+import yaml
+from textual.widgets import Select, Static
+
+from sarasec.config.loader import load_manifest
+from sarasec.core.planner import Context, PlanStatus, build_plan
+from sarasec.core.store import Store
+from sarasec.tui.app import WorkbenchApp
+from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.plan import PlanScreen, render_plan
+
+
+def registered_target(tmp_path: Path) -> tuple[Store, Path]:
+    path = tmp_path / "sarasec.yaml"
+    data = yaml.safe_load(Path("examples/targets/demo/sarasec.yaml").read_text(encoding="utf-8"))
+    data["checks"]["security"]["dast"]["mode"] = "audit"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    return store, path
+
+
+def test_plan_preview_shows_real_planner_restrictions(tmp_path: Path) -> None:
+    _, path = registered_target(tmp_path)
+    loaded = load_manifest(path)
+    plan = build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL)
+    dast = next(e for e in plan.entries if e.key == "security.dast")
+    assert dast.status is PlanStatus.BLOCKED_NETWORK
+    text = render_plan(plan, loaded.manifest, {"quality.complexity"})
+    assert "READ-ONLY PLAN PREVIEW" in text
+    assert "session-only module drafts are not included" in text
+    assert "network-active module; execution.network is denied" in text
+    assert "adapter: unavailable (no adapter)" in text
+    assert "adapter: available" in text
+    assert "Allowlisted hosts: none" in text
+    assert plan.digest in text
+
+
+async def test_plan_uses_selected_profile_and_leaves_files_unchanged(tmp_path: Path) -> None:
+    store, path = registered_target(tmp_path)
+    before = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter")
+        app.query_one("#profile", Select).value = "deep"
+        await pilot.press("p")
+        assert isinstance(app.screen, PlanScreen)
+        loaded = load_manifest(path)
+        assert app.screen.plan == build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL)
+        assert "no checks will run" in app.screen.preview
+        assert "unavailable (no adapter)" in app.screen.preview
+        await pilot.press("escape")
+        assert not isinstance(app.screen, PlanScreen)
+    assert path.read_bytes() == before
+
+
+async def test_plan_without_valid_selection_is_refused(tmp_path: Path) -> None:
+    app = WorkbenchApp(RegistryTargetSource(Store(tmp_path / "state")))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("p")
+        assert not isinstance(app.screen, PlanScreen)
+        assert "Select a valid target" in str(app.query_one("#selection", Static).render())
+
+
+async def test_plan_refuses_stale_profile(tmp_path: Path) -> None:
+    store, path = registered_target(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+        app.query_one("#profile", Select).value = "pre-commit"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        del data["profiles"]["pre-commit"]
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        await pilot.press("p")
+        assert not isinstance(app.screen, PlanScreen)
+        assert "unknown profile" in str(app.query_one("#selection", Static).render())

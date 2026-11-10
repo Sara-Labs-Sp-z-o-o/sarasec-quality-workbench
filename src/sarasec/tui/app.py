@@ -9,10 +9,13 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Label, ListItem, ListView, Select, Static
 
-from sarasec.config.loader import ConfigError, load_manifest
+from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
+from sarasec.core.adapter import default_adapters
+from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.store import StoreError
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import ModulesScreen
+from sarasec.tui.plan import PlanScreen
 
 
 def safe_text(value: str) -> str:
@@ -32,7 +35,8 @@ class HelpScreen(ModalScreen[None]):
         with Vertical(id="help"):
             yield Static("Help", classes="heading")
             yield Static(
-                "Tab: move focus  |  Arrows: navigate  |  Enter: select  |  M: modules\n"
+                "Tab: move focus  |  Arrows: navigate  |  Enter: select\n"
+                "M: modules preview  |  P: plan preview\n"
                 "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
                 "Register targets with sarasec targets add <manifest>. "
                 "Profile selection does not run or save a scan."
@@ -46,6 +50,7 @@ class WorkbenchApp(App[None]):
         Binding("q", "quit", "Quit"),
         Binding("question_mark", "help", "Help"),
         Binding("m", "modules", "Modules"),
+        Binding("p", "plan", "Plan"),
     ]
     CSS = """
     Screen { layout: vertical; }
@@ -113,7 +118,7 @@ class WorkbenchApp(App[None]):
         details += (
             f" | Invalid: {target.error}"
             if target.error
-            else " | M: modules preview. Scan execution unavailable."
+            else " | M: modules preview | P: plan preview."
         )
         self.query_one("#selection", Static).update(safe_text(details))
         if not profile.disabled:
@@ -123,10 +128,15 @@ class WorkbenchApp(App[None]):
         self.push_screen(HelpScreen())
 
     def action_modules(self) -> None:
+        loaded = self._selected_manifest("modules")
+        if loaded is not None:
+            self.push_screen(ModulesScreen(loaded.manifest))
+
+    def _selected_manifest(self, destination: str) -> LoadedManifest | None:
         target = self.selected_target
         if target is None or target.error:
             self.query_one("#selection", Static).update("Select a valid target first.")
-            return
+            return None
         try:
             loaded = load_manifest(Path(target.manifest_path))
             if (loaded.manifest.target.id, loaded.manifest.target.repository) != (
@@ -136,7 +146,22 @@ class WorkbenchApp(App[None]):
                 raise ConfigError("Target identity changed; register this manifest again.")
         except ConfigError as exc:
             self.query_one("#selection", Static).update(
-                f"Cannot open modules: {safe_text(str(exc))}"
+                f"Cannot open {destination}: {safe_text(str(exc))}"
             )
+            return None
+        return loaded
+
+    def action_plan(self) -> None:
+        loaded = self._selected_manifest("plan")
+        if loaded is None:
             return
-        self.push_screen(ModulesScreen(loaded.manifest))
+        profile = self.query_one("#profile", Select).value
+        if not isinstance(profile, str):
+            self.query_one("#selection", Static).update("Select a profile first.")
+            return
+        try:
+            plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL)
+        except PlanError as exc:
+            self.query_one("#selection", Static).update(f"Cannot open plan: {safe_text(str(exc))}")
+            return
+        self.push_screen(PlanScreen(plan, loaded.manifest, default_adapters().keys()))
