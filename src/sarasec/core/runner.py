@@ -86,6 +86,8 @@ def aggregate_status(modules: tuple[ModuleResult, ...]) -> RunStatus:
         return RunStatus.INCOMPLETE
     if any(m.status is ModuleStatus.FINDINGS and m.mode == Mode.GATE.value for m in modules):
         return RunStatus.INCOMPLETE  # an unevaluated gate must never read as passed
+    if not statuses & {ModuleStatus.PASSED, ModuleStatus.FINDINGS}:
+        return RunStatus.INCOMPLETE  # every module disabled or skipped: nothing was verified
     return RunStatus.PASSED
 
 
@@ -98,35 +100,36 @@ def _run_module(
     policy: CommandPolicy,
     clock: Clock,
     versions: dict[str, str],
-) -> ModuleResult:
+    before: str | None = None,
+) -> tuple[ModuleResult, str | None]:
+    """Run one module. Also returns the post-run tree digest (None when it is unknown), which
+    the next module reuses as its pre-run digest since nothing runs in between."""
     started = time.monotonic()
-    try:
-        before = snapshot_tree(repo_path)
-    except SnapshotError as exc:
-        return _static_result(
-            entry, ModuleStatus.ERROR, f"cannot verify read-only: {redact(str(exc))}"
-        )
+    if before is None:
+        try:
+            before = snapshot_tree(repo_path)
+        except SnapshotError as exc:
+            why = f"cannot verify read-only: {redact(str(exc))}"
+            return _static_result(entry, ModuleStatus.ERROR, why), None
     ctx = AdapterContext(manifest, repo_path, entry, cancel, policy)
     try:
         result = adapter.run(ctx)
     except ExecError as exc:
-        return _static_result(entry, ModuleStatus.ERROR, f"command refused: {redact(str(exc))}")
+        why = f"command refused: {redact(str(exc))}"
+        return _static_result(entry, ModuleStatus.ERROR, why), None
     except Exception as exc:  # adapter crash must not look like a clean scan
-        return _static_result(
-            entry, ModuleStatus.ERROR, f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
-        )
+        why = f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
+        return _static_result(entry, ModuleStatus.ERROR, why), None
     duration_ms = int((time.monotonic() - started) * 1000)
 
     try:
         after = snapshot_tree(repo_path)
     except SnapshotError as exc:
-        return _static_result(
-            entry, ModuleStatus.ERROR, f"cannot verify read-only: {redact(str(exc))}"
-        )
+        why = f"cannot verify read-only: {redact(str(exc))}"
+        return _static_result(entry, ModuleStatus.ERROR, why), None
     if before != after:
-        return _static_result(
-            entry, ModuleStatus.ERROR, "target checkout was modified during the run"
-        )
+        why = "target checkout was modified during the run"
+        return _static_result(entry, ModuleStatus.ERROR, why), after
 
     tool_version = redact(result.tool_version, 64) if result.tool_version else None
     coverage = (
@@ -169,7 +172,7 @@ def _run_module(
             reason = "gate policy is not evaluated yet; findings cannot be treated as a pass"
     else:
         status = ModuleStatus.PASSED
-    return ModuleResult(
+    module = ModuleResult(
         key=entry.key,
         status=status,
         mode=entry.mode,
@@ -180,6 +183,7 @@ def _run_module(
         duration_ms=duration_ms,
         findings=findings,
     )
+    return module, after
 
 
 def execute_plan(
@@ -204,6 +208,8 @@ def execute_plan(
     repo_path = repo_path.resolve()
     modules: list[ModuleResult] = []
     versions: dict[str, str] = {}
+    modules_run = 0
+    tree_digest: str | None = None
 
     try:
         for entry in plan.entries:
@@ -230,11 +236,19 @@ def execute_plan(
                     )
                 )
             else:
-                modules.append(
-                    _run_module(
-                        entry, adapter, manifest, repo_path, cancel, policy, clock, versions
-                    )
+                modules_run += 1
+                module, tree_digest = _run_module(
+                    entry,
+                    adapter,
+                    manifest,
+                    repo_path,
+                    cancel,
+                    policy,
+                    clock,
+                    versions,
+                    before=tree_digest,
                 )
+                modules.append(module)
     except KeyboardInterrupt:
         cancel.set()
         done = {m.key for m in modules}
@@ -259,7 +273,7 @@ def execute_plan(
         scanner_versions=dict(sorted(versions.items())),
         started_at=started_at,
         finished_at=clock(),
-        limits_used={"modules_run": sum(1 for m in final if m.duration_ms or m.coverage)},
+        limits_used={"modules_run": modules_run},
         modules=final,
         report_digest=compute_report_digest(_stable_body(plan, final, versions)),
     )

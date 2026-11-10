@@ -202,7 +202,40 @@ def test_disabled_and_blocked_modules(demo_manifest: Path, repo: Path) -> None:
     st = rec.module_status
     assert st["security.dast"] == "disabled"
     assert "incomplete" not in st.values()
-    assert rec.status is RunStatus.PASSED  # nothing enabled and required; policy comes later
+    assert rec.status is RunStatus.INCOMPLETE  # nothing ran, so nothing was verified
+    assert rec.limits_used["modules_run"] == 0
+
+
+def test_only_skipped_or_disabled_modules_is_not_a_pass() -> None:
+    mods = (_module(ModuleStatus.DISABLED, "gate"), _module(ModuleStatus.SKIPPED, "audit"))
+    assert aggregate_status(mods) is RunStatus.INCOMPLETE
+    assert aggregate_status(()) is RunStatus.INCOMPLETE
+
+
+def test_tree_is_hashed_once_between_modules(
+    demo_manifest: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.snapshot import snapshot_tree as real
+
+    calls: list[Path] = []
+
+    def counting(root: Path) -> str:
+        calls.append(root)
+        return real(root)
+
+    monkeypatch.setattr("sarasec.core.runner.snapshot_tree", counting)
+    keys = ["quality.ruff", "quality.mypy", "quality.typescript", "security.secrets"]
+    rec = run(demo_manifest, repo, [Fake(k, clean) for k in keys])
+    assert rec.limits_used["modules_run"] == len(keys)
+    assert len(calls) == len(keys) + 1
+
+
+def test_instant_error_module_is_counted_as_run(demo_manifest: Path, repo: Path) -> None:
+    def broken(ctx: AdapterContext) -> AdapterResult:
+        return AdapterResult(errors=("tool missing",))
+
+    rec = run(demo_manifest, repo, [Fake("quality.ruff", broken)])
+    assert rec.limits_used["modules_run"] == 1
 
 
 def test_report_digest_is_reproducible(demo_manifest: Path, repo: Path) -> None:
