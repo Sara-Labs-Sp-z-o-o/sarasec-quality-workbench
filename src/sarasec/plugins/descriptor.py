@@ -268,6 +268,25 @@ class Permissions(_Strict):
     writable_output: bool = False
 
 
+class Entrypoint(_Strict):
+    """The script the host runs for a check (host API 1.1).
+
+    The path is relative to the package root. The host runs it with a fixed interpreter and a
+    fixed argument list; a descriptor cannot supply command lines or shell syntax.
+    """
+
+    script: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    interpreter: Literal["python3"] = "python3"
+
+    @field_validator("script")
+    @classmethod
+    def _script(cls, v: str) -> str:
+        check_safe_relative_path(v)
+        if not v.endswith(".py") or v.startswith("-") or "/-" in v:
+            raise ValueError("script must be a .py file path that does not start with '-'")
+        return v
+
+
 class CheckDescriptor(_Strict):
     id: LocalId
     title: Text
@@ -284,6 +303,7 @@ class CheckDescriptor(_Strict):
     outputs: tuple[Token, ...] = Field(default=("findings",), min_length=1, max_length=16)
     resources: Resources = Field(default_factory=Resources)
     permissions: Permissions = Field(default_factory=Permissions)
+    entrypoint: Entrypoint | None = None
     aliases: tuple[Annotated[str, StringConstraints(max_length=64)], ...] = Field(
         default=(), max_length=8
     )
@@ -383,6 +403,8 @@ class PluginDescriptor(_Strict):
         dupes = sorted({i for i in ids if ids.count(i) > 1})
         if dupes:
             raise ValueError(f"duplicate check ids: {', '.join(dupes)}")
+        if any(c.entrypoint for c in self.checks) and self.host_api.min_minor < 1:
+            raise ValueError("checks with an entrypoint require host_api min_minor >= 1")
         aliases = [a for c in self.checks for a in c.aliases]
         dup_aliases = sorted({a for a in aliases if aliases.count(a) > 1})
         if dup_aliases:

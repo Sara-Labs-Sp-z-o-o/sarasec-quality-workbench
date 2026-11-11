@@ -31,3 +31,7 @@
 - {file: invalid-tool-constraint.yaml, outcome: invalid, error: "invalid version constraint"}
 - {file: invalid-extension-namespace.yaml, outcome: invalid, error: "reverse-domain namespace"}
 - {file: invalid-api-range.yaml, outcome: invalid, error: "max_minor must be >= min_minor"}
+- {file: valid-entrypoint.yaml, outcome: valid}
+- {file: invalid-entrypoint-api.yaml, outcome: invalid, error: "entrypoint require host_api min_minor >= 1"}
+- {file: invalid-entrypoint-path.yaml, outcome: invalid, error: "must not contain '..'"}
+- {file: invalid-entrypoint-suffix.yaml, outcome: invalid, error: "script must be a .py file"}

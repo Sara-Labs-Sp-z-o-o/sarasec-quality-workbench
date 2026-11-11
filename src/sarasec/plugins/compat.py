@@ -20,7 +20,7 @@ class HostApi:
         return f"{self.major}.{self.minor}"
 
 
-HOST_API = HostApi(1, 0)
+HOST_API = HostApi(1, 1)
 
 
 def incompatibility(declared: HostApiRange, host: HostApi = HOST_API) -> str | None:
