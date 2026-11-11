@@ -28,14 +28,14 @@ flowchart LR
 | Planner | Computes exact check plan and permissions | No implicit production network access |
 | Runner | Controls subprocesses, timeouts, concurrency and cancellation | Scanners cannot modify target source; artifacts are isolated |
 | Plugin registry / default bundle | Registers bundled and optional independent check descriptors | The same host contract, permissions and policy apply to all plugins |
-| Quality plugins | Reuse target lint, type, test and coverage checks; add architecture/test-integrity checks | Don't claim ESLint ran if the target's script only runs TypeScript |
+| Quality plugins | Reuse target lint, type, test and coverage checks (Ruff, mypy and report ingestion for TypeScript, ESLint, tests and coverage are implemented); architecture/test-integrity checks are planned | Don't claim ESLint ran if the target's script only runs TypeScript |
 | Security plugins | Secrets, dependencies, SAST, container/IaC, authorized API/DAST checks | Active probes require synthetic targets and explicit scopes |
 | Findings store | Normalized location, evidence, severity, confidence, run ID, tool version | Strip secret values and minimize stored source snippets |
 | Baseline/policy engine | Compare new, existing and regressed findings; evaluate deterministic gates | Tool outages and skipped checks cannot return a passing verdict |
 | Advisory integrations | Optional LLM analysis and runtime signals | Never gate PRs without a verified deterministic rule; external source transfer requires opt-in |
 | CLI / Textual TUI | One shared engine for automation and keyboard-driven workflows | Presentation cannot bypass runner or policy safeguards |
 
-The [plugin standard](PLUGIN_STANDARD.md) defines how separately distributed adapters register checks with the shared engine. Plugin registration (descriptor validation, host API compatibility, pinned digests and the shared registry) is implemented. Executing plugin checks is not implemented yet. Registering a plugin does not grant permissions or change CI policy.
+The [plugin standard](PLUGIN_STANDARD.md) defines how separately distributed adapters register checks with the shared engine. Plugin registration (descriptor validation, host API compatibility, pinned digests and the shared registry) and bounded execution of plugin checks are implemented, as is the first default bundle of quality checks (see [the bundle guide](DEFAULT_BUNDLE.md)). Policy evaluation of plugin findings is not. Registering a plugin does not grant permissions or change CI policy.
 
 ## Key design decisions
 

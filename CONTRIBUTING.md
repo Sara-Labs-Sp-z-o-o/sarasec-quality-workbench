@@ -31,7 +31,7 @@ SaraSec favors evidence-backed, small, comprehensible changes over broad securit
 5. Never include real project secrets, user data or private security findings in examples, documentation or screenshots.
 6. Update CLI help, terminal Help, README and genuine screenshot assets when an operator workflow changes.
 7. Include changes to the affected contracts, documented migration behavior and examples when modifying configuration or findings schemas.
-8. For plugin contracts or adapters, follow the [plugin standard](docs/PLUGIN_STANDARD.md), including versioning, isolation and conformance fixtures. When a descriptor model changes, regenerate `src/sarasec/plugins/schema/plugin-descriptor.v1.json` (`uv run sarasec plugins schema`) and update the conformance cases in the same change. Do not describe planned plugin behaviour (such as executing checks) as implemented.
+8. For plugin contracts or adapters, follow the [plugin standard](docs/PLUGIN_STANDARD.md), including versioning, isolation and conformance fixtures. When a descriptor model changes, regenerate `src/sarasec/plugins/schema/plugin-descriptor.v1.json` (`uv run sarasec plugins schema`) and update the conformance cases in the same change. Do not describe planned plugin behaviour as implemented. When you change a bundled package under `src/sarasec/bundle/`, review the change and regenerate its digest lock with `uv run python -m sarasec.bundle --write` in the same commit; a test fails otherwise.
 
 ## Branches and merging
 
@@ -80,6 +80,7 @@ Behavior that is implemented but not fully covered by automated tests, and safet
 - `max_parallel_checks` is not honored yet; modules run sequentially, so there is no concurrency test.
 - Gate policy is not evaluated: a gate-mode module with findings makes the run `incomplete`. Exit code `1` and `policy_failed` arrive with the policy engine and need end-to-end CLI tests then.
 - Redaction patterns are tested against synthetic secrets only; add cases when a new token format is found.
+- The default quality bundle reads CI reports for TypeScript, ESLint, tests and coverage but never runs those tools, and cannot tell a stale report from a fresh one. Ruff and mypy run in the host's environment, so mypy cannot see a target's own dependencies. The sandboxed Ruff/mypy run is tested on the platforms where CI has the tools and a sandbox. Details are in the [bundle guide](docs/DEFAULT_BUNDLE.md#known-limitations).
 
 ## Vulnerabilities
 
