@@ -173,14 +173,14 @@ def run(config: dict[str, Any]) -> Result:
         )
     for pattern in critical:
         _bundle.safe_relative(pattern)
-        matched = {p: v for p, v in merged.items() if _bundle.glob_match(pattern, p)}
+        matched = {p: v for p, v in merged.items() if v and _bundle.glob_match(pattern, p)}
         if not matched:
             findings.append(
                 _bundle.finding(
                     "coverage.critical-path-missing",
                     "medium",
                     where,
-                    f"critical path {pattern} has no coverage data in the reports",
+                    f"critical path {pattern} has no measurable lines in the reports",
                     symbol=pattern,
                 )
             )

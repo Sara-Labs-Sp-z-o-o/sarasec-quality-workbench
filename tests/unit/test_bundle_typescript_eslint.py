@@ -146,12 +146,44 @@ def test_eslint_message_without_severity_is_refused(tmp_path: Path) -> None:
         {
             "filePath": "a.ts",
             "messages": [{"ruleId": "x", "message": "m", "severity": 3}],
-            "errorCount": 1,
+            "errorCount": 0,
             "warningCount": 0,
         }
     ]
     with pytest.raises(CheckError, match="severity"):
         eslint_check.parse_report(art(json.dumps(bad), "e.json"), str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("errors", "warnings", "messages"),
+    [
+        (1, 0, []),  # declares an error it does not list
+        (0, 0, [{"ruleId": "x", "severity": 2, "message": "m"}]),  # lists an undeclared error
+        (0, 1, [{"ruleId": "x", "severity": 2, "message": "m"}]),  # wrong kind
+    ],
+)
+def test_eslint_counts_must_match_the_listed_messages(
+    errors: int, warnings: int, messages: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    report = [
+        {
+            "filePath": "src/a.ts",
+            "messages": messages,
+            "errorCount": errors,
+            "warningCount": warnings,
+        }
+    ]
+    with pytest.raises(CheckError, match="incomplete or contradictory"):
+        eslint_check.parse_report(art(json.dumps(report), "e.json"), str(tmp_path))
+
+
+def test_a_contradictory_eslint_report_is_an_error_through_the_host(
+    tmp_path: Path, repo: Path
+) -> None:
+    bad = [{"filePath": "src/app.ts", "messages": [], "errorCount": 1, "warningCount": 0}]
+    (repo / "reports" / "e.json").write_text(json.dumps(bad))
+    module = module_of(run_key(tmp_path, repo, "quality.eslint", {"reports": ["reports/e.json"]}))
+    assert module.status is ModuleStatus.ERROR
 
 
 # ---- through the host ------------------------------------------------------------------

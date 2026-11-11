@@ -113,6 +113,47 @@ def test_junit_refuses_other_documents(text: str, tmp_path: Path) -> None:
         tests_check.parse_report(art(text), str(tmp_path))
 
 
+def suite_findings(text: str, tmp_path: Path) -> list[str]:
+    _, findings = tests_check.parse_report(art(text), str(tmp_path))
+    return [f["message"] for f in findings]
+
+
+def test_suite_that_declares_a_failure_its_cases_do_not_show_is_reported(tmp_path: Path) -> None:
+    text = (
+        '<testsuite name="s" tests="2" failures="1">'
+        + case("pass")
+        + case("other")
+        + "</testsuite>"
+    )
+    (message,) = suite_findings(text, tmp_path)
+    assert "declares 1 failures but its test cases show 0" in message
+    errors = '<testsuite name="s" errors="2">' + case("a", "<error/>") + case("b") + "</testsuite>"
+    (message,) = suite_findings(errors, tmp_path)
+    assert "declares 2 errors but its test cases show 1" in message
+
+
+def test_consistent_and_nested_suites_raise_no_mismatch(tmp_path: Path) -> None:
+    consistent = '<testsuite name="s" failures="1">' + case("a", FAIL) + case("b") + "</testsuite>"
+    assert suite_findings(consistent, tmp_path) == []
+    nested = (
+        '<testsuites><testsuite name="outer" failures="1">'
+        + case("a")
+        + '<testsuite name="inner">'
+        + case("b", FAIL)
+        + "</testsuite></testsuite></testsuites>"
+    )
+    assert suite_findings(nested, tmp_path) == [], "failures counted in a nested suite satisfy it"
+    fewer = '<testsuite name="s" failures="0">' + case("a", FAIL) + "</testsuite>"
+    assert suite_findings(fewer, tmp_path) == [], "an extra real failure is still a failure"
+
+
+def test_declared_suite_failure_is_not_green_through_the_host(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/junit.xml", '<testsuite name="s" failures="1">' + case("a") + "</testsuite>")
+    module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
+    assert module.status is ModuleStatus.FINDINGS
+    assert [f.rule_id for f in module.findings] == ["test.suite-error"]
+
+
 # ---- JUnit through the host ------------------------------------------------------------
 
 
@@ -345,6 +386,23 @@ def test_critical_path_below_minimum_and_missing_are_both_reported(
         "coverage.critical-below-threshold",
         "coverage.critical-path-missing",
     ]
+
+
+def test_critical_path_with_no_measurable_lines_is_missing_coverage(
+    tmp_path: Path, repo: Path
+) -> None:
+    put(
+        repo,
+        "reports/lcov.info",
+        "SF:src/critical.py\nend_of_record\nSF:src/other.py\nDA:1,1\nend_of_record\n",
+    )
+    settings = reports(
+        "reports/lcov.info", critical_paths=["src/critical.py"], min_critical_percent=90
+    )
+    module = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    assert module.status is ModuleStatus.FINDINGS
+    assert [f.rule_id for f in module.findings] == ["coverage.critical-path-missing"]
+    assert "no measurable lines" in module.findings[0].message
 
 
 def test_empty_or_missing_coverage_is_not_green(tmp_path: Path, repo: Path) -> None:

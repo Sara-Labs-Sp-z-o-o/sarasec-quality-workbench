@@ -56,6 +56,14 @@ def parse_report(artifact: Artifact, root: str) -> tuple[list[dict[str, Any]], s
     for result in data:
         messages = result["messages"]
         path = _bundle.locate(result["filePath"], root) or artifact.path
+        errors = sum(1 for m in messages if isinstance(m, dict) and m.get("severity") == 2)
+        warnings = sum(1 for m in messages if isinstance(m, dict) and m.get("severity") == 1)
+        if (errors, warnings) != (result["errorCount"], result["warningCount"]):
+            raise CheckError(
+                f"{artifact.path}: {_bundle.clean(path, 80)} declares {result['errorCount']} "
+                f"error(s) and {result['warningCount']} warning(s) but lists {errors} and "
+                f"{warnings}; the report is incomplete or contradictory"
+            )
         if _ignored(messages):
             continue
         linted.add(path)

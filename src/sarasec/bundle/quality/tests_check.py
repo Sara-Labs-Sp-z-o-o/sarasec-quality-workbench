@@ -77,6 +77,37 @@ def _case_outcome(element: Element) -> tuple[str, str, bool]:
     return outcome, detail, retried
 
 
+def _declared_mismatch(suite: Element, artifact: Artifact) -> list[dict[str, Any]]:
+    """A suite that declares more failures or errors than its test cases show is contradictory.
+
+    Counting descendants keeps nested suites from causing false alarms: a suite's own counts may
+    include them, and more observed failures than declared are real failures anyway.
+    """
+    observed = {"failures": 0, "errors": 0}
+    for case in suite.iter("testcase"):
+        tags = {local(c.tag) for c in case}
+        observed["failures"] += "failure" in tags
+        observed["errors"] += "error" in tags
+    found: list[dict[str, Any]] = []
+    for attr, seen in observed.items():
+        value = suite.get(attr)
+        declared = int(value) if value is not None and value.isdigit() else 0
+        if declared > seen:
+            name = suite.get("name") or "?"
+            found.append(
+                _bundle.finding(
+                    "test.suite-error",
+                    "high",
+                    artifact.path,
+                    f"suite {name} declares {declared} {attr} but its test cases show {seen}; "
+                    "the report is incomplete or contradictory",
+                    symbol=name,
+                    diagnostic=f"{artifact.path}#{name}:{attr}",
+                )
+            )
+    return found
+
+
 def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[str, Any]]]:
     """Return the test cases and findings for suites that failed without any test case."""
     tree = _bundle.parse_xml(artifact)
@@ -96,6 +127,8 @@ def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[s
             case.outcomes.append(outcome)
             case.retried = case.retried or retried
             case.detail = case.detail or detail
+        elif tag == "testsuite" and any(local(c.tag) == "testcase" for c in element):
+            suite_findings += _declared_mismatch(element, artifact)
         elif tag == "testsuite" and not any(
             local(c.tag) in ("testcase", "testsuite") for c in element
         ):
