@@ -601,8 +601,14 @@ def test_cli_end_to_end(tmp_path: Path, repo: Path) -> None:
     ran = cli.invoke(
         app, ["run", "--manifest", str(manifest_path), "--repo", str(repo), "--profile", "p"]
     )
-    assert ran.exit_code == 0, ran.output
-    assert f"[{PLUGIN} 1.0.0]" in ran.output and "findings=1" in ran.output
+    assert f"[{PLUGIN} 1.0.0]" in ran.output
+    if sandbox_available():
+        assert ran.exit_code == 0, ran.output
+        assert "findings=1" in ran.output
+    else:
+        # No confinement on this host (e.g. Windows): the plugin must not run unconfined.
+        assert ran.exit_code == 2, ran.output
+        assert "cannot confine the command" in ran.output and "findings=0" in ran.output
     manifest_path.write_text(manifest_path.read_text().replace("limit: 3", "limit: 0"))
     bad = cli.invoke(
         app, ["run", "--manifest", str(manifest_path), "--repo", str(repo), "--profile", "p"]
