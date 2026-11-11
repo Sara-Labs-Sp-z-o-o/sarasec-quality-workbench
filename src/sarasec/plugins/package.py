@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import stat
 from collections.abc import Collection
 from pathlib import Path
@@ -37,6 +38,25 @@ def is_digest(value: str) -> bool:
 
 def package_digest(root: Path) -> str:
     return scan_package(root)[0]
+
+
+def copy_package(root: Path, dest: Path) -> None:
+    """Copy a package to ``dest`` without bytecode caches or sourceless bytecode.
+
+    The digest ignores ``__pycache__`` and ``.pyc``/``.pyo`` files, so they are not part of
+    what was reviewed; a copy made for execution must not carry them, or the interpreter
+    could load code the digest never covered. Symlinks are copied as links so that the
+    caller's digest of the copy refuses them. Callers must digest ``dest`` afterwards.
+    """
+    try:
+        shutil.copytree(
+            root,
+            dest,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(*_EXCLUDED_DIRS, *(f"*{s}" for s in _EXCLUDED_SUFFIXES)),
+        )
+    except (OSError, shutil.Error) as exc:
+        raise PackageError(f"cannot copy plugin package: {exc}") from exc
 
 
 def scan_package(

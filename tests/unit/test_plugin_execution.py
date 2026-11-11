@@ -3,6 +3,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
+import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -327,6 +331,64 @@ def test_package_changed_between_plan_and_run_is_refused(
     assert module.status is ModuleStatus.ERROR and "changed since registration" in (
         module.reason or ""
     )
+
+
+BYTECODE_CHECK = (
+    HEADER
+    + """
+import helper
+try:
+    import sideload
+    side = sideload.VALUE
+except ImportError:
+    side = "absent"
+print(json.dumps({"protocol": 1, "check": check, "findings": [],
+                  "coverage": {"analyzed": 1, "detail": helper.VALUE + "/" + side}}))
+"""
+)
+
+
+def _compile_to(python: str, source: Path, cfile: Path) -> None:
+    cfile.parent.mkdir(parents=True, exist_ok=True)
+    code = "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)"
+    subprocess.run([python, "-c", code, str(source), str(cfile)], check=True)
+
+
+def test_planted_bytecode_is_never_loaded(tmp_path: Path, store: Store, repo: Path) -> None:
+    """The digest ignores bytecode, so the interpreter must never be able to read it."""
+    python = shutil.which("python3", path=POLICY.search_path)
+    assert python is not None
+    pkg = make_plugin(tmp_path / "pkg", BYTECODE_CHECK)
+    helper = pkg / "helper.py"
+    helper.write_text('VALUE = "reviewed"\n')
+    digest = package_digest(pkg)
+    registry = register(store, pkg)
+
+    # A timestamp-valid cache for helper.py that holds different code (same size and mtime).
+    evil = tmp_path / "evil.py"
+    evil.write_text('VALUE = "poisoned"\n')
+    os.utime(evil, ns=(helper.stat().st_atime_ns, helper.stat().st_mtime_ns))
+    cache = Path(importlib.util.cache_from_source(str(helper)))
+    _compile_to(python, evil, cache)
+    # And a sourceless module that exists only as bytecode.
+    side_src = tmp_path / "sideload.py"
+    side_src.write_text('VALUE = "poisoned"\n')
+    _compile_to(python, side_src, pkg / "sideload.pyc")
+
+    # Control: the plain interpreter really would load both from the package directory.
+    control = subprocess.run(
+        [python, "-c", "import helper, sideload; print(helper.VALUE, sideload.VALUE)"],
+        cwd=pkg,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert control == ["poisoned", "poisoned"]
+    assert package_digest(pkg) == digest, "bytecode must not be part of the digest"
+
+    module = only(run(manifest(), registry, repo))
+    assert module.status is ModuleStatus.PASSED, module.reason
+    assert module.coverage and module.coverage.detail == "reviewed/absent"
 
 
 # ---- output validation -----------------------------------------------------------------

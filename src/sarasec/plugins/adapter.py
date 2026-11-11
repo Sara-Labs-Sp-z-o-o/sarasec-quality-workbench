@@ -21,6 +21,7 @@ import dataclasses
 import json
 import shutil
 import stat
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
@@ -36,7 +37,7 @@ from sarasec.core.text import safe_text
 from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import CheckKind
-from sarasec.plugins.package import PackageError, package_digest
+from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
 PROTOCOL_VERSION = 1
@@ -145,23 +146,32 @@ class PluginCheckAdapter:
         if len(self.config_json.encode("utf-8")) > MAX_CONFIG_BYTES:
             return _failure(f"check configuration exceeds {MAX_CONFIG_BYTES} bytes")
 
-        # The package was verified when the registry was loaded; verify it again right before
-        # running it so a change since planning is refused rather than executed.
-        root = Path(plugin.source)
-        try:
-            current = package_digest(root)
-        except PackageError as exc:
-            return _failure(f"plugin package cannot be verified: {safe_text(str(exc))}")
-        if current != plugin.digest:
-            return _failure("plugin package changed since registration; review and re-register")
-        script = (root / entry.script).resolve()
-        try:
-            script.relative_to(root.resolve())
-            mode = script.lstat().st_mode
-        except (ValueError, OSError):
-            return _failure("entrypoint script is missing or outside the package")
-        if not stat.S_ISREG(mode):
-            return _failure("entrypoint script is not a regular file")
+        # Run from a private copy that is verified after it was made. The digest ignores
+        # bytecode caches, so the copy leaves them out; what executes is then exactly the
+        # reviewed contents, with no window between verification and use.
+        with tempfile.TemporaryDirectory(prefix="sarasec-plugin-") as tmp:
+            root = Path(tmp).resolve() / "package"
+            try:
+                copy_package(Path(plugin.source), root)
+                current = package_digest(root)
+            except PackageError as exc:
+                return _failure(f"plugin package cannot be verified: {safe_text(str(exc))}")
+            if current != plugin.digest:
+                return _failure("plugin package changed since registration; review and re-register")
+            script = (root / entry.script).resolve()
+            try:
+                script.relative_to(root)
+                mode = script.lstat().st_mode
+            except (ValueError, OSError):
+                return _failure("entrypoint script is missing or outside the package")
+            if not stat.S_ISREG(mode):
+                return _failure("entrypoint script is not a regular file")
+            return self._execute(ctx, script)
+
+    def _execute(self, ctx: AdapterContext, script: Path) -> AdapterResult:
+        check = self.registered.check
+        entry = check.entrypoint
+        assert entry is not None
 
         for tool in check.tools:
             if shutil.which(tool.name, path=ctx.policy.search_path) is None:
