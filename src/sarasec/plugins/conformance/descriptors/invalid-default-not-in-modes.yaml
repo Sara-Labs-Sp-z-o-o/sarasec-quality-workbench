@@ -1,0 +1,20 @@
+schema_version: 1
+plugin_id: org.example.minimal
+plugin_version: 0.1.0-alpha.1
+host_api:
+  major: 1
+title: Minimal plugin
+publisher: Example Org (synthetic)
+documentation: https://example.org/minimal
+license: Apache-2.0
+checks:
+- id: only
+  title: Only check
+  category: quality
+  kind: deterministic
+  contexts:
+  - local
+  modes:
+  - 'off'
+  - audit
+  default_mode: gate

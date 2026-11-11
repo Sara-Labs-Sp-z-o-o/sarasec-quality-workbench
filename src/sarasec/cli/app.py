@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 
 from sarasec import __version__
+from sarasec.cli.plugins import plugins_app
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
@@ -32,6 +33,7 @@ targets_app = typer.Typer(help="Manage registered targets.", no_args_is_help=Tru
 config_app = typer.Typer(help="Inspect and validate target configuration.", no_args_is_help=True)
 app.add_typer(targets_app, name="targets")
 app.add_typer(config_app, name="config")
+app.add_typer(plugins_app, name="plugins")
 
 ManifestOpt = Annotated[Path | None, typer.Option("--manifest", help="Path to a manifest file.")]
 TargetOpt = Annotated[str | None, typer.Option("--target", help="Registered target id.")]

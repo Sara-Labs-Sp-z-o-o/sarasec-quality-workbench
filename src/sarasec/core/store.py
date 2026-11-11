@@ -69,6 +69,28 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX findings_fingerprint ON findings (fingerprint);
     """,
     "ALTER TABLE runs ADD COLUMN lease_until TEXT;",
+    """
+    CREATE TABLE plugins (
+        plugin_id TEXT PRIMARY KEY,
+        plugin_version TEXT NOT NULL,
+        package_digest TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        descriptor_json TEXT NOT NULL,
+        registered_at TEXT NOT NULL
+    );
+    CREATE TABLE plugin_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        plugin_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        from_version TEXT,
+        to_version TEXT,
+        package_digest TEXT,
+        host_api TEXT NOT NULL,
+        note TEXT,
+        at TEXT NOT NULL
+    );
+    CREATE INDEX plugin_events_plugin ON plugin_events (plugin_id, id);
+    """,
 )
 
 
@@ -98,7 +120,11 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[str] = MIGRATIONS) ->
         )
     for version in range(current, len(migrations)):
         try:
-            conn.execute("BEGIN")
+            conn.execute("BEGIN IMMEDIATE")
+            # Another process may have applied this step while we waited for the lock.
+            if int(conn.execute("PRAGMA user_version").fetchone()[0]) > version:
+                conn.execute("ROLLBACK")
+                continue
             for statement in filter(None, (s.strip() for s in migrations[version].split(";"))):
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version = {version + 1}")
@@ -107,6 +133,71 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[str] = MIGRATIONS) ->
             conn.execute("ROLLBACK")
             raise
     return len(migrations)
+
+
+@dataclass(frozen=True)
+class StoredPlugin:
+    plugin_id: str
+    plugin_version: str
+    package_digest: str
+    source_path: str
+    descriptor_json: str
+    registered_at: str
+
+
+@dataclass(frozen=True)
+class PluginEvent:
+    plugin_id: str
+    action: str
+    from_version: str | None
+    to_version: str | None
+    package_digest: str | None
+    host_api: str
+    note: str | None
+    at: str
+
+
+_PLUGIN_COLUMNS = (
+    "plugin_id, plugin_version, package_digest, source_path, descriptor_json, registered_at"
+)
+
+
+class PluginTransaction:
+    """Plugin registry reads and writes on one connection.
+
+    Obtained from :meth:`Store.plugin_transaction`, it runs inside ``BEGIN IMMEDIATE``: the
+    write lock is taken before the first read, so a check made here cannot be invalidated by
+    another writer before the save. :class:`Store` also uses it for plain, lock-free reads.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def list_plugins(self) -> list[StoredPlugin]:
+        rows = self._conn.execute(
+            f"SELECT {_PLUGIN_COLUMNS} FROM plugins ORDER BY plugin_id"
+        ).fetchall()
+        return [StoredPlugin(*r) for r in rows]
+
+    def get_plugin(self, plugin_id: str) -> StoredPlugin | None:
+        row = self._conn.execute(
+            f"SELECT {_PLUGIN_COLUMNS} FROM plugins WHERE plugin_id = ?", (plugin_id,)
+        ).fetchone()
+        return StoredPlugin(*row) if row else None
+
+    def save_plugin(self, plugin: StoredPlugin, event: PluginEvent) -> None:
+        self._conn.execute(
+            f"INSERT OR REPLACE INTO plugins ({_PLUGIN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                plugin.plugin_id,
+                plugin.plugin_version,
+                plugin.package_digest,
+                plugin.source_path,
+                plugin.descriptor_json,
+                plugin.registered_at,
+            ),
+        )
+        Store._insert_event(self._conn, event)
 
 
 @dataclass(frozen=True)
@@ -166,6 +257,76 @@ class Store:
     def remove_target(self, target_id: str) -> bool:
         with closing(self._connect()) as conn:
             return conn.execute("DELETE FROM targets WHERE id = ?", (target_id,)).rowcount > 0
+
+    # ---- plugins ----------------------------------------------------------
+
+    @contextmanager
+    def plugin_transaction(self) -> Iterator[PluginTransaction]:
+        """Run registry checks and the write that depends on them in one transaction."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield PluginTransaction(conn)
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+
+    def list_plugins(self) -> list[StoredPlugin]:
+        with closing(self._connect()) as conn:
+            return PluginTransaction(conn).list_plugins()
+
+    def get_plugin(self, plugin_id: str) -> StoredPlugin | None:
+        with closing(self._connect()) as conn:
+            return PluginTransaction(conn).get_plugin(plugin_id)
+
+    def save_plugin(self, plugin: StoredPlugin, event: PluginEvent) -> None:
+        """Insert or replace a registration and record its lifecycle event atomically."""
+        with self.plugin_transaction() as tx:
+            tx.save_plugin(plugin, event)
+
+    def remove_plugin(self, plugin_id: str, event: PluginEvent) -> bool:
+        """Remove a registration. Historical run reports are kept."""
+        with closing(self._connect()) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                removed = (
+                    conn.execute("DELETE FROM plugins WHERE plugin_id = ?", (plugin_id,)).rowcount
+                    > 0
+                )
+                if removed:
+                    self._insert_event(conn, event)
+                conn.execute("COMMIT")
+            except sqlite3.Error:
+                conn.execute("ROLLBACK")
+                raise
+        return removed
+
+    def plugin_events(self, plugin_id: str) -> list[PluginEvent]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT plugin_id, action, from_version, to_version, package_digest, host_api,"
+                " note, at FROM plugin_events WHERE plugin_id = ? ORDER BY id",
+                (plugin_id,),
+            ).fetchall()
+        return [PluginEvent(*r) for r in rows]
+
+    @staticmethod
+    def _insert_event(conn: sqlite3.Connection, event: PluginEvent) -> None:
+        conn.execute(
+            "INSERT INTO plugin_events (plugin_id, action, from_version, to_version,"
+            " package_digest, host_api, note, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                event.plugin_id,
+                event.action,
+                event.from_version,
+                event.to_version,
+                event.package_digest,
+                event.host_api,
+                event.note,
+                event.at,
+            ),
+        )
 
     # ---- runs -------------------------------------------------------------
 
