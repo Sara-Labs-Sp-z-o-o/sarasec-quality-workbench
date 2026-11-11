@@ -10,6 +10,7 @@ import typer
 import yaml
 
 from sarasec.core.store import Store, StoreError
+from sarasec.core.text import safe_text
 from sarasec.plugins.compat import HOST_API
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import descriptor_json_schema
@@ -35,18 +36,23 @@ PackageArg = Annotated[Path, typer.Argument(help="Local plugin package directory
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable output.")]
 
 
+def _echo(text: str = "", *, err: bool = False) -> None:
+    """Print one line of human-readable output with untrusted characters neutralised."""
+    typer.echo(safe_text(text), err=err)
+
+
 def _fail(message: str, problems: tuple[str, ...] = ()) -> typer.Exit:
-    typer.echo(f"error: {message}", err=True)
+    _echo(f"error: {message}", err=True)
     for problem in problems:
-        typer.echo(f"  - {problem}", err=True)
+        _echo(f"  - {problem}", err=True)
     return typer.Exit(EXIT_INVALID_CONFIG)
 
 
 def _describe(info: PackageInfo) -> None:
     d = info.descriptor
-    typer.echo(f"{d.plugin_id} {d.plugin_version}  ({d.title})")
-    typer.echo(f"  publisher {d.publisher}  license {d.license}")
-    typer.echo(f"  host API {d.host_api} (host {HOST_API})  digest {info.digest}")
+    _echo(f"{d.plugin_id} {d.plugin_version}  ({d.title})")
+    _echo(f"  publisher {d.publisher}  license {d.license}")
+    _echo(f"  host API {d.host_api} (host {HOST_API})  digest {info.digest}")
     for c in d.checks:
         modes = "/".join(m.value for m in c.modes)
         requests = [p for p, on in c.permissions.model_dump().items() if on]
@@ -55,7 +61,7 @@ def _describe(info: PackageInfo) -> None:
             line += f"  requests={','.join(requests)} (not granted by registration)"
         if c.aliases:
             line += f"  aliases={','.join(c.aliases)}"
-        typer.echo(line)
+        _echo(line)
 
 
 @plugins_app.command("digest")
@@ -78,7 +84,7 @@ def plugins_validate(path: PackageArg) -> None:
     _describe(info)
     if info.incompatible:
         raise _fail(f"incompatible with this host: {info.incompatible}")
-    typer.echo("ok: descriptor is valid and compatible")
+    _echo("ok: descriptor is valid and compatible")
 
 
 @plugins_app.command("add")
@@ -109,16 +115,16 @@ def plugins_add(
         else d.plugin_version
     )
     for check_id in result.removed_checks:
-        typer.echo(f"  removed check {check_id} (its results become unclassified)")
+        _echo(f"  removed check {check_id} (its results become unclassified)")
     for check_id in result.added_checks if result.previous_version else ():
-        typer.echo(f"  added check {check_id}")
+        _echo(f"  added check {check_id}")
     if result.action is Action.UNCHANGED:
-        typer.echo(f"unchanged: {d.plugin_id} {d.plugin_version} is already registered")
+        _echo(f"unchanged: {d.plugin_id} {d.plugin_version} is already registered")
     elif dry_run:
-        typer.echo(f"dry run: would {result.action.value} {d.plugin_id} {change}")
+        _echo(f"dry run: would {result.action.value} {d.plugin_id} {change}")
     else:
-        typer.echo(f"{result.action.value}: {d.plugin_id} {change}")
-    typer.echo("note: checks stay disabled until a target manifest enables them")
+        _echo(f"{result.action.value}: {d.plugin_id} {change}")
+    _echo("note: checks stay disabled until a target manifest enables them")
 
 
 @plugins_app.command("list")
@@ -145,12 +151,12 @@ def plugins_list(as_json: JsonOpt = False) -> None:
         typer.echo(json.dumps(rows, indent=2, sort_keys=True))
         return
     if not registry.plugins:
-        typer.echo("no plugins registered")
+        _echo("no plugins registered")
         return
     for p in registry.plugins:
         checks = len(p.descriptor.checks) if p.descriptor else 0
         note = f"  ({p.reason})" if p.reason else ""
-        typer.echo(f"{p.plugin_id}\t{p.version}\t{p.availability.value}\tchecks={checks}{note}")
+        _echo(f"{p.plugin_id}\t{p.version}\t{p.availability.value}\tchecks={checks}{note}")
 
 
 @plugins_app.command("show")
@@ -165,16 +171,16 @@ def plugins_show(plugin_id: str) -> None:
     if plugin is None:
         raise _fail(f"unknown plugin {plugin_id!r}")
     note = f" ({plugin.reason})" if plugin.reason else ""
-    typer.echo(f"{plugin.plugin_id} {plugin.version}  {plugin.availability.value}{note}")
-    typer.echo(f"  source {plugin.source}")
-    typer.echo(f"  digest {plugin.digest}")
+    _echo(f"{plugin.plugin_id} {plugin.version}  {plugin.availability.value}{note}")
+    _echo(f"  source {plugin.source}")
+    _echo(f"  digest {plugin.digest}")
     if plugin.descriptor:
         _describe(PackageInfo(Path(plugin.source), plugin.digest, plugin.descriptor, None))
-    typer.echo("history:")
+    _echo("history:")
     for e in events:
         versions = " -> ".join(v for v in (e.from_version, e.to_version) if v)
         extra = f"  {e.note}" if e.note else ""
-        typer.echo(f"  {e.at}  {e.action:<9} {versions}  host {e.host_api}{extra}")
+        _echo(f"  {e.at}  {e.action:<9} {versions}  host {e.host_api}{extra}")
 
 
 @plugins_app.command("remove")
@@ -186,7 +192,7 @@ def plugins_remove(plugin_id: str) -> None:
         raise _fail(str(exc)) from exc
     if not removed:
         raise _fail(f"unknown plugin {plugin_id!r}")
-    typer.echo(f"removed {plugin_id}")
+    _echo(f"removed {plugin_id}")
 
 
 @plugins_app.command("config")
@@ -203,17 +209,25 @@ def plugins_config(
         try:
             if settings.stat().st_size > MAX_SETTINGS_BYTES:
                 raise _fail(f"settings file is larger than {MAX_SETTINGS_BYTES} bytes")
-            raw = yaml.safe_load(settings.read_text(encoding="utf-8")) or {}
+            raw = yaml.safe_load(settings.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             raise _fail(f"cannot read settings: {exc}") from exc
+        if raw is None:  # an empty document means no settings; false, 0 and [] do not
+            raw = {}
         if not isinstance(raw, dict):
             raise _fail("settings must be a YAML mapping")
     try:
-        registered = load_registry(Store(), verify=False).check(check_id)
+        registered = load_registry(Store()).check(check_id)
     except (RegistryError, StoreError) as exc:
         raise _fail(str(exc)) from exc
     if registered is None:
         raise _fail(f"unknown check {check_id!r}")
+    if not registered.available:
+        plugin = registered.plugin
+        raise _fail(
+            f"{plugin.plugin_id} is {plugin.availability.value}: {plugin.reason};"
+            " settings are not validated against a package that cannot be verified"
+        )
     try:
         effective = effective_check_config(registered.check_id, registered.check, raw)
     except CheckConfigError as exc:
@@ -228,10 +242,10 @@ def plugins_config(
     if as_json:
         typer.echo(json.dumps(body, indent=2, sort_keys=True))
         return
-    typer.echo(f"{effective.check_id}  config schema v{effective.schema_version}")
+    _echo(f"{effective.check_id}  config schema v{effective.schema_version}")
     for name, value in effective.values.items():
-        typer.echo(f"  {name} = {json.dumps(value)}  ({effective.sources[name]})")
-    typer.echo(f"digest {effective.digest}")
+        _echo(f"  {name} = {json.dumps(value)}  ({effective.sources[name]})")
+    _echo(f"digest {effective.digest}")
 
 
 @plugins_app.command("schema")

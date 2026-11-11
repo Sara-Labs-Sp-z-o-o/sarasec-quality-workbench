@@ -4,6 +4,7 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app
@@ -80,3 +81,65 @@ def test_schema_command_prints_the_published_schema() -> None:
     r = runner.invoke(app, ["plugins", "schema"])
     assert r.exit_code == 0
     assert json.loads(r.output)["title"] == "PluginDescriptor"
+
+
+def _retitle(pkg: Path, title: str) -> None:
+    path = pkg / "sarasec-plugin.yaml"
+    lines = path.read_text().splitlines()
+    lines = [f"title: {title}" if line.startswith("title:") else line for line in lines]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_untrusted_descriptor_text_is_not_printed_raw(tmp_path: Path) -> None:
+    pkg = _pkg(tmp_path)
+    _retitle(pkg, '"Evil\\x1b[2J\\x1b]0;pwned\\x07 \\u202eplugin"')
+    r = runner.invoke(app, ["plugins", "validate", str(pkg)])
+    assert r.exit_code == 0, r.output
+    assert "Evil" in r.output
+    assert not any(c in r.output for c in "\x1b\x07\u202e"), repr(r.output)
+    digest = package_digest(pkg)
+    r = runner.invoke(app, ["plugins", "add", str(pkg), "--digest", digest])
+    assert r.exit_code == 0 and "\x1b" not in r.output
+    shown = runner.invoke(app, ["plugins", "show", "org.example.sample"])
+    assert "\x1b" not in shown.output
+
+
+def test_error_output_is_sanitized(tmp_path: Path) -> None:
+    pkg = _pkg(tmp_path)
+    (pkg / "sarasec-plugin.yaml").write_text('schema_version: 1\nplugin_id: "a\\x1b[31mb"\n')
+    r = runner.invoke(app, ["plugins", "validate", str(pkg)])
+    assert r.exit_code == 3
+    assert "\x1b" not in r.output
+
+
+@pytest.mark.parametrize("content", ["false\n", "0\n", "[]\n", "''\n", "- a\n", "text\n"])
+def test_non_mapping_settings_are_rejected(tmp_path: Path, content: str) -> None:
+    pkg = _pkg(tmp_path)
+    runner.invoke(app, ["plugins", "add", str(pkg), "--digest", package_digest(pkg)])
+    settings = tmp_path / "s.yaml"
+    settings.write_text(content)
+    r = runner.invoke(
+        app, ["plugins", "config", "org.example.sample/lint", "--settings", str(settings)]
+    )
+    assert r.exit_code == 3 and "settings must be a YAML mapping" in r.output
+
+
+@pytest.mark.parametrize("content", ["", "# nothing here\n", "{}\n"])
+def test_empty_settings_mean_defaults(tmp_path: Path, content: str) -> None:
+    pkg = _pkg(tmp_path)
+    runner.invoke(app, ["plugins", "add", str(pkg), "--digest", package_digest(pkg)])
+    settings = tmp_path / "s.yaml"
+    settings.write_text(content)
+    r = runner.invoke(
+        app, ["plugins", "config", "org.example.sample/lint", "--settings", str(settings)]
+    )
+    assert r.exit_code == 0, r.output
+
+
+def test_config_refuses_a_package_that_changed_since_registration(tmp_path: Path) -> None:
+    pkg = _pkg(tmp_path)
+    runner.invoke(app, ["plugins", "add", str(pkg), "--digest", package_digest(pkg)])
+    (pkg / "README.md").write_text("tampered\n")
+    r = runner.invoke(app, ["plugins", "config", "org.example.sample/lint"])
+    assert r.exit_code == 3
+    assert "digest_mismatch" in r.output and "cannot be verified" in r.output
