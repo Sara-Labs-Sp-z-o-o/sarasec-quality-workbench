@@ -225,10 +225,15 @@ def test_parse_xml_accepts_plain_reports() -> None:
 @pytest.mark.parametrize(
     "data",
     [
-        b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>',
-        b'<!DOCTYPE x SYSTEM "http://example.invalid/x.dtd"><x/>',
-        '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE x [<!ENTITY a "b">]><x/>'.encode(
-            "utf-16"
+        pytest.param(
+            b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><x>&a;</x>', id="entity"
+        ),
+        pytest.param(b'<!DOCTYPE x SYSTEM "http://example.invalid/x.dtd"><x/>', id="external-dtd"),
+        pytest.param(
+            '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE x [<!ENTITY a "b">]><x/>'.encode(
+                "utf-16"
+            ),
+            id="utf-16",
         ),
     ],
 )
@@ -242,7 +247,14 @@ def test_parse_xml_reports_malformed_input() -> None:
         _bundle.parse_xml(_artifact(b"<a><b></a>"))
 
 
-@pytest.mark.parametrize("data", [b"{", b"\xff\xfe", b"[" * 100000])
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"{", id="truncated"),
+        pytest.param(b"\xff\xfe", id="not-utf8"),
+        pytest.param(b"[" * 100000, id="deeply-nested"),
+    ],
+)
 def test_parse_json_reports_malformed_input(data: bytes) -> None:
     with pytest.raises(CheckError, match="not valid JSON"):
         _bundle.parse_json(Artifact("r.json", data, "0" * 64))
