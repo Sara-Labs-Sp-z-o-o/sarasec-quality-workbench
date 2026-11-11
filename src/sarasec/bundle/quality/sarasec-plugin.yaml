@@ -68,3 +68,59 @@ checks:
     resources: {timeout_s: 600, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: mypy_check.py}
+  - id: typescript
+    title: TypeScript type check (CI report)
+    description: >-
+      Ingests tsc --noEmit --pretty false --listFiles output from the target's CI. This is a
+      type check, never lint: it does not satisfy quality.eslint.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.typescript]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of tsc reports.
+    applicability:
+      languages: [typescript]
+      files: ["**/*.ts", "**/*.tsx"]
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: typescript_check.py}
+  - id: eslint
+    title: ESLint (CI report)
+    description: >-
+      Ingests an ESLint JSON report from the target's CI. Reports "not configured" when none is
+      set; TypeScript compiler output is refused.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.eslint]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of ESLint JSON reports.
+    applicability:
+      languages: [typescript]
+      files: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: eslint_check.py}
