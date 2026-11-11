@@ -23,7 +23,7 @@ import shutil
 import stat
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
@@ -33,7 +33,7 @@ from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
 from sarasec.core.executor import CommandSpec, ExecStatus, run_command
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
-from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity, Span
+from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import CheckKind
 from sarasec.plugins.package import PackageError, package_digest
@@ -53,6 +53,14 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Integers are strict: JSON true/false and numeric strings must not pass for counts.
+
+
+class PluginSpan(_Strict):
+    line_start: Annotated[int, Field(strict=True, ge=1, le=2**31)]
+    line_end: Annotated[int, Field(strict=True, ge=1, le=2**31)] | None = None
+
+
 class PluginFinding(_Strict):
     """One finding as a plugin may report it.
 
@@ -66,7 +74,7 @@ class PluginFinding(_Strict):
     confidence: Confidence
     path: Annotated[str, StringConstraints(min_length=1, max_length=512)]
     message: _Str
-    span: Span | None = None
+    span: PluginSpan | None = None
     symbol: Annotated[str, StringConstraints(max_length=256)] | None = None
     context: _Str | None = None
     evidence: _Str | None = None
@@ -75,13 +83,13 @@ class PluginFinding(_Strict):
 
 
 class PluginCoverage(_Strict):
-    analyzed: int = Field(ge=0, le=2**31)
+    analyzed: Annotated[int, Field(strict=True, ge=0, le=2**31)]
     unit: Annotated[str, StringConstraints(min_length=1, max_length=32)] = "files"
     detail: Annotated[str, StringConstraints(max_length=200)] | None = None
 
 
 class PluginOutput(_Strict):
-    protocol: Literal[1]
+    protocol: Annotated[int, Field(strict=True, ge=PROTOCOL_VERSION, le=PROTOCOL_VERSION)]
     check: Annotated[str, StringConstraints(max_length=64)]
     findings: Annotated[tuple[PluginFinding, ...], Field(max_length=MAX_FINDINGS)]
     coverage: PluginCoverage

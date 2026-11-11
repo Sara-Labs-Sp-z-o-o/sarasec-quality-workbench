@@ -394,6 +394,27 @@ def test_malformed_output_is_an_error(
     assert record.status is RunStatus.INCOMPLETE
 
 
+@pytest.mark.parametrize(
+    "document",
+    [
+        '{"protocol":true,"check":"scan","findings":[],"coverage":{"analyzed":1}}',
+        '{"protocol":"1","check":"scan","findings":[],"coverage":{"analyzed":1}}',
+        '{"protocol":1.0,"check":"scan","findings":[],"coverage":{"analyzed":1}}',
+        '{"protocol":1,"check":"scan","findings":[],"coverage":{"analyzed":true}}',
+        '{"protocol":1,"check":"scan","findings":[],"coverage":{"analyzed":"1"}}',
+        '{"protocol":1,"check":"scan","findings":[],"coverage":{"analyzed":1.0}}',
+        '{"protocol":1,"check":"scan","findings":[{"rule_id":"R","category":"q","severity":"low",'
+        '"confidence":"high","path":"a.py","message":"m","span":{"line_start":true}}],'
+        '"coverage":{"analyzed":1}}',
+        '{"protocol":1,"check":"scan","findings":[{"rule_id":"R","category":"q","severity":"low",'
+        '"confidence":"high","path":"a.py","message":"m","span":{"line_start":"3"}}],'
+        '"coverage":{"analyzed":1}}',
+    ],
+)
+def test_parse_output_rejects_coerced_integers(document: str) -> None:
+    assert isinstance(parse_output(document.encode(), "scan"), str)
+
+
 def test_parse_output_accepts_a_minimal_document() -> None:
     out = parse_output(
         b'{"protocol":1,"check":"scan","findings":[],"coverage":{"analyzed":0}}', "scan"
