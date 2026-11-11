@@ -23,8 +23,9 @@ from sarasec.core.planner import Context, PlanError, PlanStatus, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store
 from sarasec.findings.models import ModuleStatus, RunRecord, RunStatus
+from sarasec.plugins import package as package_module
 from sarasec.plugins.adapter import merged_adapters, parse_output
-from sarasec.plugins.package import package_digest
+from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, load_registry, register_package
 
 PLUGIN = "org.example.scanner"
@@ -389,6 +390,50 @@ def test_planted_bytecode_is_never_loaded(tmp_path: Path, store: Store, repo: Pa
     module = only(run(manifest(), registry, repo))
     assert module.status is ModuleStatus.PASSED, module.reason
     assert module.coverage and module.coverage.detail == "reviewed/absent"
+
+
+def _copied_bytes(root: Path) -> int:
+    return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+
+
+def test_copy_enforces_the_byte_limit_while_copying(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "big.bin").write_bytes(b"x" * 10_000)
+    with pytest.raises(PackageError, match="too large"):
+        copy_package(src, tmp_path / "dest", max_bytes=1_000)
+    assert _copied_bytes(tmp_path / "dest") <= 1_000
+
+
+def test_copy_enforces_the_file_limit_while_copying(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    (src / "sub").mkdir(parents=True)
+    for n in range(5):
+        (src / "sub" / f"f{n}.py").write_text("x = 1\n")
+    with pytest.raises(PackageError, match="more than 3 files"):
+        copy_package(src, tmp_path / "dest", max_files=3)
+    assert len(list((tmp_path / "dest").rglob("*.py"))) <= 3
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_copy_refuses_symlinks(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "real.py").write_text("x = 1\n")
+    (src / "link.py").symlink_to(src / "real.py")
+    with pytest.raises(PackageError, match="symlink"):
+        copy_package(src, tmp_path / "dest")
+
+
+def test_package_grown_past_the_limit_is_refused_before_running(
+    tmp_path: Path, store: Store, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg = make_plugin(tmp_path / "pkg")
+    registry = register(store, pkg)
+    (pkg / "padding.bin").write_bytes(b"x" * 5_000)
+    monkeypatch.setattr(package_module, "MAX_TOTAL_BYTES", 4_000)
+    module = only(run(manifest(), registry, repo))
+    assert module.status is ModuleStatus.ERROR and "too large" in (module.reason or "")
 
 
 # ---- output validation -----------------------------------------------------------------
