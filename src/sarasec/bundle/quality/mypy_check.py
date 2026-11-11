@@ -1,0 +1,138 @@
+"""quality.mypy: run mypy with the target's own configuration (plugin protocol 1).
+
+mypy runs from the host's PATH and reads the target's configuration, so a strict setup stays
+strict and its ``files``/``exclude`` choices apply. The number of source files mypy reports
+having checked is the coverage. mypy runs in the host's Python environment: imports from the
+target's own dependencies resolve only if they are installed there, otherwise mypy reports them
+(``import-not-found``), which is shown as a finding rather than hidden. The type cache goes to
+the private workspace because the checkout is read-only.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import _bundle
+from _bundle import CheckError, Result
+
+_DIAGNOSTIC = re.compile(
+    r"^(?P<file>.+?):(?P<line>\d+):(?:\d+:)? (?P<level>error|warning|note): (?P<msg>.*)$"
+)
+_CODE = re.compile(r"^(?P<msg>.*?)\s+\[(?P<code>[a-z0-9][a-z0-9-]*)\]$")
+_SUCCESS = re.compile(r"^Success: no issues found in (\d+) source files?$")
+_FAILED = re.compile(r"^Found (\d+) errors? in (\d+) files? \(checked (\d+) source files?\)$")
+_BLOCKED = re.compile(
+    r"^Found (\d+) errors? in (\d+) files? \(errors prevented further checking\)$"
+)
+_LEVELS = {"error": "medium", "warning": "low"}
+
+
+def config_note(root: Path) -> str | None:
+    """Name and digest of the configuration mypy reads, in mypy's own precedence order."""
+    for name, marker in (
+        ("mypy.ini", None),
+        (".mypy.ini", None),
+        ("pyproject.toml", "[tool.mypy"),
+        ("setup.cfg", "[mypy"),
+    ):
+        path = root / name
+        if not path.is_file():
+            continue
+        if marker is not None and marker not in path.read_text("utf-8", "replace"):
+            continue
+        digest = _bundle.file_digest(path)
+        return f"config {name} {digest}" if digest else None
+    return None
+
+
+def parse_output(text: str, root: str) -> tuple[list[dict[str, Any]], int | None, str | None]:
+    """Return findings, the number of source files checked, and a reason none is known."""
+    findings: list[dict[str, Any]] = []
+    checked: int | None = None
+    known = False
+    blocked = False
+    for line in text.splitlines():
+        if (m := _SUCCESS.match(line)) is not None:
+            checked, known = int(m.group(1)), True
+        elif (m := _FAILED.match(line)) is not None:
+            checked, known = int(m.group(3)), True
+        elif _BLOCKED.match(line):
+            known, blocked = True, True
+        elif (m := _DIAGNOSTIC.match(line)) is not None and m.group("level") != "note":
+            message, code = m.group("msg"), None
+            if (c := _CODE.match(message)) is not None:
+                message, code = c.group("msg"), c.group("code")
+            path = _bundle.locate(m.group("file"), root) or "<outside-repository>"
+            findings.append(
+                _bundle.finding(
+                    code or "mypy-error",
+                    _LEVELS[m.group("level")],
+                    path,
+                    message,
+                    line=int(m.group("line")),
+                    diagnostic=code,
+                )
+            )
+    if not known:
+        raise CheckError("mypy printed no recognizable summary line; its output is not trusted")
+    if blocked:
+        return findings, None, "mypy stopped early: errors prevented further checking"
+    return findings, checked, None
+
+
+def run(config: dict[str, Any]) -> Result:
+    paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")]
+    root = os.getcwd()
+    version = _bundle.run_tool(["mypy", "--version"], timeout=30)
+    match = re.match(r"mypy (\S+)", version.stdout.decode("utf-8", "replace"))
+    if version.returncode != 0 or match is None:
+        raise CheckError("cannot determine the mypy version")
+
+    with tempfile.TemporaryDirectory(prefix="mypy-cache-") as cache:
+        proc = _bundle.run_tool(
+            [
+                "mypy",
+                "--show-column-numbers",
+                "--show-error-codes",
+                "--no-pretty",
+                "--no-color-output",
+                "--cache-dir",
+                cache,
+                "--",
+                *paths,
+            ]
+        )
+    text = proc.stdout.decode("utf-8", "replace")
+    combined = text + proc.stderr.decode("utf-8", "replace")
+    versions = {"mypy": match.group(1)}
+    if "Missing target module, package, files, or command" in combined:
+        return Result(
+            analyzed=0,
+            detail="not configured: mypy has no files to check; set paths or files in its config",
+            tool_version=match.group(1),
+            versions=versions,
+        )
+    if proc.returncode not in (0, 1, 2):
+        raise CheckError(f"mypy failed (exit {proc.returncode}): " + _bundle.tail(proc.stderr))
+    findings, checked, reason = parse_output(text, root)
+    parts = [reason or f"{checked} source files checked"]
+    note = config_note(Path(root))
+    if note:
+        parts.append(note)
+    return Result(
+        findings=findings,
+        analyzed=checked or 0,
+        unit="modules",
+        detail="; ".join(parts),
+        tool_version=match.group(1),
+        versions=versions,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(_bundle.main(run))

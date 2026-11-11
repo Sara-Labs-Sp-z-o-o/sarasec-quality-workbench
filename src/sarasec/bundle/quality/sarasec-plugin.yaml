@@ -1,0 +1,70 @@
+# Default quality bundle: first-party checks that take over the built-in quality.* keys as aliases.
+schema_version: 1
+plugin_id: org.sarasec.quality
+plugin_version: 0.1.0
+host_api: {major: 1, min_minor: 1}
+title: SaraSec default quality bundle
+publisher: Sara Labs
+documentation: https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md
+license: UNLICENSED
+checks:
+  - id: ruff
+    title: Ruff lint
+    description: >-
+      Runs Ruff from the host PATH with the target's own configuration and reports its rule
+      codes. The files Ruff would check are the coverage.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.ruff]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to check; empty uses Ruff's own defaults.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    tools:
+      - {name: ruff}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: ruff_check.py}
+  - id: mypy
+    title: mypy type check
+    description: >-
+      Runs mypy from the host PATH with the target's own configuration. The number of source
+      files mypy reports as checked is the coverage.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.mypy]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to check; empty uses the mypy configuration.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    tools:
+      - {name: mypy}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: mypy_check.py}
