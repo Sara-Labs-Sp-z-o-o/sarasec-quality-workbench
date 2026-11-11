@@ -28,6 +28,11 @@ SCHEMA_VERSION = 1
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$")
+# <plugin-id>/<local-check-id>; mirrors the descriptor patterns (not imported: no cycle).
+PLUGIN_CHECK_ID = re.compile(
+    r"^[a-z][a-z0-9-]{0,62}(\.[a-z0-9][a-z0-9-]{0,62}){1,7}/[a-z][a-z0-9_-]{0,63}$"
+)
+_PLUGIN_MODES = frozenset({"off", "audit", "gate", "advisory", "on"})
 
 Identifier = Annotated[str, StringConstraints(pattern=_ID.pattern)]
 
@@ -127,6 +132,30 @@ class ModuleConfig(_Strict):
         return v
 
 
+class PluginCheckConfig(_Strict):
+    """Mode and settings for one plugin check. Both are validated against the plugin's
+    descriptor when a plan is built, because the descriptor lives in the plugin registry."""
+
+    mode: str
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _yaml_bool(cls, v: Any) -> Any:
+        if v is False:
+            return "off"
+        if v is True:
+            return "on"
+        return v
+
+    @field_validator("mode")
+    @classmethod
+    def _known_mode(cls, v: str) -> str:
+        if v not in _PLUGIN_MODES:
+            raise ValueError(f"unknown mode {v!r}; use one of {', '.join(sorted(_PLUGIN_MODES))}")
+        return v
+
+
 class IntegrationConfig(_Strict):
     mode: Literal["on", "off"]
 
@@ -175,6 +204,7 @@ class Manifest(_Strict):
     execution: Execution = Field(default_factory=Execution)
     profiles: dict[Identifier, tuple[str, ...]] = Field(default_factory=dict)
     checks: dict[str, dict[str, ModuleConfig]] = Field(default_factory=dict)
+    plugin_checks: dict[str, PluginCheckConfig] = Field(default_factory=dict)
     integrations: Integrations = Field(default_factory=Integrations)
     policy: Policy = Field(default_factory=Policy)
     network_tests: NetworkTests = Field(default_factory=NetworkTests)
@@ -196,11 +226,14 @@ class Manifest(_Strict):
                     raise ValueError(f"{key}: unsupported source {cfg.source!r}")
                 if cfg.provider is not None and cfg.provider not in spec.providers:
                     raise ValueError(f"{key}: unsupported provider {cfg.provider!r}")
+        for check_id in self.plugin_checks:
+            if not PLUGIN_CHECK_ID.match(check_id):
+                raise ValueError(f"plugin_checks: {check_id!r} is not <plugin-id>/<check-id>")
         for pname, members in self.profiles.items():
             if len(set(members)) != len(members):
                 raise ValueError(f"profile {pname}: duplicate modules")
             for key in members:
-                if key not in MODULES_BY_KEY:
+                if key not in MODULES_BY_KEY and not PLUGIN_CHECK_ID.match(key):
                     raise ValueError(f"profile {pname}: unknown module {key}")
         if self.execution.default_profile not in self.effective_profiles():
             raise ValueError(f"unknown default_profile: {self.execution.default_profile}")
