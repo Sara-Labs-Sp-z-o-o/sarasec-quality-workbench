@@ -1,0 +1,95 @@
+"""Helpers for tests that run the default quality bundle through the real host."""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+from pathlib import Path
+from typing import Any
+
+from sarasec.config.schema import Manifest
+from sarasec.core.executor import CommandPolicy
+from sarasec.core.planner import Context, build_plan
+from sarasec.core.runner import execute_plan
+from sarasec.core.store import Store
+from sarasec.findings.models import ModuleResult, RunRecord
+from sarasec.plugins.adapter import merged_adapters
+from sarasec.plugins.package import package_digest
+from sarasec.plugins.registry import PluginRegistry, load_registry, register_package
+
+ROOT = Path(__file__).resolve().parent.parent
+QUALITY_DIR = ROOT / "src" / "sarasec" / "bundle" / "quality"
+PLUGIN_ID = "org.sarasec.quality"
+CLOCK = lambda: "2026-01-01T00:00:00+00:00"  # noqa: E731
+
+
+def registry_with_bundle(tmp_path: Path) -> PluginRegistry:
+    store = Store(tmp_path / "store")
+    if store.get_plugin(PLUGIN_ID) is None:
+        register_package(store, QUALITY_DIR, package_digest(QUALITY_DIR))
+    return load_registry(store)
+
+
+def manifest(
+    key: str,
+    settings: dict[str, Any] | None = None,
+    *,
+    mode: str = "audit",
+    ingest: str = "on",
+    languages: tuple[str, ...] = ("python", "typescript"),
+) -> Manifest:
+    local = key.split(".", 1)[1]
+    return Manifest.model_validate(
+        {
+            "schema_version": 1,
+            "target": {"id": "demo", "repository": "example-org/demo", "languages": languages},
+            "profiles": {"p": [key]},
+            "plugin_checks": {f"{PLUGIN_ID}/{local}": {"mode": mode, "settings": settings or {}}},
+            "integrations": {"ci_artifact_ingest": {"mode": ingest}},
+        }
+    )
+
+
+def run_key(
+    tmp_path: Path,
+    repo: Path,
+    key: str,
+    settings: dict[str, Any] | None = None,
+    *,
+    mode: str = "audit",
+    ingest: str = "on",
+    bin_dir: Path | None = None,
+    search_path: str | None = None,
+    registry: PluginRegistry | None = None,
+) -> RunRecord:
+    registry = registry or registry_with_bundle(tmp_path)
+    m = manifest(key, settings, mode=mode, ingest=ingest)
+    plan = build_plan(m, "0" * 64, "p", Context.LOCAL, registry)
+    search = search_path or os.environ.get("PATH", os.defpath)
+    if bin_dir is not None and search_path is None:
+        search = f"{bin_dir}{os.pathsep}{search}"
+    policy = CommandPolicy(frozenset(), search_path=search, sandbox=False)
+    return execute_plan(
+        plan, m, repo, merged_adapters({}, plan, m, registry), policy=policy, clock=CLOCK
+    )
+
+
+def python_only_path(root: Path) -> str:
+    """A PATH holding only ``python3``, so every external tool is missing (POSIX only)."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "python3").symlink_to(sys.executable)
+    return str(root)
+
+
+def module_of(record: RunRecord) -> ModuleResult:
+    assert len(record.modules) == 1
+    return record.modules[0]
+
+
+def fake_tool(bin_dir: Path, name: str, body: str) -> None:
+    """A synthetic stand-in for an external tool (POSIX only): a Python script on PATH."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    path = bin_dir / name
+    path.write_text("#!/usr/bin/env python3\nimport sys\n" + body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
