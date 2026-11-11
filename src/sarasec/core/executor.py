@@ -338,14 +338,23 @@ class _ExitWatch:
     signalling the group cannot reach an unrelated, recycled group. Linux uses
     ``waitid(WNOWAIT)``. macOS has no ``os.waitid`` and uses a kqueue ``NOTE_EXIT`` event.
     Elsewhere ``poll()`` must reap the leader, and the group is then no longer signalled.
+
+    If the macOS watcher cannot be created or breaks mid-run, falling back to ``poll()`` would
+    reap the leader and strand its group. Instead the group is killed while the leader is still
+    unreaped and ``failed`` is set, so the caller reports the run as not started.
     """
 
     def __init__(self, proc: subprocess.Popen[bytes]) -> None:
         self.proc = proc
+        self.failed: str | None = None
         self._done = False
         self._kq: object | None = None
         if sys.platform == "darwin":
-            kq = select.kqueue()
+            try:
+                kq = select.kqueue()
+            except OSError as exc:
+                self._fail(f"cannot watch the process for exit: {exc.strerror}")
+                return
             event = select.kevent(
                 proc.pid,
                 filter=select.KQ_FILTER_PROC,
@@ -357,10 +366,16 @@ class _ExitWatch:
             except ProcessLookupError:
                 kq.close()
                 self._done = True  # exited before registration; still unreaped
-            except OSError:
+            except OSError as exc:
                 kq.close()
+                self._fail(f"cannot watch the process for exit: {exc.strerror}")
             else:
                 self._kq = kq
+
+    def _fail(self, detail: str) -> None:
+        self.failed = detail
+        self.close()
+        _kill_stragglers(self)  # the leader is unreaped here, so the group ID is still ours
 
     @property
     def group_reserved(self) -> bool:
@@ -377,8 +392,9 @@ class _ExitWatch:
                 assert isinstance(self._kq, select.kqueue)
                 try:
                     fired = bool(self._kq.control(None, 1, 0))
-                except OSError:
-                    fired = self.proc.poll() is not None
+                except OSError as exc:
+                    self._fail(f"lost the process exit watch: {exc.strerror}")
+                    return self.proc.poll() is not None
                 if fired:
                     self._done = True
                     self.close()
@@ -543,6 +559,22 @@ def run_command(
 
         watch = _ExitWatch(proc)
         stack.callback(watch.close)
+        if watch.failed is not None:
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=KILL_GRACE_S)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(Exception):
+                        stream.close()
+            return ExecResult(
+                ExecStatus.FAILED_TO_START,
+                None,
+                b"",
+                b"",
+                time.monotonic() - start,
+                False,
+                watch.failed,
+            )
         job: JobObject | None = None
         if sys.platform == "win32":
             try:
@@ -573,6 +605,8 @@ def run_command(
         deadline = start + spec.timeout_s
         try:
             while not watch.exited():
+                if watch.failed is not None:
+                    break
                 if cancel is not None and cancel.is_set():
                     status = ExecStatus.CANCELLED
                     break
@@ -583,6 +617,8 @@ def run_command(
                     status = ExecStatus.TIMEOUT
                     break
                 time.sleep(POLL_INTERVAL_S)
+            if watch.failed is not None and status is ExecStatus.COMPLETED:
+                status = ExecStatus.FAILED_TO_START  # the group was killed; the run is not valid
         except BaseException:
             _kill_tree(watch, job)
             raise
@@ -614,6 +650,7 @@ def run_command(
             err.value(),
             time.monotonic() - start,
             truncated,
+            watch.failed,
         )
 
 

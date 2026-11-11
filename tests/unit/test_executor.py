@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import os
+import select
 import shutil
 import signal
 import socket
@@ -489,3 +491,80 @@ def test_fallback_that_must_reap_never_signals_the_group(
     monkeypatch.setattr("os.killpg", lambda pid, sig: sent.append((pid, sig)))
     executor._kill_stragglers(watch)
     assert sent == []
+
+
+GROUP_SPAWNER = (
+    "import subprocess, sys, time\n"
+    "subprocess.Popen([sys.executable, '-c',"
+    " 'import os, sys, time; open(sys.argv[1], \"w\").write(str(os.getpid())); time.sleep(60)',"
+    " sys.argv[1]])\n"
+    "time.sleep(60)\n"
+)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        return stat.read_text().rpartition(")")[2].split()[0] != "Z"
+    return True
+
+
+def _fake_kqueue(
+    monkeypatch: pytest.MonkeyPatch, fail_at: str, before_failing: Callable[[], object]
+) -> None:
+    """Make ``_ExitWatch`` take its macOS path with a kqueue that fails at ``fail_at``.
+
+    ``fail_at`` is ``create``, ``register`` or ``poll``; ``before_failing`` runs first so the
+    test can wait until the command has spawned its descendants.
+    """
+
+    def boom() -> OSError:
+        before_failing()
+        return OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+
+    class FakeKqueue:
+        def __init__(self) -> None:
+            if fail_at == "create":
+                raise boom()
+
+        def control(self, events: object, max_events: int, timeout: float) -> list[object]:
+            if (fail_at == "register") == (events is not None) and fail_at != "create":
+                raise boom()
+            return []
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(select, "kqueue", FakeKqueue, raising=False)
+    monkeypatch.setattr(select, "kevent", lambda *a, **k: object(), raising=False)
+    for name in ("KQ_FILTER_PROC", "KQ_EV_ADD", "KQ_EV_ONESHOT", "KQ_NOTE_EXIT"):
+        monkeypatch.setattr(select, name, 0, raising=False)
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("fail_at", ["create", "register", "poll"])
+def test_a_broken_exit_watch_kills_the_group_and_reports_not_started(
+    fail_at: str,
+    monkeypatch: pytest.MonkeyPatch,
+    policy: CommandPolicy,
+    target: Path,
+    tmp_path: Path,
+) -> None:
+    pidfile = tmp_path / "grandchild.pid"
+
+    def grandchild_is_up() -> bool:
+        return _wait_until(lambda: pidfile.exists() and bool(pidfile.read_text()), 15)
+
+    _fake_kqueue(monkeypatch, fail_at, grandchild_is_up)
+    spec = CommandSpec((PY.name, "-c", GROUP_SPAWNER, str(pidfile)), target, timeout_s=30)
+    r = run_command(spec, policy)
+    assert r.status is ExecStatus.FAILED_TO_START
+    assert r.exit_code is None and r.detail
+    assert pidfile.exists() and pidfile.read_text(), "the grandchild never started"
+    pid = int(pidfile.read_text())
+    assert _wait_until(lambda: not _alive(pid)), "a group member survived the watcher failure"
