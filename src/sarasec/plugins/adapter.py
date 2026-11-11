@@ -1,0 +1,250 @@
+"""Run a registered plugin check through the host's bounded runner (host API 1.1).
+
+Protocol version 1. The host runs ``python3 <package>/<entrypoint.script>`` with the target
+checkout as the working directory, no stdin, a scrubbed environment and the sandbox of
+:mod:`sarasec.core.executor` (no writes outside a private workspace, no network, no Unix
+sockets where the platform filter exists). The request travels in the environment:
+
+* ``SARASEC_PROTOCOL``: ``1``
+* ``SARASEC_CHECK_ID``: the package-local check id
+* ``SARASEC_CHECK_CONFIG``: the validated effective settings as canonical JSON
+
+The script must print exactly one JSON object on stdout and exit 0 (see :class:`PluginOutput`).
+Everything it prints is untrusted data: it is size-bounded, strictly validated, normalized and
+redacted by the host, and is never interpreted as instructions. Any deviation (non-zero exit,
+timeout, oversized or malformed output, unknown fields) makes the check ``error``, never a pass.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import shutil
+import stat
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+from sarasec.config.loader import canonical_json
+from sarasec.config.schema import Manifest
+from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
+from sarasec.core.executor import CommandSpec, ExecStatus, run_command
+from sarasec.core.planner import Plan, PlanStatus
+from sarasec.core.text import safe_text
+from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity, Span
+from sarasec.plugins.config import CheckConfigError, effective_check_config
+from sarasec.plugins.descriptor import CheckKind
+from sarasec.plugins.package import PackageError, package_digest
+from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
+
+PROTOCOL_VERSION = 1
+MAX_FINDINGS = 1000
+MAX_CONFIG_BYTES = 64 * 1024
+_STDERR_EXCERPT = 200
+
+_Str = Annotated[str, StringConstraints(max_length=2000)]
+_Rule = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:/-]{1,128}$")]
+_Category = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class PluginFinding(_Strict):
+    """One finding as a plugin may report it.
+
+    Plugins cannot set ``verification_status``, a baseline relation or anything about policy:
+    those belong to the host.
+    """
+
+    rule_id: _Rule
+    category: _Category
+    severity: Severity
+    confidence: Confidence
+    path: Annotated[str, StringConstraints(min_length=1, max_length=512)]
+    message: _Str
+    span: Span | None = None
+    symbol: Annotated[str, StringConstraints(max_length=256)] | None = None
+    context: _Str | None = None
+    evidence: _Str | None = None
+    remediation_guidance: _Str | None = None
+    source_diagnostic_id: Annotated[str, StringConstraints(max_length=128)] | None = None
+
+
+class PluginCoverage(_Strict):
+    analyzed: int = Field(ge=0, le=2**31)
+    unit: Annotated[str, StringConstraints(min_length=1, max_length=32)] = "files"
+    detail: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+class PluginOutput(_Strict):
+    protocol: Literal[1]
+    check: Annotated[str, StringConstraints(max_length=64)]
+    findings: Annotated[tuple[PluginFinding, ...], Field(max_length=MAX_FINDINGS)]
+    coverage: PluginCoverage
+    tool_version: Annotated[str, StringConstraints(max_length=64)] | None = None
+    scanner_versions: dict[
+        Annotated[str, StringConstraints(max_length=64)],
+        Annotated[str, StringConstraints(max_length=64)],
+    ] = Field(default_factory=dict, max_length=16)
+
+
+def _failure(message: str) -> AdapterResult:
+    return AdapterResult(errors=(message,))
+
+
+def parse_output(stdout: bytes, local_check_id: str) -> PluginOutput | str:
+    """Validate a plugin's stdout. Returns the output, or a reason it was rejected."""
+    try:
+        text = stdout.decode("utf-8")
+        raw = json.loads(text)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return "plugin output is not a single valid JSON document"
+    if not isinstance(raw, dict):
+        return "plugin output must be a JSON object"
+    try:
+        output = PluginOutput.model_validate(raw)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(p) for p in first["loc"]) or "<root>"
+        count = len(exc.errors())
+        return f"plugin output rejected ({count} problem(s)); first: {where}: {first['msg']}"
+    if output.check != local_check_id:
+        return (
+            f"plugin output is for check {safe_text(output.check)!r}, expected {local_check_id!r}"
+        )
+    return output
+
+
+class PluginCheckAdapter:
+    """Adapter for one registered plugin check. Built from the registry, never from the target."""
+
+    def __init__(self, key: str, registered: RegisteredCheck, config_json: str) -> None:
+        self.key = key
+        self.registered = registered
+        self.config_json = config_json
+        self.capability_version = str(PROTOCOL_VERSION)
+        self.advisory = registered.check.kind is CheckKind.ADVISORY
+
+    def run(self, ctx: AdapterContext) -> AdapterResult:
+        plugin, check = self.registered.plugin, self.registered.check
+        entry = check.entrypoint
+        if entry is None:
+            return _failure("check declares no entrypoint")
+        if len(self.config_json.encode("utf-8")) > MAX_CONFIG_BYTES:
+            return _failure(f"check configuration exceeds {MAX_CONFIG_BYTES} bytes")
+
+        # The package was verified when the registry was loaded; verify it again right before
+        # running it so a change since planning is refused rather than executed.
+        root = Path(plugin.source)
+        try:
+            current = package_digest(root)
+        except PackageError as exc:
+            return _failure(f"plugin package cannot be verified: {safe_text(str(exc))}")
+        if current != plugin.digest:
+            return _failure("plugin package changed since registration; review and re-register")
+        script = (root / entry.script).resolve()
+        try:
+            script.relative_to(root.resolve())
+            mode = script.lstat().st_mode
+        except (ValueError, OSError):
+            return _failure("entrypoint script is missing or outside the package")
+        if not stat.S_ISREG(mode):
+            return _failure("entrypoint script is not a regular file")
+
+        for tool in check.tools:
+            if shutil.which(tool.name, path=ctx.policy.search_path) is None:
+                return AdapterResult(
+                    incomplete_reason=f"required tool not found: {safe_text(tool.name)}"
+                )
+
+        policy = dataclasses.replace(
+            ctx.policy, allowed_binaries=ctx.policy.allowed_binaries | {entry.interpreter}
+        )
+        spec = CommandSpec(
+            argv=(entry.interpreter, str(script)),
+            cwd=ctx.repo_path,
+            timeout_s=float(check.resources.timeout_s),
+            max_output_bytes=check.resources.max_output_bytes,
+            cpu_seconds=check.resources.cpu_seconds,
+            network=False,  # permissions are requests; the host grants no network
+            extra_env={
+                "SARASEC_PROTOCOL": str(PROTOCOL_VERSION),
+                "SARASEC_CHECK_ID": check.id,
+                "SARASEC_CHECK_CONFIG": self.config_json,
+            },
+        )
+        result = run_command(spec, policy, ctx.cancel)
+        if result.status is ExecStatus.CANCELLED:
+            return _failure("cancelled")
+        if result.status is ExecStatus.TIMEOUT:
+            return _failure(f"plugin check timed out after {check.resources.timeout_s}s")
+        if result.status is ExecStatus.OUTPUT_LIMIT:
+            return _failure(
+                f"plugin output exceeded {check.resources.max_output_bytes} bytes; rejected"
+            )
+        if result.status is ExecStatus.FAILED_TO_START:
+            return _failure(f"plugin check failed to start: {safe_text(result.detail or '')}")
+        if result.exit_code != 0:
+            excerpt = safe_text(result.stderr.decode("utf-8", "replace")[-_STDERR_EXCERPT:])
+            return _failure(
+                f"plugin check exited with status {result.exit_code}: {excerpt}".strip()
+            )
+
+        parsed = parse_output(result.stdout, check.id)
+        if isinstance(parsed, str):
+            return _failure(parsed)
+        return AdapterResult(
+            findings=tuple(RawFinding(**f.model_dump()) for f in parsed.findings),
+            coverage=Coverage(
+                analyzed=parsed.coverage.analyzed,
+                unit=parsed.coverage.unit,
+                detail=parsed.coverage.detail,
+            ),
+            tool_version=parsed.tool_version,
+            scanner_versions=dict(parsed.scanner_versions),
+        )
+
+
+def plugin_adapters(plan: Plan, manifest: Manifest, registry: PluginRegistry) -> dict[str, Adapter]:
+    """Adapters for every plugin check the plan marked runnable, keyed by plan entry key.
+
+    The settings are re-validated and must reproduce the digest recorded in the plan, so the
+    configuration that runs is exactly the one that was planned.
+    """
+    adapters: dict[str, Adapter] = {}
+    for entry in plan.entries:
+        if entry.plugin is None or entry.status is not PlanStatus.PLANNED:
+            continue
+        registered = registry.check(entry.plugin.check_id)
+        if registered is None or registered.plugin.digest != entry.plugin.package_digest:
+            continue  # the runner reports a planned entry without an adapter as incomplete
+        owner = entry.plugin.check_id
+        cfg = manifest.plugin_checks.get(owner)
+        try:
+            config = effective_check_config(
+                owner, registered.check, dict(cfg.settings) if cfg else {}
+            )
+        except CheckConfigError:
+            continue
+        if config.digest != entry.plugin.config_digest:
+            continue
+        adapters[entry.key] = PluginCheckAdapter(
+            entry.key, registered, canonical_json(config.values)
+        )
+    return adapters
+
+
+def merged_adapters(
+    base: Mapping[str, Adapter], plan: Plan, manifest: Manifest, registry: PluginRegistry
+) -> dict[str, Adapter]:
+    """Built-in adapters plus plugin adapters.
+
+    The plan decides which entries are plugin checks (a plugin takes over a built-in key only
+    through a registered alias), so a plugin adapter replaces the built-in one for exactly
+    those entries.
+    """
+    return {**base, **plugin_adapters(plan, manifest, registry)}
