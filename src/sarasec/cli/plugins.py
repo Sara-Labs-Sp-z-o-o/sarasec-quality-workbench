@@ -9,6 +9,7 @@ from typing import Annotated, Any
 import typer
 import yaml
 
+from sarasec.bundle import BundleError, compute, drift, load_lock
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.plugins.compat import HOST_API
@@ -31,6 +32,12 @@ plugins_app = typer.Typer(
     help="Register and inspect local plugin packages (no plugin code is executed).",
     no_args_is_help=True,
 )
+
+bundle_app = typer.Typer(
+    help="Register the first-party default bundle shipped with SaraSec (pinned to its lock).",
+    no_args_is_help=True,
+)
+plugins_app.add_typer(bundle_app, name="bundle")
 
 PackageArg = Annotated[Path, typer.Argument(help="Local plugin package directory.")]
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable output.")]
@@ -252,3 +259,69 @@ def plugins_config(
 def plugins_schema() -> None:
     """Print the JSON Schema for v1 plugin descriptors."""
     typer.echo(json.dumps(descriptor_json_schema(), indent=2, sort_keys=True))
+
+
+@bundle_app.command("list")
+def bundle_list() -> None:
+    """List the bundled packages, whether they match their lock, and their registration."""
+    try:
+        locked = load_lock()
+        actual = {p.directory: p for p in compute()}
+        registry = load_registry(Store())
+    except (BundleError, RegistryError, StoreError) as exc:
+        raise _fail(str(exc)) from exc
+    for p in locked:
+        on_disk = actual.get(p.directory)
+        intact = "matches lock" if on_disk and on_disk.digest == p.digest else "DIFFERS FROM LOCK"
+        installed = registry.get(p.plugin_id)
+        if installed is None:
+            state = "not registered"
+        elif installed.digest == p.digest and installed.available:
+            state = "registered"
+        else:
+            state = f"registered, {installed.availability.value}: run `bundle add --upgrade`"
+        _echo(f"{p.plugin_id}\t{p.version}\t{intact}\t{state}")
+        _echo(f"  digest {p.digest}")
+
+
+@bundle_app.command("add")
+def bundle_add(
+    upgrade: Annotated[
+        bool, typer.Option("--upgrade", help="Replace an earlier registration of the bundle.")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Validate and show the effect only.")
+    ] = False,
+) -> None:
+    """Register every bundled package, pinned to the digest this release ships.
+
+    A package whose contents no longer match its lock is refused. Registration grants no
+    permission and enables nothing: the bundled checks take over the built-in quality keys
+    (aliases) and still run only where a manifest and profile select them.
+    """
+    try:
+        locked = load_lock()
+        problems = drift(locked, compute())
+        if problems:
+            raise _fail(
+                "the bundled packages do not match their lock; reinstall SaraSec", tuple(problems)
+            )
+        store = Store()
+        for p in locked:
+            existing = store.get_plugin(p.plugin_id)
+            if (
+                existing
+                and existing.package_digest == p.digest
+                and existing.source_path == str(p.path)
+            ):
+                _echo(f"unchanged: {p.plugin_id} {p.version} is already registered")
+                continue
+            result = register_package(store, p.path, p.digest, upgrade=upgrade, dry_run=dry_run)
+            verb = f"dry run: would {result.action.value}" if dry_run else result.action.value
+            _echo(f"{verb}: {p.plugin_id} {p.version}")
+            for check_id in sorted(result.added_checks):
+                _echo(f"  check {check_id}")
+    except (BundleError, RegistryError, StoreError) as exc:
+        details = exc.problems if isinstance(exc, RegistryError) else ()
+        raise _fail(str(exc), details) from exc
+    _echo("note: registration enables nothing; set report paths in plugin_checks settings")
