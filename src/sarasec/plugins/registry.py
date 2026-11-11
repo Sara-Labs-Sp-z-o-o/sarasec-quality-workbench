@@ -20,13 +20,15 @@ from pathlib import Path
 from sarasec.core.store import PluginEvent, Store, StoredPlugin
 from sarasec.plugins.compat import HOST_API, HostApi, incompatibility
 from sarasec.plugins.descriptor import (
+    DESCRIPTOR_FILE,
+    MAX_DESCRIPTOR_BYTES,
     CheckDescriptor,
     DescriptorError,
     PluginDescriptor,
-    load_descriptor,
+    parse_descriptor_bytes,
     semver_key,
 )
-from sarasec.plugins.package import PackageError, is_digest, package_digest
+from sarasec.plugins.package import PackageError, is_digest, package_digest, scan_package
 
 
 class RegistryError(Exception):
@@ -140,11 +142,19 @@ class PackageInfo:
 
 
 def inspect_package(path: Path, host: HostApi = HOST_API) -> PackageInfo:
-    """Digest and validate a local package. Read-only; registers nothing."""
+    """Digest and validate a local package. Read-only; registers nothing.
+
+    The descriptor is parsed from the very bytes that went into the digest, so the metadata
+    that gets stored always belongs to the package contents the digest pins.
+    """
     try:
         root = path.expanduser().resolve(strict=True)
-        digest = package_digest(root)
-        descriptor = load_descriptor(root)
+        digest, captured = scan_package(
+            root, capture=(DESCRIPTOR_FILE,), capture_limit=MAX_DESCRIPTOR_BYTES
+        )
+        if DESCRIPTOR_FILE not in captured:
+            raise DescriptorError(f"no {DESCRIPTOR_FILE} in {root}")
+        descriptor = parse_descriptor_bytes(captured[DESCRIPTOR_FILE])
     except (OSError, RuntimeError) as exc:
         raise RegistryError(f"cannot read plugin package {path}: {exc}") from exc
     except PackageError as exc:
@@ -215,72 +225,71 @@ def register_package(
         raise RegistryError(f"{info.descriptor.plugin_id}: incompatible: {info.incompatible}")
 
     plugin_id = info.descriptor.plugin_id
-    previous = store.get_plugin(plugin_id)
-    if previous is not None and not upgrade:
-        raise RegistryError(
-            f"{plugin_id} {previous.plugin_version} is already registered;"
-            " pass --upgrade to replace it"
-        )
-
     new_checks = {info.descriptor.check_id(c) for c in info.descriptor.checks}
-    old_checks: set[str] = set()
-    if previous is not None:
-        try:
-            old_checks = {
-                f"{plugin_id}/{c.id}"
-                for c in PluginDescriptor.model_validate_json(previous.descriptor_json).checks
-            }
-        except ValueError:
-            old_checks = set()
-
+    registered_at = _now()
     candidate = InstalledPlugin(
         plugin_id,
         info.descriptor.plugin_version,
         info.digest,
         str(info.path),
-        _now(),
+        registered_at,
         info.descriptor,
         Availability.AVAILABLE,
     )
-    others = [p for p in load_registry(store, verify=False).plugins if p.plugin_id != plugin_id]
-    PluginRegistry([*others, candidate])  # raises on alias conflicts
 
-    action = _action(previous, info)
-    removed = tuple(sorted(old_checks - new_checks))
-    added = tuple(sorted(new_checks - old_checks))
-    result = RegistrationResult(
-        action,
-        info,
-        previous.plugin_version if previous else None,
-        removed,
-        added,
-        applied=False,
-    )
-    if dry_run or action is Action.UNCHANGED:
-        return result
+    # The existence, upgrade and alias checks run in the same transaction as the write, so a
+    # concurrent registration cannot slip in between them and be silently replaced.
+    with store.plugin_transaction() as tx:
+        previous = tx.get_plugin(plugin_id)
+        if previous is not None and not upgrade:
+            raise RegistryError(
+                f"{plugin_id} {previous.plugin_version} is already registered;"
+                " pass --upgrade to replace it"
+            )
+        old_checks: set[str] = set()
+        if previous is not None:
+            try:
+                old_checks = {
+                    f"{plugin_id}/{c.id}"
+                    for c in PluginDescriptor.model_validate_json(previous.descriptor_json).checks
+                }
+            except ValueError:
+                old_checks = set()
+        others = [
+            _installed(row, verify=False, host=host)
+            for row in tx.list_plugins()
+            if row.plugin_id != plugin_id
+        ]
+        PluginRegistry([*others, candidate])  # raises on alias conflicts
 
-    note = f"removed checks: {', '.join(removed)}" if removed else None
-    store.save_plugin(
-        StoredPlugin(
-            plugin_id,
-            info.descriptor.plugin_version,
-            info.digest,
-            str(info.path),
-            info.descriptor.model_dump_json(),
-            candidate.registered_at,
-        ),
-        PluginEvent(
-            plugin_id,
-            action.value,
-            previous.plugin_version if previous else None,
-            info.descriptor.plugin_version,
-            info.digest,
-            str(host),
-            note,
-            candidate.registered_at,
-        ),
-    )
-    return RegistrationResult(action, info, result.previous_version, removed, added, applied=True)
+        action = _action(previous, info)
+        removed = tuple(sorted(old_checks - new_checks))
+        added = tuple(sorted(new_checks - old_checks))
+        previous_version = previous.plugin_version if previous else None
+        if not (dry_run or action is Action.UNCHANGED):
+            note = f"removed checks: {', '.join(removed)}" if removed else None
+            tx.save_plugin(
+                StoredPlugin(
+                    plugin_id,
+                    info.descriptor.plugin_version,
+                    info.digest,
+                    str(info.path),
+                    info.descriptor.model_dump_json(),
+                    registered_at,
+                ),
+                PluginEvent(
+                    plugin_id,
+                    action.value,
+                    previous_version,
+                    info.descriptor.plugin_version,
+                    info.digest,
+                    str(host),
+                    note,
+                    registered_at,
+                ),
+            )
+            return RegistrationResult(action, info, previous_version, removed, added, applied=True)
+    return RegistrationResult(action, info, previous_version, removed, added, applied=False)
 
 
 def unregister(store: Store, plugin_id: str, host: HostApi = HOST_API) -> bool:

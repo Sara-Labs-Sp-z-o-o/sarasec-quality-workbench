@@ -24,6 +24,7 @@
 - {file: invalid-unbounded-string.yaml, outcome: invalid, error: "max_length: Field required"}
 - {file: invalid-integer-no-bounds.yaml, outcome: invalid, error: "minimum: Field required"}
 - {file: invalid-default-out-of-range.yaml, outcome: invalid, error: "default is outside"}
+- {file: invalid-default-control-chars.yaml, outcome: invalid, error: "default contains control characters"}
 - {file: invalid-unknown-option-type.yaml, outcome: invalid, error: "'regex'"}
 - {file: invalid-hostile-glob.yaml, outcome: invalid, error: "must not contain '..'"}
 - {file: invalid-tool-path.yaml, outcome: invalid, error: "tools.0.name"}

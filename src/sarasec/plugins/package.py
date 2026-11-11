@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Collection
 from pathlib import Path
 
 DIGEST_PREFIX = "sha256:"
@@ -35,6 +36,20 @@ def is_digest(value: str) -> bool:
 
 
 def package_digest(root: Path) -> str:
+    return scan_package(root)[0]
+
+
+def scan_package(
+    root: Path, capture: Collection[str] = (), capture_limit: int = MAX_TOTAL_BYTES
+) -> tuple[str, dict[str, bytes]]:
+    """Digest a package and return the bytes of selected files from the same read.
+
+    ``capture`` lists package-relative POSIX paths. Each captured file's bytes are exactly the
+    bytes that went into the digest, so callers can parse them instead of re-reading the file
+    and racing a concurrent change. A file larger than ``capture_limit`` is captured truncated
+    to ``capture_limit + 1`` bytes, which is enough for the caller to detect and refuse it.
+    """
+    captured: dict[str, bytes] = {}
     try:
         root = root.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
@@ -72,15 +87,23 @@ def package_digest(root: Path) -> str:
             if count > MAX_FILES:
                 raise PackageError(f"plugin package has more than {MAX_FILES} files")
             file_hash = hashlib.sha256()
+            keep = bytearray() if rel in capture else None
+            size = 0
             try:
                 with path.open("rb") as handle:
                     while chunk := handle.read(_CHUNK):
                         total += len(chunk)
+                        size += len(chunk)
                         if total > MAX_TOTAL_BYTES:
                             raise PackageError("plugin package is too large to verify")
                         file_hash.update(chunk)
+                        if keep is not None and len(keep) <= capture_limit:
+                            keep += chunk[: capture_limit + 1 - len(keep)]
             except OSError as exc:
                 raise PackageError(f"cannot read {rel}: {exc.strerror}") from exc
-            record = f"{rel}\0{st.st_size}\0{file_hash.hexdigest()}\n"
+            if keep is not None:
+                captured[rel] = bytes(keep)
+            # Record the size actually read, not the earlier stat(): the file may have changed.
+            record = f"{rel}\0{size}\0{file_hash.hexdigest()}\n"
             digest.update(record.encode("utf-8", "surrogateescape"))
-    return DIGEST_PREFIX + digest.hexdigest()
+    return DIGEST_PREFIX + digest.hexdigest(), captured

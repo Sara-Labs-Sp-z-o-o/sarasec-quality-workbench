@@ -3,22 +3,25 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 import yaml
 
 from sarasec.core.store import Store
-from sarasec.plugins import conformance
-from sarasec.plugins.compat import HostApi
+from sarasec.plugins import conformance, registry
+from sarasec.plugins.compat import HOST_API, HostApi
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import (
     CheckDescriptor,
     DescriptorError,
+    StringOption,
     load_descriptor,
+    parse_descriptor,
     semver_key,
 )
-from sarasec.plugins.package import PackageError, package_digest
+from sarasec.plugins.package import PackageError, package_digest, scan_package
 from sarasec.plugins.registry import (
     Action,
     Availability,
@@ -335,3 +338,103 @@ def test_required_settings_without_default() -> None:
     )
     with pytest.raises(CheckConfigError, match="1 problem"):
         effective_check_config("x/y", check, {})
+
+
+def test_defaults_are_validated_like_overrides() -> None:
+    check_id, check = _lint()
+    bad = StringOption.model_construct(type="string", max_length=10, default="a\x1b[2Jb")
+    check = check.model_copy(
+        update={"config": check.config.model_copy(update={"options": {"note": bad}})}
+    )
+    with pytest.raises(CheckConfigError) as info:
+        effective_check_config(check_id, check, {})
+    assert any("invalid default for note" in p for p in info.value.problems)
+    assert effective_check_config(check_id, check, {"note": "fine"}).values == {"note": "fine"}
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"type": "string", "max_length": 9, "default": "a\x1bb"},
+        {"type": "string_list", "max_items": 2, "max_length": 9, "default": ["ok", "a\x9bb"]},
+    ],
+)
+def test_descriptor_rejects_control_characters_in_defaults(option: dict[str, object]) -> None:
+    data = yaml.safe_load((conformance.sample_plugin() / "sarasec-plugin.yaml").read_text())
+    data["checks"][0]["config"]["options"] = {"note": option}
+    with pytest.raises(DescriptorError) as info:
+        parse_descriptor(data)
+    assert any("control characters" in p for p in info.value.problems), info.value.problems
+
+
+# ---- registration races and snapshots ---------------------------------------------------
+
+
+def test_concurrent_registration_of_one_id_registers_exactly_once(
+    store: Store, pkg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = package_digest(pkg)
+    store.list_plugins()  # create and migrate the database first; this test is about registration
+    workers = 6
+    gate = threading.Barrier(workers)
+    real_inspect = registry.inspect_package
+
+    def inspect_together(path: Path, host: HostApi = HOST_API) -> registry.PackageInfo:
+        info = real_inspect(path, host)
+        gate.wait(timeout=10)  # every thread reaches the registration step together
+        return info
+
+    monkeypatch.setattr(registry, "inspect_package", inspect_together)
+    outcomes: list[str] = []
+
+    def attempt() -> None:
+        try:
+            result = register_package(store, pkg, digest)
+            outcomes.append(result.action.value)
+        except RegistryError as exc:
+            outcomes.append(str(exc))
+        except Exception as exc:  # a crashed worker must fail the test, not vanish
+            outcomes.append(f"unexpected {exc!r}")
+
+    threads = [threading.Thread(target=attempt) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert outcomes.count("register") == 1, outcomes
+    assert all("already registered" in o for o in outcomes if o != "register"), outcomes
+    assert [e.action for e in store.plugin_events("org.example.sample")] == ["register"]
+
+
+def test_stored_descriptor_is_the_one_that_was_digested(
+    store: Store, pkg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    descriptor_path = pkg / "sarasec-plugin.yaml"
+    original = descriptor_path.read_bytes()
+    digest = package_digest(pkg)
+    real_scan = scan_package
+
+    def scan_then_swap(*args: object, **kwargs: object) -> object:
+        result = real_scan(*args, **kwargs)  # type: ignore[arg-type]
+        # Swap in unreviewed metadata after the digest was taken, then restore it.
+        descriptor_path.write_bytes(original.replace(b"title:", b"title: SWAPPED ", 1))
+        return result
+
+    def restore(*_: object) -> None:
+        descriptor_path.write_bytes(original)
+
+    monkeypatch.setattr("sarasec.plugins.registry.scan_package", scan_then_swap)
+    result = register_package(store, pkg, digest)
+    restore()
+    assert "SWAPPED" not in result.package.descriptor.title
+    stored = store.get_plugin("org.example.sample")
+    assert stored is not None and "SWAPPED" not in stored.descriptor_json
+    assert package_digest(pkg) == digest
+
+
+def test_scan_package_captures_the_bytes_it_hashed(pkg: Path) -> None:
+    digest, captured = scan_package(pkg, capture=("sarasec-plugin.yaml", "absent.txt"))
+    assert digest == package_digest(pkg)
+    assert captured == {"sarasec-plugin.yaml": (pkg / "sarasec-plugin.yaml").read_bytes()}
+    _, truncated = scan_package(pkg, capture=("sarasec-plugin.yaml",), capture_limit=10)
+    assert len(truncated["sarasec-plugin.yaml"]) == 11

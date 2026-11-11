@@ -120,7 +120,11 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[str] = MIGRATIONS) ->
         )
     for version in range(current, len(migrations)):
         try:
-            conn.execute("BEGIN")
+            conn.execute("BEGIN IMMEDIATE")
+            # Another process may have applied this step while we waited for the lock.
+            if int(conn.execute("PRAGMA user_version").fetchone()[0]) > version:
+                conn.execute("ROLLBACK")
+                continue
             for statement in filter(None, (s.strip() for s in migrations[version].split(";"))):
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version = {version + 1}")
@@ -151,6 +155,49 @@ class PluginEvent:
     host_api: str
     note: str | None
     at: str
+
+
+_PLUGIN_COLUMNS = (
+    "plugin_id, plugin_version, package_digest, source_path, descriptor_json, registered_at"
+)
+
+
+class PluginTransaction:
+    """Plugin registry reads and writes on one connection.
+
+    Obtained from :meth:`Store.plugin_transaction`, it runs inside ``BEGIN IMMEDIATE``: the
+    write lock is taken before the first read, so a check made here cannot be invalidated by
+    another writer before the save. :class:`Store` also uses it for plain, lock-free reads.
+    """
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def list_plugins(self) -> list[StoredPlugin]:
+        rows = self._conn.execute(
+            f"SELECT {_PLUGIN_COLUMNS} FROM plugins ORDER BY plugin_id"
+        ).fetchall()
+        return [StoredPlugin(*r) for r in rows]
+
+    def get_plugin(self, plugin_id: str) -> StoredPlugin | None:
+        row = self._conn.execute(
+            f"SELECT {_PLUGIN_COLUMNS} FROM plugins WHERE plugin_id = ?", (plugin_id,)
+        ).fetchone()
+        return StoredPlugin(*row) if row else None
+
+    def save_plugin(self, plugin: StoredPlugin, event: PluginEvent) -> None:
+        self._conn.execute(
+            f"INSERT OR REPLACE INTO plugins ({_PLUGIN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                plugin.plugin_id,
+                plugin.plugin_version,
+                plugin.package_digest,
+                plugin.source_path,
+                plugin.descriptor_json,
+                plugin.registered_at,
+            ),
+        )
+        Store._insert_event(self._conn, event)
 
 
 @dataclass(frozen=True)
@@ -213,46 +260,30 @@ class Store:
 
     # ---- plugins ----------------------------------------------------------
 
-    _PLUGIN_COLUMNS = (
-        "plugin_id, plugin_version, package_digest, source_path, descriptor_json, registered_at"
-    )
+    @contextmanager
+    def plugin_transaction(self) -> Iterator[PluginTransaction]:
+        """Run registry checks and the write that depends on them in one transaction."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield PluginTransaction(conn)
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
 
     def list_plugins(self) -> list[StoredPlugin]:
         with closing(self._connect()) as conn:
-            rows = conn.execute(
-                f"SELECT {self._PLUGIN_COLUMNS} FROM plugins ORDER BY plugin_id"
-            ).fetchall()
-        return [StoredPlugin(*r) for r in rows]
+            return PluginTransaction(conn).list_plugins()
 
     def get_plugin(self, plugin_id: str) -> StoredPlugin | None:
         with closing(self._connect()) as conn:
-            row = conn.execute(
-                f"SELECT {self._PLUGIN_COLUMNS} FROM plugins WHERE plugin_id = ?", (plugin_id,)
-            ).fetchone()
-        return StoredPlugin(*row) if row else None
+            return PluginTransaction(conn).get_plugin(plugin_id)
 
     def save_plugin(self, plugin: StoredPlugin, event: PluginEvent) -> None:
         """Insert or replace a registration and record its lifecycle event atomically."""
-        with closing(self._connect()) as conn:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                conn.execute(
-                    f"INSERT OR REPLACE INTO plugins ({self._PLUGIN_COLUMNS})"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        plugin.plugin_id,
-                        plugin.plugin_version,
-                        plugin.package_digest,
-                        plugin.source_path,
-                        plugin.descriptor_json,
-                        plugin.registered_at,
-                    ),
-                )
-                self._insert_event(conn, event)
-                conn.execute("COMMIT")
-            except sqlite3.Error:
-                conn.execute("ROLLBACK")
-                raise
+        with self.plugin_transaction() as tx:
+            tx.save_plugin(plugin, event)
 
     def remove_plugin(self, plugin_id: str, event: PluginEvent) -> bool:
         """Remove a registration. Historical run reports are kept."""

@@ -8,6 +8,7 @@ plugin code could run. Unknown fields are errors except inside the namespaced
 from __future__ import annotations
 
 import re
+import unicodedata
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -108,6 +109,11 @@ def _yaml_mode(v: Any) -> Any:
     return v
 
 
+def has_control_chars(value: str) -> bool:
+    """Whether ``value`` contains a control character (C0, DEL or C1)."""
+    return any(unicodedata.category(c) == "Cc" for c in value)
+
+
 def _unique(values: tuple[Any, ...], what: str) -> None:
     if len(set(values)) != len(values):
         raise ValueError(f"duplicate {what}")
@@ -166,8 +172,11 @@ class StringOption(_Strict):
 
     @model_validator(mode="after")
     def _bounds(self) -> StringOption:
-        if self.default is not None and len(self.default) > self.max_length:
-            raise ValueError("default is longer than max_length")
+        if self.default is not None:
+            if len(self.default) > self.max_length:
+                raise ValueError("default is longer than max_length")
+            if has_control_chars(self.default):
+                raise ValueError("default contains control characters")
         return self
 
 
@@ -201,6 +210,8 @@ class StringListOption(_Strict):
                 raise ValueError("default has more than max_items entries")
             if any(len(s) > self.max_length for s in self.default):
                 raise ValueError("default entry is longer than max_length")
+            if any(has_control_chars(s) for s in self.default):
+                raise ValueError("default entry contains control characters")
         return self
 
 
@@ -427,8 +438,19 @@ def load_descriptor(package: Path) -> PluginDescriptor:
             f"descriptor too large ({st.st_size} bytes, limit {MAX_DESCRIPTOR_BYTES})"
         )
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeDecodeError, OSError) as exc:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise DescriptorError(f"cannot read {DESCRIPTOR_FILE}: {exc.strerror}") from exc
+    return parse_descriptor_bytes(data)
+
+
+def parse_descriptor_bytes(data: bytes) -> PluginDescriptor:
+    """Validate descriptor bytes already read, e.g. from the snapshot that was digested."""
+    if len(data) > MAX_DESCRIPTOR_BYTES:
+        raise DescriptorError(f"descriptor too large (limit {MAX_DESCRIPTOR_BYTES} bytes)")
+    try:
+        raw = yaml.safe_load(data.decode("utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
         raise DescriptorError(f"descriptor is not valid YAML: {exc}") from exc
     return parse_descriptor(raw)
 

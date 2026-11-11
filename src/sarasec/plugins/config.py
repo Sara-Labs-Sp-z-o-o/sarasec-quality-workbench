@@ -15,6 +15,7 @@ from sarasec.plugins.descriptor import (
     IntegerOption,
     StringListOption,
     StringOption,
+    has_control_chars,
 )
 
 
@@ -54,7 +55,7 @@ def _check_value(name: str, option: ConfigOption, value: Any) -> str | None:
             return f"{name}: expected a string"
         if len(value) > option.max_length:
             return f"{name}: longer than {option.max_length} characters"
-        if any(ord(c) < 32 for c in value):
+        if has_control_chars(value):
             return f"{name}: control characters are not allowed"
         return None
     if isinstance(option, EnumOption):
@@ -66,7 +67,7 @@ def _check_value(name: str, option: ConfigOption, value: Any) -> str | None:
             return f"{name}: expected a list of strings"
         if len(value) > option.max_items:
             return f"{name}: more than {option.max_items} entries"
-        if any(len(v) > option.max_length or any(ord(c) < 32 for c in v) for v in value):
+        if any(len(v) > option.max_length or has_control_chars(v) for v in value):
             return f"{name}: entries must be at most {option.max_length} printable characters"
         return None
     return f"{name}: unsupported option type"  # pragma: no cover - exhaustive union
@@ -93,6 +94,10 @@ def effective_check_config(
             sources[name] = "settings"
         elif option.default is not None:
             default = option.default
+            error = _check_value(name, option, default)  # defaults obey the same rules
+            if error:
+                problems.append(f"invalid default for {error}")
+                continue
             values[name] = list(default) if isinstance(default, tuple) else default
             sources[name] = "default"
         else:
