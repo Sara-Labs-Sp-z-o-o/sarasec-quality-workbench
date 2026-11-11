@@ -237,6 +237,8 @@ def locate(raw: str, root: str) -> str | None:
         return "/".join(parts)[:MAX_PATH]
     for base_root in {root, os.path.realpath(root)}:
         base = [p for p in base_root.replace("\\", "/").split("/") if p]
+        if base and _DRIVE.match(base[0]):
+            base = base[1:]  # parts above had their drive removed too
         if len(parts) > len(base) and parts[: len(base)] == base:
             return "/".join(parts[len(base) :])[:MAX_PATH]
     for i in range(1, min(len(parts), _MAX_SUFFIX_PARTS)):

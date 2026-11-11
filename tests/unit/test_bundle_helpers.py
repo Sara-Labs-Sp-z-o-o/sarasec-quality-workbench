@@ -145,6 +145,13 @@ def test_locate_maps_ci_paths_onto_the_checkout(cwd: Path) -> None:
     assert _bundle.locate("", root) is None
 
 
+def test_locate_strips_a_windows_checkout_prefix() -> None:
+    root = "C:\\work\\repo"
+    assert _bundle.locate("C:\\work\\repo\\src\\a.py", root) == "src/a.py"
+    assert _bundle.locate("c:/work/repo/src/a.py", "C:/work/repo") == "src/a.py"
+    assert _bundle.locate("C:\\work\\repo", root) is None, "the root itself is not a file"
+
+
 def test_glob_match_separates_segments_from_double_star() -> None:
     assert _bundle.glob_match("src/*.py", "src/a.py")
     assert not _bundle.glob_match("src/*.py", "src/pkg/a.py")
