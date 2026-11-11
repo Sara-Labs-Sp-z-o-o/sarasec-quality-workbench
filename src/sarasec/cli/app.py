@@ -18,7 +18,10 @@ from sarasec.core.modules import MODULES
 from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
+from sarasec.core.text import safe_text
 from sarasec.findings.models import RunRecord, RunStatus
+from sarasec.plugins.adapter import merged_adapters
+from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
 
 EXIT_OK = 0
 EXIT_INVALID_CONFIG = 3
@@ -44,6 +47,13 @@ def _fail(message: str, problems: tuple[str, ...] = ()) -> typer.Exit:
     for problem in problems:
         typer.echo(f"  - {problem}", err=True)
     return typer.Exit(EXIT_INVALID_CONFIG)
+
+
+def _registry(store: Store) -> PluginRegistry:
+    try:
+        return load_registry(store)
+    except RegistryError as exc:
+        raise _fail(str(exc), exc.problems) from exc
 
 
 def _resolve(target: str | None, manifest: Path | None) -> LoadedManifest:
@@ -157,8 +167,8 @@ def plan(
         )
     loaded = _resolve(target, manifest)
     try:
-        result = build_plan(loaded.manifest, loaded.digest, profile, context)
-    except PlanError as exc:
+        result = build_plan(loaded.manifest, loaded.digest, profile, context, _registry(Store()))
+    except (PlanError, StoreError) as exc:
         raise _fail(str(exc)) from exc
     if as_json:
         typer.echo(result.to_json())
@@ -206,8 +216,9 @@ def run(
     if not repo.is_dir():
         raise _fail(f"--repo is not a directory: {repo}")
     try:
-        plan_ = build_plan(loaded.manifest, loaded.digest, profile, context)
         store = Store()
+        registry = _registry(store)
+        plan_ = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
         store.recover_interrupted()
         with ExitStack() as leases:
 
@@ -219,7 +230,7 @@ def run(
                 plan_,
                 loaded.manifest,
                 repo,
-                default_adapters(),
+                merged_adapters(default_adapters(), plan_, loaded.manifest, registry),
                 policy=default_policy(),
                 head_sha=head,
                 base_sha=base,
@@ -244,8 +255,9 @@ def _print_run(record: RunRecord) -> None:
     typer.echo(f"run {record.run_id}  {record.status.value}  target {record.target_id}")
     typer.echo(f"profile {record.profile}  report {record.report_digest[:12]}")
     for m in record.modules:
-        note = f"  ({m.reason})" if m.reason else ""
-        typer.echo(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{note}")
+        note = f"  ({safe_text(m.reason)})" if m.reason else ""
+        via = f"  [{m.plugin.plugin_id} {m.plugin.plugin_version}]" if m.plugin else ""
+        typer.echo(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{via}{note}")
 
 
 @runs_app.command("list")

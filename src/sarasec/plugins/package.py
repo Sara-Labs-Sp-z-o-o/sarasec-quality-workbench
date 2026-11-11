@@ -39,6 +39,70 @@ def package_digest(root: Path) -> str:
     return scan_package(root)[0]
 
 
+def copy_package(
+    root: Path, dest: Path, *, max_files: int | None = None, max_bytes: int | None = None
+) -> None:
+    """Copy a package to ``dest`` without bytecode caches or sourceless bytecode.
+
+    The digest ignores ``__pycache__`` and ``.pyc``/``.pyo`` files, so they are not part of
+    what was reviewed; a copy made for execution must not carry them, or the interpreter
+    could load code the digest never covered. The same file-count and size limits as the
+    digest are enforced while copying (on the bytes actually read), so a package that grew
+    since registration is refused before it can fill the disk. Symlinks and special files are
+    refused. Callers must digest ``dest`` afterwards.
+    """
+    file_limit = MAX_FILES if max_files is None else max_files
+    byte_limit = MAX_TOTAL_BYTES if max_bytes is None else max_bytes
+    try:
+        root = root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise PackageError(f"cannot resolve plugin package {root}: {exc}") from exc
+    if not root.is_dir():
+        raise PackageError(f"plugin package is not a directory: {root}")
+    count = 0
+    total = 0
+
+    def fail(exc: OSError) -> None:
+        raise PackageError(f"cannot read plugin package: {exc.filename}: {exc.strerror}") from exc
+
+    try:
+        dest.mkdir(parents=True)
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=fail):
+            base = Path(dirpath)
+            target = dest / base.relative_to(root)
+            for d in list(dirnames):
+                if (base / d).is_symlink():
+                    rel = (base / d).relative_to(root).as_posix()
+                    raise PackageError(f"plugin package contains a symlink: {rel}")
+            dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS)
+            for d in dirnames:
+                count += 1
+                if count > file_limit:
+                    raise PackageError(f"plugin package has more than {file_limit} files")
+                (target / d).mkdir()
+            for name in sorted(filenames):
+                if name.endswith(_EXCLUDED_SUFFIXES):
+                    continue
+                path = base / name
+                rel = path.relative_to(root).as_posix()
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    raise PackageError(f"plugin package contains a symlink: {rel}")
+                if not stat.S_ISREG(st.st_mode):
+                    raise PackageError(f"plugin package contains a special file: {rel}")
+                count += 1
+                if count > file_limit:
+                    raise PackageError(f"plugin package has more than {file_limit} files")
+                with path.open("rb") as src, (target / name).open("xb") as out:
+                    while chunk := src.read(_CHUNK):
+                        total += len(chunk)
+                        if total > byte_limit:
+                            raise PackageError("plugin package is too large to verify")
+                        out.write(chunk)
+    except OSError as exc:
+        raise PackageError(f"cannot copy plugin package: {exc}") from exc
+
+
 def scan_package(
     root: Path, capture: Collection[str] = (), capture_limit: int = MAX_TOTAL_BYTES
 ) -> tuple[str, dict[str, bytes]]:

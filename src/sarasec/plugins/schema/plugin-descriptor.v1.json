@@ -128,6 +128,17 @@
           "default": null,
           "title": "Description"
         },
+        "entrypoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Entrypoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "id": {
           "pattern": "^[a-z][a-z0-9_-]{0,63}$",
           "title": "Id",
@@ -279,6 +290,29 @@
       ],
       "title": "Context",
       "type": "string"
+    },
+    "Entrypoint": {
+      "additionalProperties": false,
+      "description": "The script the host runs for a check (host API 1.1).\n\nThe path is relative to the package root. The host runs it with a fixed interpreter and a\nfixed argument list; a descriptor cannot supply command lines or shell syntax.",
+      "properties": {
+        "interpreter": {
+          "const": "python3",
+          "default": "python3",
+          "title": "Interpreter",
+          "type": "string"
+        },
+        "script": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Script",
+          "type": "string"
+        }
+      },
+      "required": [
+        "script"
+      ],
+      "title": "Entrypoint",
+      "type": "object"
     },
     "EnumOption": {
       "additionalProperties": false,

@@ -12,7 +12,9 @@ from textual.widgets import Footer, Header, Label, ListItem, ListView, Select, S
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.planner import Context, PlanError, build_plan
-from sarasec.core.store import StoreError
+from sarasec.core.store import Store, StoreError
+from sarasec.plugins.adapter import merged_adapters
+from sarasec.plugins.registry import RegistryError, load_registry
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import ModulesScreen
 from sarasec.tui.plan import PlanScreen
@@ -160,8 +162,10 @@ class WorkbenchApp(App[None]):
             self.query_one("#selection", Static).update("Select a profile first.")
             return
         try:
-            plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL)
-        except PlanError as exc:
+            registry = load_registry(Store())
+            plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
+        except (PlanError, RegistryError, StoreError) as exc:
             self.query_one("#selection", Static).update(f"Cannot open plan: {safe_text(str(exc))}")
             return
-        self.push_screen(PlanScreen(plan, loaded.manifest, default_adapters().keys()))
+        adapters = merged_adapters(default_adapters(), plan, loaded.manifest, registry)
+        self.push_screen(PlanScreen(plan, loaded.manifest, adapters.keys()))

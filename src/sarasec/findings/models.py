@@ -121,6 +121,17 @@ class Coverage(_Model):
     detail: str | None = None
 
 
+class PluginProvenance(_Model):
+    """Which plugin check produced a module result, and under which configuration."""
+
+    plugin_id: str
+    plugin_version: str
+    package_digest: str
+    check_id: str
+    config_digest: str
+    host_api: str
+
+
 class ModuleResult(_Model):
     key: str
     status: ModuleStatus
@@ -131,6 +142,7 @@ class ModuleResult(_Model):
     coverage: Coverage | None = None
     duration_ms: int = 0
     findings: tuple[Finding, ...] = ()
+    plugin: PluginProvenance | None = None
 
 
 class RunRecord(_Model):

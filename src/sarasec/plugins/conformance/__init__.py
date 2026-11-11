@@ -17,7 +17,7 @@ from sarasec.plugins.compat import HOST_API, HostApi, incompatibility
 from sarasec.plugins.descriptor import DescriptorError, parse_descriptor
 
 FIXTURE_DIR = Path(__file__).parent
-CONFORMANCE_VERSION = "1.0"
+CONFORMANCE_VERSION = "1.1"
 
 
 @dataclass(frozen=True)

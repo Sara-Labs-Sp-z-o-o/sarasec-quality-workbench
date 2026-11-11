@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest
@@ -18,6 +18,12 @@ from sarasec.core.modules import (
     Mode,
     ModuleSpec,
 )
+from sarasec.findings.models import PluginProvenance
+from sarasec.plugins.compat import HOST_API
+from sarasec.plugins.config import CheckConfigError, effective_check_config
+
+if TYPE_CHECKING:
+    from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
 PLAN_VERSION = 1
 
@@ -34,6 +40,8 @@ class PlanStatus(StrEnum):
     DISABLED = "disabled"
     BLOCKED_NETWORK = "blocked_network"
     NOT_CONFIGURED = "not_configured"
+    UNAVAILABLE = "unavailable"
+    NOT_APPLICABLE = "not_applicable"
 
 
 class PlanError(Exception):
@@ -49,9 +57,10 @@ class PlanEntry:
     network_active: bool
     engine: str | None
     reason: str | None
+    plugin: PluginProvenance | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        body: dict[str, Any] = {
             "key": self.key,
             "mode": self.mode,
             "mode_source": self.mode_source,
@@ -60,6 +69,9 @@ class PlanEntry:
             "engine": self.engine,
             "reason": self.reason,
         }
+        if self.plugin is not None:  # absent for built-ins, so their plan digests are unchanged
+            body["plugin"] = self.plugin.model_dump(mode="json")
+        return body
 
 
 @dataclass(frozen=True)
@@ -106,7 +118,77 @@ def effective_module(
     return cfg.mode, "manifest", engine, cfg.provider
 
 
-def build_plan(manifest: Manifest, digest: str, profile: str | None, context: Context) -> Plan:
+def _plugin_entry(
+    key: str,
+    registered: RegisteredCheck | None,
+    mode: str,
+    mode_source: str,
+    settings: dict[str, Any],
+    context: Context,
+) -> PlanEntry:
+    """Plan one plugin check. Pure: availability and the descriptor come from the registry."""
+    if mode == "off":
+        return PlanEntry(key, mode, mode_source, PlanStatus.DISABLED, False, None, "mode is off")
+    if registered is None:
+        return PlanEntry(
+            key,
+            mode,
+            mode_source,
+            PlanStatus.UNAVAILABLE,
+            False,
+            None,
+            "plugin check is not registered",
+        )
+    check, plugin = registered.check, registered.plugin
+    engine = registered.check_id
+    if mode not in {m.value for m in check.modes}:
+        allowed = ", ".join(m.value for m in check.modes)
+        raise PlanError(f"{registered.check_id}: mode {mode!r} is not allowed (use {allowed})")
+    network = check.permissions.network
+
+    def entry(
+        status: PlanStatus, reason: str | None, ref: PluginProvenance | None = None
+    ) -> PlanEntry:
+        return PlanEntry(key, mode, mode_source, status, network, engine, reason, ref)
+
+    if not plugin.available:
+        why = f"plugin {plugin.plugin_id} is {plugin.availability.value}"
+        return entry(PlanStatus.UNAVAILABLE, f"{why}: {plugin.reason}" if plugin.reason else why)
+    try:
+        config = effective_check_config(registered.check_id, check, settings)
+    except CheckConfigError as exc:
+        raise PlanError("; ".join((str(exc), *exc.problems))) from exc
+    ref = PluginProvenance(
+        plugin_id=plugin.plugin_id,
+        plugin_version=plugin.version,
+        package_digest=plugin.digest,
+        check_id=registered.check_id,
+        config_digest=config.digest,
+        host_api=str(HOST_API),
+    )
+    if context.value not in {c.value for c in check.contexts}:
+        return entry(
+            PlanStatus.NOT_APPLICABLE, f"check does not support the {context.value} context", ref
+        )
+    if network:
+        # Declared permissions are requests, never grants; the host grants no network yet.
+        return entry(
+            PlanStatus.BLOCKED_NETWORK, "plugin requests network access; the host grants none", ref
+        )
+    if check.entrypoint is None:
+        return entry(
+            PlanStatus.UNAVAILABLE, "check declares no entrypoint, so nothing can run it", ref
+        )
+    return entry(PlanStatus.PLANNED, None, ref)
+
+
+def build_plan(
+    manifest: Manifest,
+    digest: str,
+    profile: str | None,
+    context: Context,
+    registry: PluginRegistry | None = None,
+) -> Plan:
     profiles = manifest.effective_profiles()
     name = profile or manifest.execution.default_profile
     if name not in profiles:
@@ -115,7 +197,46 @@ def build_plan(manifest: Manifest, digest: str, profile: str | None, context: Co
     ingest_on = manifest.integrations.ci_artifact_ingest.mode == "on"
     entries: list[PlanEntry] = []
     for key in profiles[name]:
+        plugin_cfg = manifest.plugin_checks.get(key)
+        if "/" in key:  # a plugin check named directly in the profile
+            registered = registry.check(key) if registry else None
+            entries.append(
+                _plugin_entry(
+                    key,
+                    registered,
+                    plugin_cfg.mode
+                    if plugin_cfg
+                    else (registered.check.default_mode.value if registered else "audit"),
+                    "manifest" if plugin_cfg else "default",
+                    dict(plugin_cfg.settings) if plugin_cfg else {},
+                    context,
+                )
+            )
+            continue
         spec = MODULES_BY_KEY[key]
+        owner = registry.alias_owner(key) if registry else None
+        if owner is not None:  # a plugin check takes over this built-in key as a stable alias
+            assert registry is not None
+            mode, source, _, _ = effective_module(manifest, spec)
+            builtin_cfg = manifest.checks.get(spec.group, {}).get(spec.name)
+            if builtin_cfg is not None and builtin_cfg.engine is not None:
+                raise PlanError(f"{key}: engine selection does not apply to plugin check {owner}")
+            alias_cfg = manifest.plugin_checks.get(owner)
+            if builtin_cfg is None and alias_cfg is not None:
+                mode_value, source = alias_cfg.mode, "manifest"
+            else:
+                mode_value = mode.value
+            entries.append(
+                _plugin_entry(
+                    key,
+                    registry.check(owner),
+                    mode_value,
+                    source,
+                    dict(alias_cfg.settings) if alias_cfg else {},
+                    context,
+                )
+            )
+            continue
         mode, source, engine, provider = effective_module(manifest, spec)
         cfg = manifest.checks.get(spec.group, {}).get(spec.name)
         network = spec.network_active or (spec.key == "assist.llm_review" and provider == "cloud")

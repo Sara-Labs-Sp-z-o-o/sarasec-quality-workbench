@@ -56,6 +56,8 @@ def _stable_body(
     stable_modules = []
     for m in modules:
         d = m.model_dump(mode="json", exclude={"duration_ms"})
+        if d.get("plugin") is None:
+            d.pop("plugin", None)  # built-in report digests stay what they were
         for f in d["findings"]:
             f.pop("first_seen"), f.pop("last_seen")
         stable_modules.append(d)
@@ -69,7 +71,12 @@ def _stable_body(
 
 def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> ModuleResult:
     return ModuleResult(
-        key=entry.key, status=status, mode=entry.mode, reason=reason, engine=entry.engine
+        key=entry.key,
+        status=status,
+        mode=entry.mode,
+        reason=reason,
+        engine=entry.engine,
+        plugin=entry.plugin,
     )
 
 
@@ -182,6 +189,7 @@ def _run_module(
         coverage=coverage,
         duration_ms=duration_ms,
         findings=findings,
+        plugin=entry.plugin,
     )
     return module, after
 
@@ -220,6 +228,17 @@ def execute_plan(
             elif entry.status is PlanStatus.BLOCKED_NETWORK:
                 modules.append(
                     _static_result(entry, ModuleStatus.SKIPPED, entry.reason or "blocked")
+                )
+            elif entry.status is PlanStatus.UNAVAILABLE:
+                # A required check that cannot run is incomplete, never a pass.
+                modules.append(
+                    _static_result(entry, ModuleStatus.INCOMPLETE, entry.reason or "unavailable")
+                )
+            elif entry.status is PlanStatus.NOT_APPLICABLE:
+                modules.append(
+                    _static_result(
+                        entry, ModuleStatus.NOT_APPLICABLE, entry.reason or "not applicable"
+                    )
                 )
             elif entry.status is PlanStatus.NOT_CONFIGURED:
                 modules.append(
