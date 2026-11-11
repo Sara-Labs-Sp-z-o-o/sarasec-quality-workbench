@@ -96,6 +96,13 @@ uv run sarasec plugins show org.example.sample
 uv run sarasec plugins schema > plugin-descriptor.v1.json
 ```
 
+The first-party quality checks (Ruff, mypy, and ingestion of TypeScript, ESLint, JUnit test and coverage reports) ship as a bundled plugin. Registering it is the same explicit, digest-pinned step and enables nothing by itself; once registered it takes over the existing `quality.*` keys. See the [default bundle guide](docs/DEFAULT_BUNDLE.md) for the report commands, settings and what each result means:
+
+```bash
+uv run sarasec plugins bundle list
+uv run sarasec plugins bundle add
+```
+
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
 
 In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The TUI does not yet launch scans or display findings.
@@ -133,14 +140,14 @@ AI recommendations and PostHog signals are advisory; they can be copied into an 
 
 ## Modular scanner stack
 
-The planned default bundle uses first-party plugins around tools with existing ecosystems. Additional packages can be installed separately. Each check is independently configurable, and bundled plugins use the same host contract and policy as external plugins:
+The default bundle uses first-party plugins around tools with existing ecosystems; the quality checks are implemented and the security checks are planned. Additional packages can be installed separately. Each check is independently configurable, and bundled plugins use the same host contract and policy as external plugins:
 
 | Focus | Planned adapter examples |
 |---|---|
-| Code quality | Ruff, mypy, TypeScript/ESLint, tests, coverage, architectural rules |
-| Security | TruffleHog, OSV-Scanner, Semgrep, Trivy |
-| Authorized deeper tests | Schemathesis, Nuclei, Promptfoo |
-| Optional intelligence | Local Ollama-compatible and explicitly enabled cloud LLM providers, PostHog signals |
+| Code quality | Implemented: Ruff, mypy, TypeScript, ESLint, test results, coverage. Planned: architectural rules |
+| Security | Planned: TruffleHog, OSV-Scanner, Semgrep, Trivy |
+| Authorized deeper tests | Planned: Schemathesis, Nuclei, Promptfoo |
+| Optional intelligence | Planned: local Ollama-compatible and explicitly enabled cloud LLM providers, PostHog signals |
 
 SaraSec favors reusing each target's existing toolchain and artifacts over installing competing linters or pretending coverage proves correctness.
 
@@ -153,11 +160,11 @@ sarasec-quality-workbench/
 ├── src/sarasec/
 │   ├── core/              # planner, runner, schema and policy
 │   ├── plugins/           # registry and shared host contracts
+│   ├── bundle/            # first-party plugin bundle and its digest lock
 │   ├── findings/          # normalized evidence and exports
 │   ├── cli/               # automation-facing commands
 │   └── tui/               # Textual console
 ├── tests/                 # synthetic fixtures and contract tests
-├── plugins/               # separately packaged first-party plugin bundle
 ├── docs/                  # guides and real TUI screenshots
 └── CONTRIBUTING.md        # development and review conventions
 ```
@@ -175,7 +182,8 @@ sarasec-quality-workbench/
 
 - [Documentation index](docs/README.md) — where to start and how the docs are organized
 - [Architecture overview](docs/ARCHITECTURE.md) — core packages, scanner execution, policy and privacy boundaries
-- [Plugin standard](docs/PLUGIN_STANDARD.md) — proposed interface and safety requirements for optional independently distributed checks
+- [Plugin standard](docs/PLUGIN_STANDARD.md) — interface and safety requirements for optional independently distributed checks
+- [Default quality bundle](docs/DEFAULT_BUNDLE.md) — the bundled Ruff, mypy, TypeScript, ESLint, test and coverage checks
 - [Contribution guidelines](CONTRIBUTING.md) — review expectations and reproducible changes
 - [Screenshot and demo capture guide](docs/SCREENSHOTS.md) — genuine, sanitized images and repeatable demo data
 

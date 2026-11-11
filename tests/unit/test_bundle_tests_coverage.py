@@ -1,0 +1,438 @@
+"""Default bundle: JUnit test results and coverage reports (E-BPR03). Reports are synthetic."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import coverage_check
+import pytest
+import tests_check
+from _bundle import Artifact, CheckError
+from bundle_support import PLUGIN_ID, manifest, module_of, registry_with_bundle, run_key
+
+from sarasec.core.planner import Context, PlanError, build_plan
+from sarasec.findings.models import ModuleStatus, RunStatus
+
+JUNIT = """\
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+  <testsuite name="pytest" errors="1" failures="1" skipped="1" tests="4">
+    <testcase classname="tests.test_a" name="test_ok" file="tests/test_a.py" time="0.01"/>
+    <testcase classname="tests.test_a" name="test_bad" file="tests/test_a.py">
+      <failure message="assert 1 == 2">Traceback secret-token-123</failure>
+    </testcase>
+    <testcase classname="tests.test_b" name="test_skip"><skipped type="pytest.skip"/></testcase>
+    <testcase classname="tests.test_b" name="test_err">
+      <error message="fixture 'db' not found">setup</error>
+    </testcase>
+  </testsuite>
+</testsuites>
+"""
+
+
+def junit(*cases: str, suite: str = 'name="s"') -> str:
+    return f"<testsuites><testsuite {suite}>{''.join(cases)}</testsuite></testsuites>"
+
+
+def case(name: str, body: str = "", cls: str = "t.T") -> str:
+    return f'<testcase classname="{cls}" name="{name}">{body}</testcase>'
+
+
+FAIL = '<failure message="boom"/>'
+SKIP = "<skipped/>"
+
+
+def art(text: str, path: str = "reports/r.xml") -> Artifact:
+    return Artifact(path, text.encode(), "0" * 64)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    r = tmp_path / "repo"
+    (r / "reports").mkdir(parents=True)
+    (r / "src").mkdir()
+    (r / "src" / "a.py").write_text("x = 1\n")
+    return r
+
+
+def put(repo: Path, name: str, text: str) -> None:
+    (repo / name).write_text(text)
+
+
+def reports(*names: str, **more: Any) -> dict[str, Any]:
+    return {"reports": list(names), **more}
+
+
+# ---- JUnit parsing ---------------------------------------------------------------------
+
+
+def verdicts(text: str, tmp_path: Path) -> dict[str, str]:
+    cases, _ = tests_check.parse_report(art(text), str(tmp_path))
+    return {c.name: c.verdict() for c in cases}
+
+
+def test_junit_outcomes_are_distinguished(tmp_path: Path) -> None:
+    assert verdicts(JUNIT, tmp_path) == {
+        "test_ok": "passed",
+        "test_bad": "failed",
+        "test_skip": "skipped",
+        "test_err": "errored",
+    }
+
+
+def test_a_test_reported_twice_with_mixed_outcomes_is_flaky(tmp_path: Path) -> None:
+    text = junit(case("a", FAIL), case("a"), case("b", FAIL), case("b", FAIL), case("c"))
+    assert verdicts(text, tmp_path) == {"a": "flaky", "b": "failed", "c": "passed"}
+
+
+def test_runner_retry_markers_make_a_passing_test_flaky(tmp_path: Path) -> None:
+    text = junit(case("a", '<flakyFailure message="x"/>'), case("b", '<rerunFailure message="x"/>'))
+    assert verdicts(text, tmp_path) == {"a": "flaky", "b": "flaky"}
+
+
+def test_same_test_in_different_reports_is_not_a_retry(tmp_path: Path) -> None:
+    first, _ = tests_check.parse_report(art(junit(case("a", FAIL)), "r1.xml"), str(tmp_path))
+    second, _ = tests_check.parse_report(art(junit(case("a")), "r2.xml"), str(tmp_path))
+    assert [c.verdict() for c in (*first, *second)] == ["failed", "passed"]
+
+
+def test_suite_that_failed_without_test_cases_is_reported(tmp_path: Path) -> None:
+    _, findings = tests_check.parse_report(
+        art('<testsuite name="collect" errors="2" tests="0"/>'), str(tmp_path)
+    )
+    assert [f["rule_id"] for f in findings] == ["test.suite-error"]
+
+
+@pytest.mark.parametrize(
+    "text", ["<report/>", "<html/>", "not xml", '<!DOCTYPE x [<!ENTITY a "b">]><testsuites/>']
+)
+def test_junit_refuses_other_documents(text: str, tmp_path: Path) -> None:
+    with pytest.raises(CheckError):
+        tests_check.parse_report(art(text), str(tmp_path))
+
+
+def suite_findings(text: str, tmp_path: Path) -> list[str]:
+    _, findings = tests_check.parse_report(art(text), str(tmp_path))
+    return [f["message"] for f in findings]
+
+
+def test_suite_that_declares_a_failure_its_cases_do_not_show_is_reported(tmp_path: Path) -> None:
+    text = (
+        '<testsuite name="s" tests="2" failures="1">'
+        + case("pass")
+        + case("other")
+        + "</testsuite>"
+    )
+    (message,) = suite_findings(text, tmp_path)
+    assert "declares 1 failures but its test cases show 0" in message
+    errors = '<testsuite name="s" errors="2">' + case("a", "<error/>") + case("b") + "</testsuite>"
+    (message,) = suite_findings(errors, tmp_path)
+    assert "declares 2 errors but its test cases show 1" in message
+
+
+def test_consistent_and_nested_suites_raise_no_mismatch(tmp_path: Path) -> None:
+    consistent = '<testsuite name="s" failures="1">' + case("a", FAIL) + case("b") + "</testsuite>"
+    assert suite_findings(consistent, tmp_path) == []
+    nested = (
+        '<testsuites><testsuite name="outer" failures="1">'
+        + case("a")
+        + '<testsuite name="inner">'
+        + case("b", FAIL)
+        + "</testsuite></testsuite></testsuites>"
+    )
+    assert suite_findings(nested, tmp_path) == [], "failures counted in a nested suite satisfy it"
+    fewer = '<testsuite name="s" failures="0">' + case("a", FAIL) + "</testsuite>"
+    assert suite_findings(fewer, tmp_path) == [], "an extra real failure is still a failure"
+
+
+def test_declared_suite_failure_is_not_green_through_the_host(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/junit.xml", '<testsuite name="s" failures="1">' + case("a") + "</testsuite>")
+    module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
+    assert module.status is ModuleStatus.FINDINGS
+    assert [f.rule_id for f in module.findings] == ["test.suite-error"]
+
+
+# ---- JUnit through the host ------------------------------------------------------------
+
+
+def test_junit_failures_errors_and_skips(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/junit.xml", JUNIT)
+    record = run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml"))
+    module = module_of(record)
+    assert module.status is ModuleStatus.FINDINGS
+    by_rule = {f.rule_id: f for f in module.findings}
+    assert set(by_rule) == {"test.failed", "test.error"}
+    assert by_rule["test.failed"].path == "tests/test_a.py"
+    assert by_rule["test.error"].path == "reports/junit.xml", "no file attribute: the report"
+    assert by_rule["test.failed"].symbol == "tests.test_a::test_bad"
+    assert module.coverage and (module.coverage.analyzed, module.coverage.unit) == (3, "tests")
+    assert module.coverage.detail and "1 skipped" in module.coverage.detail
+    assert record.scanner_versions["junit-reports"].startswith("sha256:")
+
+
+def test_passing_tests_with_some_skipped_pass(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/junit.xml", junit(case("a"), case("b"), case("c", SKIP)))
+    record = run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml"))
+    module = module_of(record)
+    assert module.status is ModuleStatus.PASSED and record.status is RunStatus.PASSED
+    assert module.coverage and module.coverage.analyzed == 2
+
+
+def test_no_tests_discovered_is_not_green(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/junit.xml", junit())
+    record = run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml"))
+    module = module_of(record)
+    assert module.status is ModuleStatus.INCOMPLETE and record.status is RunStatus.INCOMPLETE
+    assert module.reason is not None and "no tests discovered" in module.reason
+
+
+def test_a_suite_where_everything_is_skipped_is_not_green(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/junit.xml", junit(case("a", SKIP), case("b", SKIP)))
+    module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert module.reason is not None and "all 2 tests were skipped" in module.reason
+
+
+def test_flaky_test_is_a_finding_not_a_pass(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/junit.xml", junit(case("a", FAIL), case("a")))
+    module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
+    assert module.status is ModuleStatus.FINDINGS
+    assert [f.rule_id for f in module.findings] == ["test.flaky"]
+
+
+def test_a_failing_report_next_to_a_passing_one_still_fails(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/linux.xml", junit(case("a")))
+    put(repo, "reports/windows.xml", junit(case("a", FAIL)))
+    module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/*.xml")))
+    assert module.status is ModuleStatus.FINDINGS
+    assert [f.rule_id for f in module.findings] == ["test.failed"]
+
+
+def test_missing_or_unset_junit_reports_are_incomplete(tmp_path: Path, repo: Path) -> None:
+    unset = module_of(run_key(tmp_path, repo, "quality.tests"))
+    assert unset.status is ModuleStatus.INCOMPLETE and "not configured" in (unset.reason or "")
+    put(repo, "reports/a.xml", junit(case("a")))
+    partial = module_of(
+        run_key(tmp_path, repo, "quality.tests", reports("reports/a.xml", "reports/b.xml"))
+    )
+    assert partial.status is ModuleStatus.INCOMPLETE and "b.xml" in (partial.reason or "")
+
+
+def test_entity_expansion_report_is_refused(tmp_path: Path, repo: Path) -> None:
+    bomb = (
+        '<?xml version="1.0"?><!DOCTYPE lol [<!ENTITY a "aaaaaaaaaa">'
+        '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]><testsuites>&b;</testsuites>'
+    )
+    put(repo, "reports/junit.xml", bomb)
+    module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
+    assert module.status is ModuleStatus.ERROR
+    assert module.reason is not None and "DTD or entity" in module.reason
+
+
+def test_failure_text_is_redacted_by_the_host(tmp_path: Path, repo: Path) -> None:
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    put(repo, "reports/junit.xml", junit(case("a", f'<failure message="token {secret}"/>')))
+    module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
+    assert secret not in module.findings[0].message
+
+
+# ---- coverage parsing ------------------------------------------------------------------
+
+COVERAGE_JSON = json.dumps(
+    {
+        "meta": {"version": "7.6.1", "format": 2},
+        "files": {
+            "src/a.py": {"executed_lines": [1, 2, 3], "missing_lines": [4]},
+            "src/b.py": {"executed_lines": [1], "missing_lines": []},
+        },
+        "totals": {"percent_covered": 12.0},
+    }
+)
+
+COBERTURA = """\
+<coverage version="7.6.1" line-rate="0.8"><sources><source>/ci/work/demo</source></sources>
+<packages><package name="src"><classes>
+<class filename="src/a.py"><methods/><lines>
+<line number="1" hits="1"/><line number="2" hits="1"/><line number="3" hits="1"/>
+<line number="4" hits="0"/></lines></class>
+<class filename="src/b.py"><lines><line number="1" hits="2"/></lines></class>
+</classes></package></packages></coverage>
+"""
+
+LCOV = """\
+TN:
+SF:/ci/work/demo/src/a.py
+FN:1,f
+DA:1,1
+DA:2,1
+DA:3,1
+DA:4,0
+LF:4
+LH:3
+end_of_record
+SF:src/b.py
+DA:1,5
+end_of_record
+"""
+
+
+def counts(lines: dict[str, dict[int, bool]]) -> dict[str, tuple[int, int]]:
+    return {p: (sum(v.values()), len(v)) for p, v in sorted(lines.items())}
+
+
+@pytest.mark.parametrize(
+    ("text", "version"), [(COVERAGE_JSON, "7.6.1"), (COBERTURA, "7.6.1"), (LCOV, None)]
+)
+def test_all_formats_agree_on_line_counts(text: str, version: str | None, repo: Path) -> None:
+    lines, seen = coverage_check.parse_report(art(text, "reports/c"), str(repo))
+    assert counts(lines) == {"src/a.py": (3, 4), "src/b.py": (1, 1)}
+    assert seen == version
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<report><counter/></report>",  # JaCoCo, not supported
+        '{"files": {}}',  # no meta
+        '{"meta": {}, "files": {"a.py": {"executed_lines": [true], "missing_lines": []}}}',
+        '{"meta": {}, "files": {"a.py": {"summary": {}}}}',
+        "SF:a.py\nDA:1,x\nend_of_record\n",
+        "DA:1,1\n",
+        "this is not a coverage report\n",
+        '<coverage><class filename="a.py"><line number="x" hits="1"/></class></coverage>',
+    ],
+)
+def test_other_documents_are_refused(text: str, repo: Path) -> None:
+    with pytest.raises(CheckError):
+        coverage_check.parse_report(art(text, "reports/c"), str(repo))
+
+
+def test_percent_is_floored_and_deterministic() -> None:
+    assert coverage_check.percent(2, 3) == "66.6%"
+    assert coverage_check.percent(1, 1) == "100.0%"
+    assert coverage_check.percent(0, 7) == "0.0%"
+
+
+# ---- coverage through the host ---------------------------------------------------------
+
+
+def test_coverage_without_a_threshold_reports_but_does_not_judge(
+    tmp_path: Path, repo: Path
+) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    record = run_key(tmp_path, repo, "quality.coverage", reports("reports/coverage.json"))
+    module = module_of(record)
+    assert module.status is ModuleStatus.PASSED and module.engine_version == "7.6.1"
+    assert module.coverage and (module.coverage.analyzed, module.coverage.unit) == (5, "lines")
+    assert module.coverage.detail and "80.0%" in module.coverage.detail
+    assert record.scanner_versions["coverage-reports"].startswith("sha256:")
+
+
+def test_coverage_below_the_declared_minimum_is_a_finding(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    meets = run_key(
+        tmp_path, repo, "quality.coverage", reports("reports/coverage.json", min_line_percent=80)
+    )
+    assert module_of(meets).status is ModuleStatus.PASSED
+    below = run_key(
+        tmp_path, repo, "quality.coverage", reports("reports/coverage.json", min_line_percent=81)
+    )
+    module = module_of(below)
+    assert module.status is ModuleStatus.FINDINGS
+    assert [f.rule_id for f in module.findings] == ["coverage.below-threshold"]
+    assert "80.0%" in module.findings[0].message
+
+
+def test_reports_are_merged_so_any_covering_report_counts(tmp_path: Path, repo: Path) -> None:
+    unit = {"meta": {}, "files": {"src/a.py": {"executed_lines": [1], "missing_lines": [2, 3]}}}
+    e2e = {"meta": {}, "files": {"src/a.py": {"executed_lines": [2, 3], "missing_lines": [1]}}}
+    put(repo, "reports/unit.json", json.dumps(unit))
+    put(repo, "reports/e2e.json", json.dumps(e2e))
+    module = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "quality.coverage",
+            reports("reports/unit.json", "reports/e2e.json", min_line_percent=100),
+        )
+    )
+    assert (
+        module.status is ModuleStatus.PASSED and module.coverage and module.coverage.analyzed == 3
+    )
+
+
+def test_critical_path_meeting_its_minimum_passes(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    settings = reports(
+        "reports/coverage.json", critical_paths=["src/a.py", "src/*.py"], min_critical_percent=75
+    )
+    module = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    assert module.status is ModuleStatus.PASSED
+
+
+def test_critical_path_below_minimum_and_missing_are_both_reported(
+    tmp_path: Path, repo: Path
+) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    settings = reports(
+        "reports/coverage.json",
+        critical_paths=["src/a.py", "src/missing/**"],
+        min_critical_percent=80,
+    )
+    module = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    assert sorted(f.rule_id for f in module.findings) == [
+        "coverage.critical-below-threshold",
+        "coverage.critical-path-missing",
+    ]
+
+
+def test_critical_path_with_no_measurable_lines_is_missing_coverage(
+    tmp_path: Path, repo: Path
+) -> None:
+    put(
+        repo,
+        "reports/lcov.info",
+        "SF:src/critical.py\nend_of_record\nSF:src/other.py\nDA:1,1\nend_of_record\n",
+    )
+    settings = reports(
+        "reports/lcov.info", critical_paths=["src/critical.py"], min_critical_percent=90
+    )
+    module = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    assert module.status is ModuleStatus.FINDINGS
+    assert [f.rule_id for f in module.findings] == ["coverage.critical-path-missing"]
+    assert "no measurable lines" in module.findings[0].message
+
+
+def test_empty_or_missing_coverage_is_not_green(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/empty.json", json.dumps({"meta": {}, "files": {}}))
+    empty = module_of(run_key(tmp_path, repo, "quality.coverage", reports("reports/empty.json")))
+    assert empty.status is ModuleStatus.INCOMPLETE and "no measurable lines" in (empty.reason or "")
+    unset = module_of(run_key(tmp_path, repo, "quality.coverage"))
+    assert unset.status is ModuleStatus.INCOMPLETE and "not configured" in (unset.reason or "")
+    gone = module_of(run_key(tmp_path, repo, "quality.coverage", reports("reports/gone.xml")))
+    assert gone.status is ModuleStatus.INCOMPLETE and "gone.xml" in (gone.reason or "")
+
+
+def test_other_formats_are_an_error_not_a_pass(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/jacoco.xml", "<report name='x'><counter type='LINE'/></report>")
+    module = module_of(run_key(tmp_path, repo, "quality.coverage", reports("reports/jacoco.xml")))
+    assert module.status is ModuleStatus.ERROR
+
+
+def test_threshold_settings_are_validated_by_the_host(tmp_path: Path) -> None:
+    with pytest.raises(PlanError, match="outside"):
+        build_plan(
+            manifest("quality.coverage", {"min_line_percent": 101}),
+            "0" * 64,
+            "p",
+            Context.LOCAL,
+            registry_with_bundle(tmp_path),
+        )
+
+
+def test_bundle_declares_every_quality_alias(tmp_path: Path) -> None:
+    registry = registry_with_bundle(tmp_path)
+    for key in ("ruff", "mypy", "typescript", "eslint", "tests", "coverage"):
+        assert registry.alias_owner(f"quality.{key}") == f"{PLUGIN_ID}/{key}"

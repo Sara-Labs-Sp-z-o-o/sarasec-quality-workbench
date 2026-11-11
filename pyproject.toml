@@ -43,6 +43,10 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
+# Bundle check scripts import their sibling helper as a top-level module, as the host runs them.
+# They are type-checked through the tests that import them under that name, not as sarasec.*.
+mypy_path = "src/sarasec/bundle/quality"
+exclude = ["src/sarasec/bundle/quality/"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

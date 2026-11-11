@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "examples" / "targets" / "demo" / "sarasec.yaml"
+
+# The bundle's check scripts import their sibling helper as a top-level module, exactly as the
+# host runs them, so unit tests can import the checks the same way.
+sys.path.insert(0, str(ROOT / "src" / "sarasec" / "bundle" / "quality"))
 
 
 @pytest.fixture

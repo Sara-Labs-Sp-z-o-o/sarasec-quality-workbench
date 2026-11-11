@@ -173,6 +173,8 @@ def _run_module(
     elif coverage is None or coverage.analyzed == 0:
         status = ModuleStatus.INCOMPLETE
         reason = "nothing was analyzed; zero findings with zero coverage is not a pass"
+        if coverage is not None and coverage.detail:
+            reason = f"{reason} ({coverage.detail})"
     elif findings:
         status = ModuleStatus.FINDINGS
         if entry.mode == Mode.GATE.value:
