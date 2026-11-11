@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from sarasec.core.store import MIGRATIONS, Store, StoreError, migrate
+from sarasec.core.store import MIGRATIONS, Store, StoreError, _enable_wal, migrate
 
 
 def test_migrate_is_idempotent_and_versioned() -> None:
@@ -95,3 +96,53 @@ def test_keep_alive_renews_the_lease(isolated_home: Path) -> None:
                 break
             time.sleep(0.02)
     assert store.recover_interrupted() == 0
+
+
+def _locked_db(path: Path) -> sqlite3.Connection:
+    holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN EXCLUSIVE")
+    return holder
+
+
+def test_wal_switch_retries_until_contention_clears(tmp_path: Path) -> None:
+    path = tmp_path / "s.db"
+    holder = _locked_db(path)
+    threading.Timer(0.2, holder.close).start()
+    conn = sqlite3.connect(path, timeout=0, isolation_level=None)
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute("PRAGMA journal_mode = WAL")
+    _enable_wal(conn, timeout_s=5)
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_wal_switch_reports_a_retryable_error_when_contention_persists(tmp_path: Path) -> None:
+    path = tmp_path / "s.db"
+    holder = _locked_db(path)
+    try:
+        conn = sqlite3.connect(path, timeout=0, isolation_level=None)
+        with pytest.raises(StoreError, match="retry"):
+            _enable_wal(conn, timeout_s=0.1)
+    finally:
+        holder.close()
+
+
+def test_simultaneous_first_connections_all_succeed(tmp_path: Path) -> None:
+    errors: list[BaseException] = []
+    for attempt in range(10):
+        store = Store(tmp_path / f"home{attempt}")
+        barrier = threading.Barrier(16)
+
+        def connect(store: Store = store, barrier: threading.Barrier = barrier) -> None:
+            barrier.wait()
+            try:
+                with closing(store._connect()) as conn:
+                    conn.execute("SELECT count(*) FROM targets").fetchone()
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=connect) for _ in range(16)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert errors == []

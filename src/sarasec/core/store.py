@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -96,6 +97,7 @@ MIGRATIONS: tuple[str, ...] = (
 
 LEASE_S = 60.0
 HEARTBEAT_S = 15.0
+BUSY_TIMEOUT_S = 5.0
 
 
 def _utc_iso(offset_s: float = 0.0) -> str:
@@ -104,6 +106,38 @@ def _utc_iso(offset_s: float = 0.0) -> str:
 
 class StoreError(Exception):
     pass
+
+
+def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is None:
+        return "locked" in str(exc) or "busy" in str(exc)
+    return code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _enable_wal(conn: sqlite3.Connection, timeout_s: float = BUSY_TIMEOUT_S) -> None:
+    """Switch to WAL, retrying lock contention that SQLite reports without waiting.
+
+    Converting a rollback-journal database to WAL escalates from a shared to an exclusive
+    lock; when two connections race that upgrade, SQLite returns SQLITE_BUSY immediately
+    (to avoid deadlock) instead of invoking the busy handler, so we back off ourselves.
+    """
+    deadline = time.monotonic() + timeout_s
+    delay = 0.005
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if not _is_busy(exc):
+                raise
+            if time.monotonic() >= deadline:
+                raise StoreError(
+                    "the sarasec database is busy (another sarasec process is starting up);"
+                    " retry the command"
+                ) from exc
+            time.sleep(delay)
+            delay = min(delay * 2, 0.1)
 
 
 def default_home() -> Path:
@@ -217,11 +251,14 @@ class Store:
 
     def _connect(self) -> sqlite3.Connection:
         self.home.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, isolation_level=None)
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA busy_timeout = 5000")
-        migrate(conn)
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_S, isolation_level=None)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            _enable_wal(conn)
+            migrate(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def register_target(
