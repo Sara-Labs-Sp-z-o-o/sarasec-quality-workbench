@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
 PLAN_VERSION = 1
+CI_ARTIFACTS_INPUT = "ci_artifacts"  # a check input token: the check reads imported CI artifacts
 
 
 class Context(StrEnum):
@@ -125,6 +126,7 @@ def _plugin_entry(
     mode_source: str,
     settings: dict[str, Any],
     context: Context,
+    ingest_on: bool = True,
 ) -> PlanEntry:
     """Plan one plugin check. Pure: availability and the descriptor come from the registry."""
     if mode == "off":
@@ -179,6 +181,10 @@ def _plugin_entry(
         return entry(
             PlanStatus.UNAVAILABLE, "check declares no entrypoint, so nothing can run it", ref
         )
+    if CI_ARTIFACTS_INPUT in check.inputs and not ingest_on:
+        # Same rule as built-in modules with a ci_artifacts source: without ingestion and
+        # without a directly executed alternative the check cannot be green.
+        return entry(PlanStatus.NOT_CONFIGURED, "integrations.ci_artifact_ingest is off", ref)
     return entry(PlanStatus.PLANNED, None, ref)
 
 
@@ -210,6 +216,7 @@ def build_plan(
                     "manifest" if plugin_cfg else "default",
                     dict(plugin_cfg.settings) if plugin_cfg else {},
                     context,
+                    ingest_on,
                 )
             )
             continue
@@ -234,6 +241,7 @@ def build_plan(
                     source,
                     dict(alias_cfg.settings) if alias_cfg else {},
                     context,
+                    ingest_on,
                 )
             )
             continue
