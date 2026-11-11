@@ -19,11 +19,13 @@ import re
 import stat
 import subprocess
 import sys
+import threading
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import IO, Any, NoReturn
 from xml.parsers import expat
 
 PROTOCOL = 1
@@ -31,6 +33,7 @@ MAX_FINDINGS = 1000  # the host rejects more
 MAX_ARTIFACTS = 32
 MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
 MAX_TOOL_OUTPUT_BYTES = 32 * 1024 * 1024
+MAX_TOOL_STDERR_BYTES = 1024 * 1024
 TOOL_TIMEOUT_S = 240
 MAX_MESSAGE = 400
 MAX_PATH = 512
@@ -153,27 +156,68 @@ def main(run: Callable[[dict[str, Any]], Result]) -> int:
 # ---- tools -----------------------------------------------------------------------------
 
 
+def _drain(stream: IO[bytes], cap: int, sink: bytearray, over: threading.Event) -> None:
+    """Copy a pipe into ``sink``, stopping and flagging the moment it would exceed ``cap``."""
+    while chunk := stream.read(65536):
+        if len(sink) + len(chunk) > cap:
+            over.set()
+            return
+        sink += chunk
+
+
 def run_tool(
-    argv: list[str], *, timeout: int = TOOL_TIMEOUT_S
+    argv: list[str],
+    *,
+    timeout: float = TOOL_TIMEOUT_S,
+    max_stdout: int = MAX_TOOL_OUTPUT_BYTES,
+    max_stderr: int = MAX_TOOL_STDERR_BYTES,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run a tool with a fixed argument list. The host sandbox applies; no shell is involved."""
+    """Run a tool with a fixed argument list. The host sandbox applies; no shell is involved.
+
+    Both output streams are capped while they are read, and the tool is killed the moment either
+    cap is exceeded, so a noisy or runaway tool cannot exhaust memory before being rejected.
+    """
+    name = clean(argv[0], 64)
     try:
-        proc = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
     except FileNotFoundError as exc:
-        raise CheckError(f"required tool not found: {clean(argv[0], 64)}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise CheckError(f"{clean(argv[0], 64)} timed out after {timeout}s") from exc
+        raise CheckError(f"required tool not found: {name}") from exc
     except OSError as exc:
-        raise CheckError(f"{clean(argv[0], 64)} failed to start: {clean(exc, 100)}") from exc
-    if len(proc.stdout) > MAX_TOOL_OUTPUT_BYTES:
-        raise CheckError(f"{clean(argv[0], 64)} produced more than 32 MiB of output; rejected")
-    return proc
+        raise CheckError(f"{name} failed to start: {clean(exc, 100)}") from exc
+    assert proc.stdout is not None and proc.stderr is not None
+    out, err = bytearray(), bytearray()
+    over = threading.Event()
+    readers = [
+        threading.Thread(target=_drain, args=(proc.stdout, max_stdout, out, over), daemon=True),
+        threading.Thread(target=_drain, args=(proc.stderr, max_stderr, err, over), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        while proc.poll() is None:
+            if over.is_set():
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            over.wait(0.05)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        for reader in readers:
+            reader.join(timeout=5)
+        proc.stdout.close()
+        proc.stderr.close()
+    if over.is_set():
+        raise CheckError(f"{name} produced more output than allowed and was stopped")
+    if timed_out:
+        raise CheckError(f"{name} timed out after {timeout:g}s")
+    return subprocess.CompletedProcess(argv, proc.returncode, bytes(out), bytes(err))
 
 
 def tail(data: bytes, limit: int = 200) -> str:

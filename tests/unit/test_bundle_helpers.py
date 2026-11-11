@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import _bundle
@@ -275,6 +276,28 @@ def test_run_tool_reports_missing_and_oversized_tools() -> None:
     assert proc.returncode == 0 and proc.stdout.strip() == b"ok"
     with pytest.raises(CheckError, match="timed out"):
         _bundle.run_tool([sys.executable, "-c", "import time; time.sleep(30)"], timeout=1)
+
+
+FLOOD = "import sys\nwhile True:\n    sys.{stream}.write('x' * 65536)\n    sys.{stream}.flush()\n"
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_run_tool_stops_a_tool_that_floods_either_stream(stream: str) -> None:
+    started = time.monotonic()
+    with pytest.raises(CheckError, match="more output than allowed"):
+        _bundle.run_tool(
+            [sys.executable, "-c", FLOOD.format(stream=stream)],
+            timeout=60,
+            max_stdout=1_000_000,
+            max_stderr=200_000,
+        )
+    assert time.monotonic() - started < 30, "the tool is killed, not waited for"
+
+
+def test_run_tool_returns_both_streams_within_the_caps() -> None:
+    code = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
+    proc = _bundle.run_tool([sys.executable, "-c", code], max_stdout=100, max_stderr=100)
+    assert (proc.returncode, proc.stdout.strip(), proc.stderr.strip()) == (3, b"out", b"err")
 
 
 def test_file_digest_is_short_and_stable(tmp_path: Path) -> None:
