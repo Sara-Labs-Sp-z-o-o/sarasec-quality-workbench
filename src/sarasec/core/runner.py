@@ -95,10 +95,10 @@ def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> Modul
 
 
 def aggregate_status(modules: tuple[ModuleResult, ...]) -> RunStatus:
-    """Policy evaluation (policy_failed) arrives with the policy engine.
+    """The status of a scan before policy is applied (see ``sarasec.policy.evaluate``).
 
-    Until then a gate-mode module with findings yields ``incomplete``: the gate was not
-    evaluated, so the run cannot be reported as passed.
+    A gate-mode module with findings yields ``incomplete`` here: its gate has not been
+    evaluated yet, so a scan result on its own can never be reported as passed.
     """
     statuses = {m.status for m in modules}
     if ModuleStatus.CANCELLED in statuses:
@@ -191,8 +191,6 @@ def _run_module(
             reason = f"{reason} ({coverage.detail})"
     elif findings:
         status = ModuleStatus.FINDINGS
-        if entry.mode == Mode.GATE.value:
-            reason = "gate policy is not evaluated yet; findings cannot be treated as a pass"
     else:
         status = ModuleStatus.PASSED
     module = ModuleResult(

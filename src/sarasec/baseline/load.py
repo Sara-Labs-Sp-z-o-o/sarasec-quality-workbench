@@ -51,13 +51,17 @@ def verified(record: RunRecord) -> RunRecord:
     return record
 
 
-def unusable_reason(baseline: RunRecord, head: RunRecord) -> str | None:
-    """Why this baseline cannot stand for the base of ``head``; raises if it is the wrong target."""
-    if baseline.target_id != head.target_id or baseline.repository != head.repository:
+def check_target(baseline: RunRecord, target_id: str, repository: str) -> None:
+    if baseline.target_id != target_id or baseline.repository != repository:
         raise BaselineError(
             f"baseline is for {baseline.repository} / {baseline.target_id},"
-            f" not {head.repository} / {head.target_id}"
+            f" not {repository} / {target_id}"
         )
+
+
+def unusable_reason(baseline: RunRecord, head: RunRecord) -> str | None:
+    """Why this baseline cannot stand for the base of ``head``; raises if it is the wrong target."""
+    check_target(baseline, head.target_id, head.repository)
     if head.base_sha is None:
         return "the base revision of this run is unknown (pass --base)"
     if baseline.head_sha is None:
