@@ -1,6 +1,6 @@
-# Default quality bundle
+# Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03), host API 1.1.** The bundle is one first-party plugin package, `org.sarasec.quality`, with six independently configurable checks. It is shipped with SaraSec but is an ordinary plugin: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with six independently configurable checks, and `org.sarasec.security` with three (see [Security checks](#security-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -19,14 +19,50 @@ Each check takes over an existing built-in module key through a registered alias
 uv run sarasec plugins bundle list      # packages, whether they match their lock, registration
 uv run sarasec plugins bundle add       # register, pinned to the digest this release ships
 uv run sarasec plugins bundle add --upgrade
-uv run sarasec plugins remove org.sarasec.quality
+uv run sarasec plugins remove org.sarasec.quality   # or org.sarasec.security
 ```
 
 `bundle add` reads `src/sarasec/bundle/bundle.lock.json`, refuses any package whose contents differ from its locked digest, and registers through the normal pinned-digest path. It downloads nothing and runs no plugin code. Registration enables nothing: a check runs only when a profile selects its key. After upgrading SaraSec the registered digest no longer matches the shipped package, the plugin shows as `digest_mismatch` and its checks are `incomplete` until `bundle add --upgrade` is run. Removing the registration keeps stored reports; the aliased keys then have no adapter again.
 
+## Security checks
+
+The package `org.sarasec.security` takes over `security.secrets`, `security.dependencies` and `security.sast` the same way. Registration is shared with the quality package (`bundle add` registers both) and enables nothing.
+
+| Check | Alias | Evidence | Coverage reported |
+|---|---|---|---|
+| `org.sarasec.security/secrets` | `security.secrets` | Runs TruffleHog offline and unverified: `trufflehog filesystem --json --no-verification --no-update` | Chunks TruffleHog reports as scanned |
+| `org.sarasec.security/dependencies` | `security.dependencies` | Ingests an OSV-Scanner JSON report from the target's CI | Packages listed in the report |
+| `org.sarasec.security/sast` | `security.sast` | Runs Semgrep offline with the rule pack shipped in the package | Files Semgrep reports as scanned |
+
+```bash
+osv-scanner scan source --all-packages --format json --output reports/osv.json -r .
+```
+
+```yaml
+plugin_checks:
+  org.sarasec.security/dependencies:
+    mode: gate
+    settings: {reports: [reports/osv.json]}
+  org.sarasec.security/secrets: {mode: gate, settings: {paths: [src]}}
+```
+
+- **Secrets are never kept.** TruffleHog prints the secret in four output fields. The check reads only the detector name and the file and line, so a finding says "possible Github credential in this file (unverified)" and the stored report, exports and baselines never hold the value. A test with a synthetic token proves it for the real tool. The network is denied, so nothing is verified live: findings are `high` severity with `medium` confidence. Rotate a detected credential, then remove it from history.
+- **OSV-Scanner needs the network, the plugin has none**, so the check reads the report your CI produced. The report must come from `--all-packages`: without it OSV lists only vulnerable packages, and a clean scan cannot be told from a scan of nothing. A report that lists no packages is `incomplete`. A malformed vulnerability or group entry makes the report an `error`; it is never skipped. One finding is created per advisory group (an advisory and its aliases count once), pointing at the lockfile, with the fixed versions as guidance. Severity comes from the CVSS score OSV reports, else the database's named severity. The report carries no tool version, so its digest is recorded as `osv-reports`.
+- **Semgrep runs with SaraSec's own rule pack only** (`rules/sarasec-sast.yaml`, ten narrow rules): shell and `eval` injection, SQL built from strings, JWTs decoded without verification, disabled TLS verification, credentials passed to logging calls, and dynamic `child_process.exec` and `innerHTML`. No registry rules are fetched, metrics and the version check are off, and matched source lines are never copied into findings. The rule file is part of the package digest, so changing a rule is a new plugin build and a new baseline, never a silent ruleset change. Each rule has a positive and a negative synthetic fixture under `tests/fixtures/sast`, checked with `semgrep --test`. Semgrep honors `.gitignore` and `.semgrepignore`. Any scan warning (a syntax error, a timeout, a partially parsed file) means something was not fully examined, so the module is `incomplete` with its findings kept; a scan error is an `error`.
+- **Pinned versions.** The checks support TruffleHog 3.x and Semgrep 1.x; another major version is `incomplete` (nothing was verified), not parsed on assumptions. The host does not enforce the descriptor's tool constraints, so the check does. Verified against trufflehog 3.99.8, semgrep 1.185.0 and the osv-scanner 2.7.1 report format.
+
+Settings: `paths` (`secrets`, `sast`) limits the scan to repository-relative paths; `reports` (`dependencies`) names the OSV JSON files, with the same path rules and `ci_artifact_ingest` switch as the other report-based checks.
+
+Limitations specific to the security checks:
+
+- Secrets are not verified, so a revoked or example credential is reported like a live one. Policy can still gate on it; there is no verified/unverified distinction beyond severity and confidence.
+- Dependency results are as old as the report; the check cannot tell when the advisory database was queried. Unmatched ecosystems or lockfiles OSV does not support are absent from the report, and therefore from the coverage.
+- The rule pack is deliberately small. It is not a complete SAST ruleset, the "auth and ownership indicators" are limited to JWT verification and TLS verification, and Semgrep's constant folding means a command built only from known constants is not flagged. A clean result means these ten rules found nothing in the files scanned.
+- Semgrep and TruffleHog run in the host's `PATH` and Python environment; their own versions are recorded, their configuration files in the target are not read (Semgrep is given only the shipped rules).
+
 ## Producing the inputs
 
-Ruff and mypy must be on the `PATH` of the process running `sarasec`. Their results depend on the environment they run in: mypy sees only the packages installed next to it, so imports from the target's own dependencies are reported (`import-not-found`) rather than hidden unless they are installed there.
+Ruff and mypy (quality) and TruffleHog and Semgrep (security) must be on the `PATH` of the process running `sarasec`. Their results depend on the environment they run in: mypy sees only the packages installed next to it, so imports from the target's own dependencies are reported (`import-not-found`) rather than hidden unless they are installed there.
 
 The report-based checks read files the target's own CI already produced. Run the commands from the repository root so that relative paths match the checkout:
 

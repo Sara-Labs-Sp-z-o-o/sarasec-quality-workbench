@@ -1,0 +1,94 @@
+# Default security bundle: first-party checks that take over the built-in security.* keys as aliases.
+schema_version: 1
+plugin_id: org.sarasec.security
+plugin_version: 0.1.0
+host_api: {major: 1, min_minor: 1}
+title: SaraSec default security bundle
+publisher: Sara Labs
+documentation: https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md
+license: UNLICENSED
+checks:
+  - id: secrets
+    title: Secret scan (TruffleHog)
+    description: >-
+      Runs TruffleHog offline and unverified over the checkout. Reports the detector and the
+      location of a possible credential and never the value. A scan of nothing is not a pass.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.secrets]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    tools:
+      - {name: trufflehog}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: secrets_check.py}
+  - id: dependencies
+    title: Dependency vulnerabilities (OSV-Scanner CI report)
+    description: >-
+      Ingests an OSV-Scanner JSON report produced with --all-packages by the target's CI. The
+      packages listed are the coverage; a report that lists none is not a pass.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.dependencies]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of OSV-Scanner JSON reports.
+    applicability:
+      languages: [python, typescript]
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: dependencies_check.py}
+  - id: sast
+    title: Static analysis (Semgrep, SaraSec rule pack)
+    description: >-
+      Runs Semgrep offline with the rule pack shipped in this package. No registry rules are
+      fetched and source lines are not copied into findings. The files scanned are the coverage.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.sast]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx"]
+    tools:
+      - {name: semgrep}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: sast_check.py}
