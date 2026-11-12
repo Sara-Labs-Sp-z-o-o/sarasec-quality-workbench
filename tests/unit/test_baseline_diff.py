@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import pytest
+from policy_support import finding, module, plugin, record
+
+from sarasec.baseline import classify, parse_renames
+from sarasec.findings.models import BaselineRelation, ModuleStatus, Severity
+
+NEW, REGRESSED, EXISTING, UNCLASSIFIED = (
+    BaselineRelation.NEW,
+    BaselineRelation.REGRESSED,
+    BaselineRelation.EXISTING,
+    BaselineRelation.UNCLASSIFIED,
+)
+
+
+def relations(result) -> dict[str, BaselineRelation]:  # type: ignore[no-untyped-def]
+    return {f.finding_id: f.baseline_relation for f in result.record.findings}
+
+
+def test_same_fingerprint_is_existing_and_a_new_one_is_new() -> None:
+    base = record(module(findings=(finding("old"),)))
+    head = record(module(findings=(finding("old"), finding("fresh", line=9))))
+    result = classify(head, base)
+    assert relations(result) == {"F-old": EXISTING, "F-fresh": NEW}
+    assert result.resolved == ()
+
+
+def test_a_line_move_does_not_change_identity() -> None:
+    base = record(module(findings=(finding("old", line=3),)))
+    head = record(module(findings=(finding("old", line=40),)))
+    assert relations(classify(head, base)) == {"F-old": EXISTING}
+
+
+def test_higher_severity_than_the_baseline_is_a_regression() -> None:
+    base = record(module(findings=(finding("x", severity=Severity.LOW),)))
+    head = record(module(findings=(finding("x", severity=Severity.HIGH),)))
+    assert relations(classify(head, base)) == {"F-x": REGRESSED}
+
+
+def test_lower_severity_than_the_baseline_stays_existing() -> None:
+    base = record(module(findings=(finding("x", severity=Severity.HIGH),)))
+    head = record(module(findings=(finding("x", severity=Severity.LOW),)))
+    assert relations(classify(head, base)) == {"F-x": EXISTING}
+
+
+def test_findings_gone_from_a_completed_module_are_resolved() -> None:
+    base = record(module(findings=(finding("gone"), finding("kept", line=7))))
+    head = record(module(findings=(finding("kept", line=7),)))
+    result = classify(head, base)
+    assert [r.finding.finding_id for r in result.resolved] == ["F-gone"]
+    assert result.resolved[0].module == "quality.ruff"
+
+
+def test_a_head_module_that_did_not_complete_resolves_nothing() -> None:
+    base = record(module(findings=(finding("gone"),)))
+    head = record(module(status=ModuleStatus.INCOMPLETE, analyzed=0, reason="no files"))
+    result = classify(head, base)
+    assert result.resolved == ()
+    assert [m.compatible for m in result.modules] == [False]
+
+
+def test_a_renamed_file_keeps_its_debt_when_the_rename_is_known() -> None:
+    base = record(module(findings=(finding("old", path="src/old.py", symbol="f"),)))
+    head = record(module(findings=(finding("new", path="src/new.py", symbol="f"),)))
+    assert relations(classify(head, base)) == {"F-new": NEW}
+    result = classify(head, base, renames={"src/new.py": "src/old.py"})
+    assert relations(result) == {"F-new": EXISTING}
+    assert result.resolved == ()
+
+
+def test_a_rename_does_not_hide_a_different_finding() -> None:
+    base = record(module(findings=(finding("old", path="src/old.py", rule="E501"),)))
+    other_rule = finding("new", path="src/new.py", rule="F401")
+    other_text = finding("new2", path="src/new.py", message="another message", line=8)
+    result = classify(
+        record(module(findings=(other_rule, other_text))),
+        base,
+        renames={"src/new.py": "src/old.py"},
+    )
+    assert set(relations(result).values()) == {NEW}
+    assert [r.finding.finding_id for r in result.resolved] == ["F-old"]
+
+
+def test_one_base_finding_can_only_be_claimed_once() -> None:
+    base = record(module(findings=(finding("old", path="src/old.py"),)))
+    head = record(
+        module(
+            findings=(
+                finding("n1", path="src/new.py", line=1),
+                finding("n2", path="src/new.py", line=2),
+            )
+        )
+    )
+    result = classify(head, base, renames={"src/new.py": "src/old.py"})
+    assert relations(result) == {"F-n1": EXISTING, "F-n2": NEW}
+
+
+@pytest.mark.parametrize(
+    ("base_module", "expected"),
+    [
+        (module(version="0.9"), "engine version changed"),
+        (module(engine="other"), "engine changed"),
+        (module(unit="lines"), "coverage unit changed"),
+        (module(status=ModuleStatus.ERROR, analyzed=0, reason="boom"), "is error"),
+        (module(status=ModuleStatus.INCOMPLETE, analyzed=0), "is incomplete"),
+        (module(key="quality.mypy"), "no result for this module"),
+        (module(provenance=plugin()), "different implementation"),
+    ],
+)
+def test_an_incomparable_baseline_leaves_findings_unclassified(base_module, expected) -> None:  # type: ignore[no-untyped-def]
+    head = record(module(findings=(finding("x"),)))
+    result = classify(head, record(base_module))
+    assert relations(result) == {"F-x": UNCLASSIFIED}
+    assert result.resolved == ()
+    assert expected in (result.modules[0].reason or "")
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["plugin_version", "package_digest", "config_digest", "check_id", "plugin_id"],
+)
+def test_plugin_package_or_config_drift_blocks_comparison(field: str) -> None:
+    head = record(module(findings=(finding("x"),), provenance=plugin()))
+    base = record(module(findings=(finding("x"),), provenance=plugin(**{field: "other"})))
+    result = classify(head, base)
+    assert relations(result) == {"F-x": UNCLASSIFIED}
+    assert field.replace("_", " ") in (result.modules[0].reason or "")
+
+
+def test_identical_plugin_provenance_compares() -> None:
+    head = record(module(findings=(finding("x"),), provenance=plugin()))
+    base = record(module(findings=(finding("x"),), provenance=plugin()))
+    assert relations(classify(head, base)) == {"F-x": EXISTING}
+
+
+def test_no_baseline_or_an_untrusted_one_classifies_nothing() -> None:
+    head = record(module(findings=(finding("x"),)))
+    assert relations(classify(head, None)) == {"F-x": UNCLASSIFIED}
+    trusted_looking = record(module(findings=(finding("x"),)))
+    result = classify(head, trusted_looking, unusable_reason="baseline is not the base revision")
+    assert relations(result) == {"F-x": UNCLASSIFIED}
+    assert result.modules[0].reason == "baseline is not the base revision"
+
+
+def test_modules_compare_independently() -> None:
+    base = record(
+        module(findings=(finding("a"),)),
+        module("quality.mypy", findings=(finding("m"),), engine="mypy", version="1.0"),
+    )
+    head = record(
+        module(findings=(finding("a"),)),
+        module("quality.mypy", findings=(finding("m"),), engine="mypy", version="2.0"),
+    )
+    result = classify(head, base)
+    assert relations(result) == {"F-a": EXISTING, "F-m": UNCLASSIFIED}
+
+
+def test_classification_does_not_touch_the_scan_evidence() -> None:
+    base = record(module(findings=(finding("x"),)))
+    head = record(module(findings=(finding("x"),)))
+    result = classify(head, base)
+    assert result.record.report_digest == head.report_digest
+    assert head.findings[0].baseline_relation is UNCLASSIFIED
+
+
+def test_parse_renames_reads_only_rename_lines() -> None:
+    text = "\n".join(
+        [
+            "M\tsrc/keep.py",
+            "R100\tsrc/old.py\tsrc/new.py",
+            "R087\tdocs/a.md\tdocs/b.md",
+            "C100\tsrc/copy_a.py\tsrc/copy_b.py",
+            "R100\t../escape.py\tsrc/x.py",
+            'R100\t"quoted\\303.py"\tsrc/q.py',
+            "R100\tsrc/same.py\tsrc/same.py",
+            "Rxx\tsrc/a.py\tsrc/b.py",
+            "R100\tonly-two-fields",
+        ]
+    )
+    assert parse_renames(text) == {"src/new.py": "src/old.py", "docs/b.md": "docs/a.md"}
+
+
+def test_parse_renames_never_returns_unsafe_paths() -> None:
+    mapping = parse_renames("R100\tsrc/a.py\t/etc/passwd\nR100\t/abs/a.py\tsrc/b.py\n")
+    assert mapping == {}
