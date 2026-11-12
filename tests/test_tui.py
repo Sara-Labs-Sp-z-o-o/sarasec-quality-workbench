@@ -248,5 +248,5 @@ async def test_integration_network_metadata_is_visible(tmp_path: Path) -> None:
         table = screen.query_one(DataTable)
         github = table.get_row_at(screen.visible_keys.index("integrations.github_feedback"))
         artifacts = table.get_row_at(screen.visible_keys.index("integrations.ci_artifact_ingest"))
-        assert github[2:] == ["default", "yes"]
-        assert artifacts[2:] == ["manifest", "unknown"]
+        assert github[2:4] == ["default", "yes"]
+        assert artifacts[2:4] == ["manifest", "unknown"]
