@@ -78,8 +78,13 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         assert "no adapter installed" in details
         await pilot.pause()
         assert "incomplete" in app.export_screenshot()
+        assert "Policy not evaluated" in str(screen.query_one("#run-status", Static).render())
         assert len(store.list_runs()) == 1
-        await pilot.press("escape")
+        await pilot.press("f")
+        from sarasec.tui.findings import ResultsScreen
+
+        assert isinstance(app.screen, ResultsScreen)
+        await pilot.press("escape", "escape")
         assert isinstance(app.screen, PlanScreen)
 
 
