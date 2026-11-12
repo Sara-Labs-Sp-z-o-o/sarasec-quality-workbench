@@ -51,19 +51,20 @@ def names(waiver: Waiver, module_key: str, finding: Finding) -> bool:
     )
 
 
-def exceeds(waiver: Waiver, module_key: str, finding: Finding) -> bool:
-    """A fingerprint waiver selects the finding but it now has more occurrences than approved."""
+def exceeds(waiver: Waiver, module_key: str, finding: Finding, replaced: bool = False) -> bool:
+    """A fingerprint waiver selects the finding but it has more occurrences than approved, or
+    an occurrence other than the ones the baseline had (``replaced``)."""
     return (
         waiver.fingerprint is not None
         and names(waiver, module_key, finding)
-        and finding.occurrence_count > waiver.occurrences
+        and (replaced or finding.occurrence_count > waiver.occurrences)
     )
 
 
-def matches(waiver: Waiver, module_key: str, finding: Finding) -> bool:
+def matches(waiver: Waiver, module_key: str, finding: Finding, replaced: bool = False) -> bool:
     """Whether the waiver covers the finding. Rule and path waivers cover a whole class of
     findings; a fingerprint waiver covers only the occurrences it approved."""
-    return names(waiver, module_key, finding) and not exceeds(waiver, module_key, finding)
+    return names(waiver, module_key, finding) and not exceeds(waiver, module_key, finding, replaced)
 
 
 def state(waiver: Waiver, today: date) -> str:

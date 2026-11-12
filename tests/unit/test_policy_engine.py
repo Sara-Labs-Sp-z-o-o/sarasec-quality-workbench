@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from policy_support import finding, fp_of, module, plugin, record, sealed
 
+from sarasec.baseline import LineMap
 from sarasec.baseline.load import BaselineError
 from sarasec.config.schema import Manifest
 from sarasec.findings.models import (
@@ -374,6 +375,36 @@ class TestWaiversAndOccurrences:
     ) -> None:
         out = evaluate(head_of(finding("x", occurrences=2)), self.waived_manifest(), today=TODAY)
         assert out.status is RunStatus.INCOMPLETE
+
+    def test_a_replaced_occurrence_with_the_same_count_needs_a_new_approval(self) -> None:
+        m = self.waived_manifest()
+        base = baseline_of(finding("x", line=10))
+        head = head_of(finding("x", line=30))
+        replaced = LineMap(files={"src/a.py": ((10, 1, 10, 1),)})
+        assert run(head, base, m).status is RunStatus.PASSED  # a move, without a diff
+        out = run(head, base, m, lines=replaced)
+        assert out.status is RunStatus.POLICY_FAILED and out.verdict
+        assert "not on an unchanged baseline line" in out.verdict.blocking[0].reason
+        assert [w.state for w in out.verdict.waivers] == ["exceeded"]
+        assert out.verdict.waived == ()
+
+    def test_an_unmoved_waived_occurrence_stays_covered_with_a_diff(self) -> None:
+        out = run(
+            head_of(finding("x", line=13)),
+            baseline_of(finding("x", line=10)),
+            self.waived_manifest(),
+            lines=LineMap(files={"src/a.py": ((1, 0, 1, 3),)}),
+        )
+        assert out.status is RunStatus.PASSED
+
+    def test_an_unreadable_diff_does_not_leave_a_waiver_covering_a_replacement(self) -> None:
+        out = run(
+            head_of(finding("x", line=30)),
+            baseline_of(finding("x", line=10)),
+            self.waived_manifest(),
+            lines=LineMap(reliable=False),
+        )
+        assert out.status is RunStatus.POLICY_FAILED
 
     def test_a_rule_and_path_waiver_still_covers_the_whole_class(self) -> None:
         w = waiver(rule_id="E501", path="src/**")

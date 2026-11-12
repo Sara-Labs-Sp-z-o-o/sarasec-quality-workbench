@@ -43,6 +43,8 @@ class Comparison:
     resolved: tuple[ResolvedFinding, ...]
     # Why a finding counts as regressed, keyed by (module key, fingerprint).
     regressions: dict[tuple[str, str], str] = field(default_factory=dict)
+    # Findings with an occurrence the baseline did not approve, keyed the same way.
+    replaced: frozenset[tuple[str, str]] = frozenset()
 
     def incompatible(self) -> tuple[ModuleComparison, ...]:
         return tuple(m for m in self.modules if not m.compatible)
@@ -79,21 +81,28 @@ def _lines(finding: Finding) -> list[int | None]:
     return sorted((p.get("line") for p in finding.provenance), key=lambda n: (n is None, n or 0))
 
 
-def _occurrence_change(head: Finding, base: Finding, lines: LineMap | None) -> str | None:
-    """Why the head has an occurrence the baseline did not approve, or None.
+def _occurrence_change(
+    head: Finding, base: Finding, lines: LineMap | None
+) -> tuple[str | None, bool]:
+    """Why the head has an occurrence the baseline did not approve, as ``(reason, replaced)``.
 
     Occurrences are the places the tool reported one fingerprint. More than before is always a
     regression. With a line diff, every head occurrence must sit on an unchanged baseline line.
     Without one, line numbers cannot separate a moved occurrence from a replaced one: a single
     occurrence is allowed to move (the documented identity rule), several must have shifted
     together, and anything else is treated as changed.
+
+    ``replaced`` is true when an occurrence is not one the baseline had, beyond any increase in
+    their number. A waiver approved the occurrences it saw, so it never covers a replacement.
+    A diff that could not be read is no evidence: it fails closed.
     """
     n_head, n_base = head.occurrence_count, base.occurrence_count
-    if n_head > n_base:
-        return f"occurrences rose from {n_base} to {n_head}"
+    if lines is not None and not lines.reliable:
+        return "the supplied line diff could not be read reliably", True
     head_lines, base_lines = _lines(head), _lines(base)
     unknown = None in head_lines or None in base_lines or len(head_lines) != n_head
-    if lines is not None and lines.reliable and not unknown and len(base_lines) == n_base:
+    rose = f"occurrences rose from {n_base} to {n_head}" if n_head > n_base else None
+    if lines is not None and not unknown and len(base_lines) == n_base:
         mapped = [lines.base_to_head(head.path, line) for line in base_lines if line is not None]
         remaining = [m for m in mapped if m is not None]
         fresh = []
@@ -102,34 +111,40 @@ def _occurrence_change(head: Finding, base: Finding, lines: LineMap | None) -> s
                 remaining.remove(line)
             else:
                 fresh.append(line)
+        replaced = len(fresh) > max(0, n_head - n_base)
+        if rose:
+            return rose, replaced
         if fresh:
-            return f"{len(fresh)} occurrence(s) are not on an unchanged baseline line"
-        return None
+            return f"{len(fresh)} occurrence(s) are not on an unchanged baseline line", True
+        return None, False
+    if rose:
+        return rose, False
     if n_head == 1:
-        return None
+        return None, False
     if unknown or len(base_lines) != n_base:
-        return "occurrence locations are unknown, so a replacement cannot be ruled out"
+        return "occurrence locations are unknown, so a replacement cannot be ruled out", True
     known_base = [b for b in base_lines if b is not None]
     first = head_lines[0]
     assert first is not None
     for shift in {first - b for b in known_base}:
         if all(h is not None and h - shift in known_base for h in head_lines):
-            return None
-    return "occurrence locations changed without a line diff, so a replacement cannot be ruled out"
+            return None, False
+    return (
+        "occurrence locations changed without a line diff, so a replacement cannot be ruled out",
+        True,
+    )
 
 
 def _relation(
     head: Finding, base: Finding, lines: LineMap | None
-) -> tuple[BaselineRelation, str | None]:
+) -> tuple[BaselineRelation, str | None, bool]:
+    change, replaced = _occurrence_change(head, base, lines)
     if head.severity.rank > base.severity.rank:
-        return (
-            BaselineRelation.REGRESSED,
-            f"severity rose from {base.severity.value} to {head.severity.value}",
-        )
-    change = _occurrence_change(head, base, lines)
+        why = f"severity rose from {base.severity.value} to {head.severity.value}"
+        return BaselineRelation.REGRESSED, why, replaced
     if change is not None:
-        return BaselineRelation.REGRESSED, change
-    return BaselineRelation.EXISTING, None
+        return BaselineRelation.REGRESSED, change, replaced
+    return BaselineRelation.EXISTING, None, False
 
 
 def _compare_findings(
@@ -137,12 +152,12 @@ def _compare_findings(
     base: tuple[Finding, ...],
     renames: Mapping[str, str],
     lines: LineMap | None,
-) -> tuple[tuple[Finding, ...], tuple[Finding, ...], dict[str, str]]:
-    """Return the head findings with relations set, the base findings with no counterpart and
-    the reason each regression is one (keyed by fingerprint)."""
+) -> tuple[tuple[Finding, ...], tuple[Finding, ...], dict[str, str], frozenset[str]]:
+    """Return the head findings with relations set, the base findings with no counterpart, the
+    reason each regression is one and the fingerprints whose occurrences were replaced."""
     base_by_fingerprint = {f.fingerprint: f for f in base}
     matched: set[str] = set()
-    relations: dict[str, tuple[BaselineRelation, str | None]] = {}
+    relations: dict[str, tuple[BaselineRelation, str | None, bool]] = {}
     for finding in head:
         counterpart = base_by_fingerprint.get(finding.fingerprint)
         if counterpart is not None:
@@ -166,7 +181,7 @@ def _compare_findings(
                 None,
             )
         if pair is None:
-            relations[finding.fingerprint] = (BaselineRelation.NEW, None)
+            relations[finding.fingerprint] = (BaselineRelation.NEW, None, False)
         else:
             free_base.remove(pair)
             matched.add(pair.fingerprint)
@@ -175,8 +190,9 @@ def _compare_findings(
     classified = tuple(
         f.model_copy(update={"baseline_relation": relations[f.fingerprint][0]}) for f in head
     )
-    reasons = {fp: why for fp, (_, why) in relations.items() if why}
-    return classified, tuple(f for f in base if f.fingerprint not in matched), reasons
+    reasons = {fp: why for fp, (_, why, _) in relations.items() if why}
+    replaced = frozenset(fp for fp, (_, _, swapped) in relations.items() if swapped)
+    return classified, tuple(f for f in base if f.fingerprint not in matched), reasons, replaced
 
 
 def classify(
@@ -199,6 +215,7 @@ def classify(
     comparisons: list[ModuleComparison] = []
     resolved: list[ResolvedFinding] = []
     regressions: dict[tuple[str, str], str] = {}
+    replaced: set[tuple[str, str]] = set()
     for module in head.modules:
         if not module.findings and module.status not in _COMPARABLE:
             comparisons.append(ModuleComparison(module.key, False, "module did not complete"))
@@ -214,10 +231,11 @@ def classify(
             modules.append(module)
             continue
         base_module = base_modules[module.key]
-        classified, gone, why_regressed = _compare_findings(
+        classified, gone, why_regressed, swapped = _compare_findings(
             module.findings, base_module.findings, renames or {}, lines
         )
         regressions.update({(module.key, fp): why for fp, why in why_regressed.items()})
+        replaced.update((module.key, fp) for fp in swapped)
         modules.append(module.model_copy(update={"findings": classified}))
         comparisons.append(ModuleComparison(module.key, True))
         if module.status in _COMPARABLE:
@@ -227,4 +245,5 @@ def classify(
         modules=tuple(comparisons),
         resolved=tuple(resolved),
         regressions=regressions,
+        replaced=frozenset(replaced),
     )

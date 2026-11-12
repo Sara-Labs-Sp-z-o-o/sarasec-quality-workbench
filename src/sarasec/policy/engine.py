@@ -114,6 +114,7 @@ def _evaluate_gate(
     exceeded: Counter[str],
     uncompared: Mapping[str, str],
     regressions: Mapping[tuple[str, str], str],
+    replaced: frozenset[tuple[str, str]],
 ) -> tuple[list[Violation], list[WaivedFinding], list[FindingRef], list[str]]:
     threshold = manifest.policy.threshold_for(module.key)
     legacy = manifest.policy.critical_legacy_policy == "explicit_approval_required"
@@ -122,10 +123,11 @@ def _evaluate_gate(
     review: list[FindingRef] = []
     unclassified = 0
     for f in module.findings:
+        swapped = (module.key, f.fingerprint) in replaced
         for w in active:
-            if waiver_rules.exceeds(w, module.key, f):
+            if waiver_rules.exceeds(w, module.key, f, swapped):
                 exceeded[w.id] += 1
-        cover = next((w for w in active if waiver_rules.matches(w, module.key, f)), None)
+        cover = next((w for w in active if waiver_rules.matches(w, module.key, f, swapped)), None)
         if cover is not None:
             uses[cover.id] += 1
             waived.append(
@@ -203,7 +205,14 @@ def evaluate(
         if module.mode != Mode.GATE.value or module.status is not ModuleStatus.FINDINGS:
             continue
         b, w, r, why = _evaluate_gate(
-            module, manifest, active, uses, exceeded, uncompared, comparison.regressions
+            module,
+            manifest,
+            active,
+            uses,
+            exceeded,
+            uncompared,
+            comparison.regressions,
+            comparison.replaced,
         )
         blocking += b
         waived += w

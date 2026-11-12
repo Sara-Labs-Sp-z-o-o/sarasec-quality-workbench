@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from policy_support import finding, module, plugin, record
+from policy_support import finding, fp_of, module, plugin, record
 
 from sarasec.baseline import classify, parse_renames
 from sarasec.findings.models import BaselineRelation, ModuleStatus, Severity
@@ -292,6 +292,37 @@ def test_an_edit_between_occurrences_is_existing_with_a_diff_and_cautious_withou
     lines = LineMap(files={"src/a.py": ((20, 0, 21, 3),)})
     assert relations(classify(head, base, lines=lines)) == {"F-x": EXISTING}
     assert relations(classify(head, base)) == {"F-x": REGRESSED}
+
+
+def test_an_unreliable_diff_fails_closed_even_for_a_single_occurrence() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/a.py", 10),)))
+    head = record(module(findings=(occ("src/a.py", 12),)))
+    result = classify(head, base, lines=LineMap(reliable=False))
+    assert relations(result) == {"F-x": REGRESSED}
+    assert "could not be read reliably" in next(iter(result.regressions.values()))
+    assert ("quality.ruff", fp_of("x")) in result.replaced
+
+
+def test_a_replacement_is_flagged_but_a_plain_increase_is_not() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/a.py", 10),)))
+    swapped = classify(
+        record(module(findings=(occ("src/a.py", 20),))),
+        base,
+        lines=LineMap(files={"src/a.py": ((20, 1, 20, 1),)}),
+    )
+    assert ("quality.ruff", fp_of("x")) in swapped.replaced
+    grown = classify(record(module(findings=(occ("src/a.py", 10, 40),))), base, lines=LineMap())
+    assert relations(grown) == {"F-x": REGRESSED} and not grown.replaced
+    both = classify(
+        record(module(findings=(occ("src/a.py", 20, 40),))),
+        base,
+        lines=LineMap(files={"src/a.py": ((10, 1, 10, 1),)}),
+    )
+    assert ("quality.ruff", fp_of("x")) in both.replaced
 
 
 def test_an_unreliable_diff_is_not_trusted() -> None:
