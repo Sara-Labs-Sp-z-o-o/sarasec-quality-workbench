@@ -68,6 +68,11 @@ class WorkbenchApp(App[None]):
     def __init__(self, target_source: TargetSource | None = None) -> None:
         super().__init__()
         self.target_source = target_source if target_source is not None else RegistryTargetSource()
+        self.store = (
+            self.target_source.store
+            if isinstance(self.target_source, RegistryTargetSource)
+            else Store()
+        )
         self.targets: list[Target] = []
         self.selected_target: Target | None = None
 
@@ -132,7 +137,14 @@ class WorkbenchApp(App[None]):
     def action_modules(self) -> None:
         loaded = self._selected_manifest("modules")
         if loaded is not None:
-            self.push_screen(ModulesScreen(loaded.manifest))
+            try:
+                registry = load_registry(self.store)
+            except (RegistryError, StoreError, OSError, sqlite3.Error) as exc:
+                self.query_one("#selection", Static).update(
+                    f"Cannot open modules: {safe_text(str(exc))}"
+                )
+                return
+            self.push_screen(ModulesScreen(loaded.manifest, registry))
 
     def _selected_manifest(self, destination: str) -> LoadedManifest | None:
         target = self.selected_target
@@ -162,9 +174,9 @@ class WorkbenchApp(App[None]):
             self.query_one("#selection", Static).update("Select a profile first.")
             return
         try:
-            registry = load_registry(Store())
+            registry = load_registry(self.store)
             plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
-        except (PlanError, RegistryError, StoreError) as exc:
+        except (PlanError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
             self.query_one("#selection", Static).update(f"Cannot open plan: {safe_text(str(exc))}")
             return
         adapters = merged_adapters(default_adapters(), plan, loaded.manifest, registry)

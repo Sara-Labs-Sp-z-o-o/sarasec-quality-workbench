@@ -31,3 +31,53 @@ def test_plugin_draft_uses_descriptor_modes_and_validation(tmp_path: Path) -> No
     assert draft.manifest().plugin_checks[key].settings["min_line_percent"] == 80
     draft.reset()
     assert draft.diff() == ""
+
+
+async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> None:
+    import shutil
+
+    from textual.widgets import DataTable, Input, Static
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen, PluginSettingsScreen
+
+    package = tmp_path / "quality"
+    shutil.copytree(Path("src/sarasec/bundle/quality"), package)
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    path = tmp_path / "manifest.yaml"
+    path.write_bytes(Path("examples/targets/demo/sarasec.yaml").read_bytes())
+    loaded = load_manifest(path)
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    original = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        screen = app.screen
+        key = "org.sarasec.quality/coverage"
+        table = screen.query_one(DataTable)
+        table.move_cursor(row=screen.visible_keys.index(key))
+        await pilot.press("enter")
+        assert isinstance(app.screen, PluginSettingsScreen)
+        field = app.screen.query_one(Input)
+        field.value = '{"min_line_percent": 101}'
+        await pilot.press("enter")
+        assert "Invalid:" in str(app.screen.query_one("#plugin-message", Static).render())
+        field.value = '{"min_line_percent": 80}'
+        await pilot.press("enter")
+        assert isinstance(app.screen, ModulesScreen)
+        assert screen.draft.manifest().plugin_checks[key].settings["min_line_percent"] == 80
+        assert path.read_bytes() == original
+        await pilot.press("escape", "y")
+    (package / "ruff_check.py").write_text("changed", encoding="utf-8")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        screen = app.screen
+        row = screen.query_one(DataTable).get_row_at(screen.visible_keys.index(key))
+        assert row[-1] == "digest_mismatch"

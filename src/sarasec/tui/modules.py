@@ -43,7 +43,7 @@ class ModuleDraft:
         if "/" in key:
             check = self.registry.check(key)
             config = manifest.plugin_checks.get(key)
-            mode = config.mode if config else (check.check.default_mode.value if check else "off")
+            mode = config.mode if config else (check.check.default_mode.value if check else "audit")
             changed = self.data["plugin_checks"].get(key) != self.original["plugin_checks"].get(key)
             return mode, "draft" if changed else "manifest" if config else "default"
         spec = MODULES_BY_KEY[key]
@@ -103,6 +103,14 @@ class ModuleDraft:
             raise ValueError("Plugin package is unavailable; settings cannot be validated")
         effective_check_config(registered.check_id, registered.check, settings)
         proposed = deepcopy(self.data)
+        if registered.check_id not in proposed["plugin_checks"]:
+            # Adding plugin settings must not silently change an aliased built-in mode.
+            for alias in registered.check.aliases:
+                spec = MODULES_BY_KEY[alias]
+                existing = proposed["checks"].get(spec.group, {}).get(spec.name)
+                current, _ = self.mode(alias)
+                if existing is None and current != registered.check.default_mode.value:
+                    proposed["checks"].setdefault(spec.group, {})[spec.name] = {"mode": current}
         config = proposed["plugin_checks"].setdefault(
             registered.check_id, {"mode": registered.check.default_mode.value, "settings": {}}
         )
@@ -178,6 +186,80 @@ class DiscardScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
+    """Inspect a plugin check and edit its session settings as JSON."""
+
+    BINDINGS = [Binding("escape", "cancel", "Back")]
+    CSS = """
+    PluginSettingsScreen { align: center middle; }
+    #plugin-box { width: 95%; height: 90%; border: solid $accent; background: $surface; }
+    #plugin-details { height: auto; padding: 1; }
+    #plugin-settings { height: 3; }
+    #plugin-message { height: auto; padding: 0 1; }
+    """
+
+    def __init__(self, registered: RegisteredCheck, settings: dict[str, object]) -> None:
+        super().__init__()
+        self.registered = registered
+        self.settings = settings
+
+    def compose(self) -> ComposeResult:
+        check, plugin = self.registered.check, self.registered.plugin
+        lines = [
+            f"{check.title} — {self.registered.check_id}",
+            f"Plugin: {plugin.plugin_id} {plugin.version} | {plugin.availability.value}",
+            f"Reason: {plugin.reason or 'none'}",
+            f"Host API: {plugin.descriptor.host_api if plugin.descriptor else 'unknown'}",
+            f"Modes: {', '.join(mode.value for mode in check.modes)}",
+            f"Aliases: {', '.join(check.aliases) or 'none'}",
+            f"Contexts: {', '.join(context.value for context in check.contexts) or 'none'}",
+            f"Network requested: {'yes' if check.permissions.network else 'no'} (not a grant)",
+            f"Entrypoint: {check.entrypoint.script if check.entrypoint else 'none'}",
+            check.description or "",
+            "",
+            "Settings (JSON object; Enter validates; session only):",
+        ]
+        for name, option in check.config.options.items():
+            lines.append(f"  {name}: {option.type} | default: {json.dumps(option.default)}")
+            if option.description:
+                lines.append(f"    {option.description}")
+        if not check.config.options:
+            lines.append("  No settings declared.")
+        safe = "\n".join("".join(c if c.isprintable() else "�" for c in line) for line in lines)
+        with VerticalScroll(id="plugin-box"):
+            yield Static(safe, id="plugin-details", markup=False)
+            yield Input(value=json.dumps(self.settings, ensure_ascii=True), id="plugin-settings")
+            yield Static(
+                "Enter: validate and apply to draft | Esc: back", id="plugin-message", markup=False
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one(Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        try:
+            settings = json.loads(event.value)
+            if not isinstance(settings, dict) or not all(isinstance(k, str) for k in settings):
+                raise ValueError("Settings must be a JSON object with string keys")
+            if not self.registered.available:
+                raise ValueError("Plugin package is unavailable; settings cannot be validated")
+            effective_check_config(self.registered.check_id, self.registered.check, settings)
+        except (ValueError, CheckConfigError) as exc:
+            problem = (
+                "; ".join((str(exc), *exc.problems))
+                if isinstance(exc, CheckConfigError)
+                else str(exc)
+            )
+            safe = "".join(c if c.isprintable() else "�" for c in problem)
+            self.query_one("#plugin-message", Static).update(f"Invalid: {safe}")
+            return
+        self.dismiss(settings)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class ModulesScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
@@ -187,6 +269,7 @@ class ModulesScreen(Screen[None]):
         Binding("d", "diff", "Diff"),
         Binding("r", "reset", "Rollback"),
         Binding("slash", "search", "Search"),
+        Binding("enter", "inspect_plugin", "Plugin details", priority=True),
     ]
     CSS = """
     #modules-content { height: 1fr; padding: 0 1; }
@@ -196,10 +279,18 @@ class ModulesScreen(Screen[None]):
     #module-status { height: auto; }
     """
 
-    def __init__(self, manifest: Manifest) -> None:
+    def __init__(self, manifest: Manifest, registry: PluginRegistry | None = None) -> None:
         super().__init__()
-        self.draft = ModuleDraft(manifest)
-        self.keys = [spec.key for spec in MODULES] + [f"integrations.{key}" for key in INTEGRATIONS]
+        self.draft = ModuleDraft(manifest, registry)
+        plugin_keys = {check.check_id for check in self.draft.registry.checks()}
+        plugin_keys.update(manifest.plugin_checks)
+        for profile in manifest.effective_profiles().values():
+            plugin_keys.update(key for key in profile if "/" in key)
+        self.keys = (
+            [spec.key for spec in MODULES]
+            + sorted(plugin_keys)
+            + [f"integrations.{key}" for key in INTEGRATIONS]
+        )
         self.visible_keys: list[str] = []
 
     def compose(self) -> ComposeResult:
@@ -207,7 +298,7 @@ class ModulesScreen(Screen[None]):
         with VerticalScroll(id="modules-content"):
             yield Static(
                 "Session preview only — no changes saved; CI policy unaffected. "
-                "Adapters unavailable; no scans can be launched.",
+                "Enter: plugin details/settings; no scans can be launched.",
                 id="modules-help",
             )
             yield Input(placeholder="Filter modules (/ to focus)", id="module-filter")
@@ -215,12 +306,13 @@ class ModulesScreen(Screen[None]):
             yield Static(
                 "Space: change mode | D: diff | V: validate | R: rollback | Esc: back",
                 id="module-status",
+                markup=False,
             )
         yield Footer()
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("Module", "Mode", "Source", "Network")
+        table.add_columns("Module", "Mode", "Source", "Network", "Plugin")
         self.refresh_rows()
         table.focus()
 
@@ -233,13 +325,31 @@ class ModulesScreen(Screen[None]):
         for key in self.visible_keys:
             mode, source = self.draft.mode(key)
             spec = MODULES_BY_KEY.get(key)
-            if spec is None:
+            registered = self.draft.registered(key)
+            if "/" in key:
+                network = (
+                    "yes"
+                    if registered and registered.check.permissions.network
+                    else "no"
+                    if registered
+                    else "unknown"
+                )
+            elif spec is None:
                 needs_network = INTEGRATION_NETWORK.get(key.split(".", 1)[1])
                 network = "unknown" if needs_network is None else "yes" if needs_network else "no"
             else:
                 _, _, _, provider = effective_module(self.draft.manifest(), spec)
                 network = "yes" if spec.network_active or provider == "cloud" else "no"
-            table.add_row(key, mode, source, network)
+            availability = (
+                registered.plugin.availability.value
+                if registered
+                else "not registered"
+                if "/" in key
+                else "—"
+            )
+            if registered and registered.available and registered.check.entrypoint is None:
+                availability = "no entrypoint"
+            table.add_row(key, mode, source, network, availability)
         if self.visible_keys:
             table.move_cursor(row=min(cursor, len(self.visible_keys) - 1))
 
@@ -256,10 +366,9 @@ class ModulesScreen(Screen[None]):
         key = self.visible_keys[table.cursor_row]
         try:
             self.draft.cycle(key)
-        except ValidationError as exc:
-            self.query_one("#module-status", Static).update(
-                f"Change rejected: {exc.errors()[0]['msg']}"
-            )
+        except (ValidationError, ValueError) as exc:
+            message = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else str(exc)
+            self.query_one("#module-status", Static).update(f"Change rejected: {message}")
             return
         self.refresh_rows()
         self.query_one("#module-status", Static).update(
@@ -268,13 +377,49 @@ class ModulesScreen(Screen[None]):
 
     def action_validate(self) -> None:
         try:
-            self.draft.manifest()
-        except ValidationError as exc:
-            self.query_one("#module-status", Static).update(f"Invalid: {exc.errors()[0]['msg']}")
+            self.draft.validate()
+        except (ValidationError, ValueError) as exc:
+            message = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else str(exc)
+            safe = "".join(c if c.isprintable() else "�" for c in message)
+            self.query_one("#module-status", Static).update(f"Invalid: {safe}")
         else:
             self.query_one("#module-status", Static).update(
                 "Draft is valid. Nothing has been saved."
             )
+
+    def action_inspect_plugin(self) -> None:
+        table = self.query_one(DataTable)
+        if not table.has_focus or not self.visible_keys:
+            return
+        key = self.visible_keys[table.cursor_row]
+        registered = self.draft.registered(key)
+        if registered is None:
+            self.query_one("#module-status", Static).update(
+                "No registered plugin descriptor for this check."
+            )
+            return
+        config = self.draft.manifest().plugin_checks.get(registered.check_id)
+        settings = dict(config.settings) if config else {}
+        self.app.push_screen(
+            PluginSettingsScreen(registered, settings),
+            lambda result: self._after_plugin_settings(registered.check_id, result),
+        )
+
+    def _after_plugin_settings(self, key: str, settings: dict[str, object] | None) -> None:
+        if settings is None:
+            return
+        current = self.draft.manifest().plugin_checks.get(key)
+        if settings == (dict(current.settings) if current else {}):
+            return
+        try:
+            self.draft.set_plugin_settings(key, settings)
+        except (ValueError, CheckConfigError) as exc:
+            self.query_one("#module-status", Static).update(f"Settings rejected: {exc}")
+            return
+        self.refresh_rows()
+        self.query_one("#module-status", Static).update(
+            f"{key}: settings updated in session draft only."
+        )
 
     def action_diff(self) -> None:
         self.app.push_screen(DiffScreen(self.draft.diff()))
