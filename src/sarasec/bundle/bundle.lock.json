@@ -6,6 +6,12 @@
       "directory": "quality",
       "plugin_id": "org.sarasec.quality",
       "version": "0.1.0"
+    },
+    {
+      "digest": "sha256:192031e263f00a55c87d325666c4fbafcd66fd82c51855ccaf5eada3c20cd018",
+      "directory": "security",
+      "plugin_id": "org.sarasec.security",
+      "version": "0.1.0"
     }
   ]
 }
