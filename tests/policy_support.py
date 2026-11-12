@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 from sarasec.findings.models import (
     BaselineRelation,
     Confidence,
@@ -20,6 +22,11 @@ from sarasec.findings.models import (
 STAMP = "2026-01-01T00:00:00+00:00"
 
 
+def fp_of(name: str) -> str:
+    """A valid 64-hex fingerprint for a short test name."""
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
 def finding(
     fp: str = "f1",
     *,
@@ -36,7 +43,7 @@ def finding(
 ) -> Finding:
     return Finding(
         finding_id=f"F-{fp}",
-        fingerprint=fp.ljust(64, "0"),
+        fingerprint=fp_of(fp),
         category="lint",
         rule_id=rule,
         engine=engine,

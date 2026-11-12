@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+import pytest
+from policy_support import finding, fp_of, module, plugin, record, sealed
+
+from sarasec.baseline.load import BaselineError
+from sarasec.config.schema import Manifest
+from sarasec.findings.models import (
+    BaselineRelation,
+    Confidence,
+    ModuleStatus,
+    RunRecord,
+    RunStatus,
+    Severity,
+    VerificationStatus,
+)
+from sarasec.policy import (
+    EXIT_CANCELLED,
+    EXIT_INCOMPLETE,
+    EXIT_OK,
+    EXIT_POLICY_BLOCKED,
+    evaluate,
+    exit_code,
+    policy_digest,
+)
+
+TODAY = date(2026, 2, 1)
+BASE = "b" * 40
+
+
+def manifest(**extra: Any) -> Manifest:
+    return Manifest.model_validate(
+        {
+            "schema_version": 1,
+            "target": {"id": "t1", "repository": "o/r", "languages": ["python"]},
+            **extra,
+        }
+    )
+
+
+def waiver(**over: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "id": "w1",
+        "module": "quality.ruff",
+        "fingerprint": fp_of("x"),
+        "reason": "legacy module scheduled for removal",
+        "approver": "wiktor",
+        "created": "2026-01-10",
+        "expires": "2026-03-10",
+    }
+    body.update(over)
+    return body
+
+
+def baseline_of(*findings, **kw) -> RunRecord:  # type: ignore[no-untyped-def]
+    return sealed(record(module(findings=tuple(findings), **kw), head=BASE))
+
+
+def head_of(*findings, **kw) -> RunRecord:  # type: ignore[no-untyped-def]
+    return sealed(record(module(findings=tuple(findings), **kw), base=BASE))
+
+
+def run(head: RunRecord, base: RunRecord | None = None, m: Manifest | None = None, **kw: Any):  # type: ignore[no-untyped-def]
+    return evaluate(head, m or manifest(), baseline=base, today=TODAY, **kw)
+
+
+def test_a_clean_gate_module_passes_without_any_baseline() -> None:
+    out = run(head_of())
+    assert out.status is RunStatus.PASSED and out.verdict and out.verdict.exit_code == EXIT_OK
+    assert out.verdict.baseline.state == "none"
+
+
+def test_gate_findings_without_a_baseline_are_incomplete_not_green() -> None:
+    out = run(head_of(finding("x")))
+    assert out.status is RunStatus.INCOMPLETE and out.verdict
+    assert out.verdict.exit_code == EXIT_INCOMPLETE
+    assert "cannot be classified" in out.verdict.incomplete[0]
+    assert "no baseline was supplied" in out.verdict.incomplete[0]
+
+
+def test_a_new_gate_finding_blocks() -> None:
+    out = run(head_of(finding("old"), finding("fresh", line=9)), baseline_of(finding("old")))
+    assert out.status is RunStatus.POLICY_FAILED and out.verdict
+    assert out.verdict.exit_code == EXIT_POLICY_BLOCKED
+    assert [v.finding_id for v in out.verdict.blocking] == ["F-fresh"]
+    assert out.verdict.blocking[0].relation is BaselineRelation.NEW
+
+
+def test_existing_debt_does_not_block_and_is_counted() -> None:
+    out = run(head_of(finding("old")), baseline_of(finding("old"), finding("gone", line=2)))
+    assert out.status is RunStatus.PASSED and out.verdict
+    assert out.verdict.counts == {"existing": 1, "resolved": 1}
+    assert [r.finding_id for r in out.verdict.baseline.resolved] == ["F-gone"]
+
+
+def test_a_regression_blocks() -> None:
+    base = baseline_of(finding("x", severity=Severity.LOW))
+    out = run(head_of(finding("x", severity=Severity.HIGH)), base)
+    assert out.status is RunStatus.POLICY_FAILED and out.verdict
+    assert "regressed" in out.verdict.blocking[0].reason
+
+
+def test_audit_mode_findings_never_block_or_make_the_run_incomplete() -> None:
+    new = sealed(record(module(findings=(finding("x"),), mode="audit"), base=BASE))
+    assert run(new, baseline_of()).status is RunStatus.PASSED
+    assert run(new).status is RunStatus.PASSED
+
+
+@pytest.mark.parametrize(
+    ("severity", "confidence", "blocks"),
+    [
+        (Severity.INFO, Confidence.HIGH, False),
+        (Severity.LOW, Confidence.HIGH, True),
+        (Severity.HIGH, Confidence.LOW, False),
+        (Severity.HIGH, Confidence.MEDIUM, True),
+    ],
+)
+def test_default_thresholds(severity: Severity, confidence: Confidence, blocks: bool) -> None:
+    head = head_of(finding("n", severity=severity, confidence=confidence))
+    out = run(head, baseline_of())
+    assert (out.status is RunStatus.POLICY_FAILED) is blocks
+
+
+def test_a_module_threshold_overrides_the_default() -> None:
+    m = manifest(
+        policy={
+            "thresholds": {
+                "default": {"min_severity": "high"},
+                "quality.ruff": {"min_severity": "info", "min_confidence": "low"},
+            }
+        }
+    )
+    weak = finding("n", severity=Severity.INFO, confidence=Confidence.LOW)
+    assert run(head_of(weak), baseline_of(), m).status is RunStatus.POLICY_FAILED
+    other = sealed(record(module("quality.mypy", findings=(weak,), engine="ruff"), base=BASE))
+    base = sealed(record(module("quality.mypy", engine="ruff"), head=BASE))
+    assert run(other, base, m).status is RunStatus.PASSED
+
+
+def test_findings_below_the_threshold_do_not_make_an_unclassified_run_incomplete() -> None:
+    weak = finding("n", severity=Severity.INFO)
+    assert run(head_of(weak)).status is RunStatus.PASSED
+
+
+def test_review_required_findings_are_listed_but_never_block() -> None:
+    f = finding("n", verification=VerificationStatus.REVIEW_REQUIRED)
+    out = run(head_of(f), baseline_of())
+    assert out.status is RunStatus.PASSED and out.verdict
+    assert [r.finding_id for r in out.verdict.review_required] == ["F-n"]
+
+
+class TestCriticalLegacy:
+    crit = finding("c", severity=Severity.CRITICAL)
+
+    def test_blocks_by_default(self) -> None:
+        out = run(head_of(self.crit), baseline_of(self.crit))
+        assert out.status is RunStatus.POLICY_FAILED and out.verdict
+        assert "existing critical" in out.verdict.blocking[0].reason
+
+    def test_can_be_switched_off(self) -> None:
+        m = manifest(policy={"critical_legacy_policy": "off"})
+        assert run(head_of(self.crit), baseline_of(self.crit), m).status is RunStatus.PASSED
+
+    def test_an_approved_waiver_records_who_accepted_it(self) -> None:
+        m = manifest(waivers=[waiver(fingerprint=fp_of("c"))])
+        out = run(head_of(self.crit), baseline_of(self.crit), m)
+        assert out.status is RunStatus.PASSED and out.verdict
+        assert (out.verdict.waived[0].waiver_id, out.verdict.waived[0].approver) == ("w1", "wiktor")
+
+
+class TestWaivers:
+    new = finding("n", path="src/legacy/a.py")
+
+    def verdict(self, *waivers: dict[str, Any], today: date = TODAY) -> RunRecord:
+        out = evaluate(
+            head_of(self.new), manifest(waivers=list(waivers)), baseline=baseline_of(), today=today
+        )
+        assert out.verdict
+        return out
+
+    def by_fingerprint(self, **over: Any) -> dict[str, Any]:
+        return waiver(fingerprint=fp_of("n"), **over)
+
+    def test_a_fingerprint_waiver_accepts_exactly_that_finding(self) -> None:
+        out = self.verdict(self.by_fingerprint())
+        assert out.status is RunStatus.PASSED
+        assert [u.state for u in out.verdict.waivers] == ["applied"]  # type: ignore[union-attr]
+
+    def test_a_rule_and_path_waiver_accepts_matching_findings(self) -> None:
+        w = waiver(rule_id="E501", path="src/legacy/**")
+        w.pop("fingerprint")
+        assert self.verdict(w).status is RunStatus.PASSED
+
+    def test_a_waiver_for_another_path_rule_or_module_accepts_nothing(self) -> None:
+        for over in ({"path": "src/other/**"}, {"rule_id": "F401"}, {"module": "quality.mypy"}):
+            w = waiver(**{"rule_id": "E501", "path": "src/legacy/**", **over})
+            w.pop("fingerprint")
+            out = self.verdict(w)
+            assert out.status is RunStatus.POLICY_FAILED
+            assert out.verdict and out.verdict.waivers[0].state == "unused"
+
+    def test_a_single_star_does_not_cross_directories(self) -> None:
+        w = waiver(rule_id="E501", path="src/*.py")
+        w.pop("fingerprint")
+        assert self.verdict(w).status is RunStatus.POLICY_FAILED
+
+    def test_an_expired_waiver_stops_accepting_and_is_reported(self) -> None:
+        out = self.verdict(self.by_fingerprint(), today=date(2026, 3, 11))
+        assert out.status is RunStatus.POLICY_FAILED and out.verdict
+        assert out.verdict.waivers[0].state == "expired"
+
+    def test_the_expiry_day_itself_is_still_valid(self) -> None:
+        assert self.verdict(self.by_fingerprint(), today=date(2026, 3, 10)).status is (
+            RunStatus.PASSED
+        )
+
+    def test_a_waiver_that_has_not_started_does_not_apply(self) -> None:
+        out = self.verdict(self.by_fingerprint(), today=date(2026, 1, 9))
+        assert out.status is RunStatus.POLICY_FAILED and out.verdict
+        assert out.verdict.waivers[0].state == "not_yet_valid"
+
+    def test_a_waived_finding_is_not_incomplete_without_a_baseline(self) -> None:
+        out = evaluate(head_of(self.new), manifest(waivers=[self.by_fingerprint()]), today=TODAY)
+        assert out.status is RunStatus.PASSED
+
+
+def test_an_errored_or_incomplete_module_makes_the_run_incomplete() -> None:
+    for status in (ModuleStatus.ERROR, ModuleStatus.INCOMPLETE):
+        head = sealed(record(module(status=status, analyzed=0, reason="tool missing"), base=BASE))
+        out = run(head, baseline_of())
+        assert out.status is RunStatus.INCOMPLETE and out.verdict
+        assert "tool missing" in out.verdict.incomplete[0]
+
+
+def test_a_violation_wins_over_incompleteness_and_both_are_listed() -> None:
+    head = sealed(
+        record(
+            module(findings=(finding("n"),)),
+            module("quality.mypy", status=ModuleStatus.ERROR, analyzed=0, reason="boom"),
+            base=BASE,
+        )
+    )
+    out = run(head, baseline_of())
+    assert out.status is RunStatus.POLICY_FAILED and out.verdict
+    assert out.verdict.blocking and "boom" in out.verdict.incomplete[0]
+
+
+def test_a_run_where_nothing_was_verified_is_incomplete() -> None:
+    head = sealed(record(module(status=ModuleStatus.DISABLED, analyzed=0), base=BASE))
+    assert run(head).status is RunStatus.INCOMPLETE
+
+
+def test_cancellation_is_reported_as_cancelled() -> None:
+    head = sealed(record(module(status=ModuleStatus.CANCELLED, analyzed=0), base=BASE))
+    out = run(head)
+    assert out.status is RunStatus.CANCELLED and out.verdict
+    assert out.verdict.exit_code == EXIT_CANCELLED
+
+
+def test_scanner_version_drift_is_incomplete_never_new_or_clean() -> None:
+    out = run(head_of(finding("x"), version="2.0"), baseline_of(finding("x"), version="1.0"))
+    assert out.status is RunStatus.INCOMPLETE and out.verdict
+    assert "engine version changed" in out.verdict.incomplete[0]
+    assert out.verdict.baseline.uncompared == {
+        "quality.ruff": "engine version changed (1.0 -> 2.0)"
+    }
+
+
+def test_plugin_package_drift_is_incomplete() -> None:
+    base = baseline_of(finding("x"), provenance=plugin())
+    head = head_of(finding("x"), provenance=plugin(package_digest="sha256:" + "2" * 64))
+    assert run(head, base).status is RunStatus.INCOMPLETE
+
+
+def test_a_baseline_for_another_revision_is_unusable_and_classifies_nothing() -> None:
+    other = sealed(record(module(findings=(finding("x"),)), head="c" * 40))
+    out = run(head_of(finding("x")), other)
+    assert out.status is RunStatus.INCOMPLETE and out.verdict
+    assert out.verdict.baseline.state == "unusable"
+    assert "not the base revision" in (out.verdict.baseline.reason or "")
+
+
+def test_a_baseline_for_another_target_is_an_error() -> None:
+    other = sealed(record(module(), head=BASE, target="t2"))
+    with pytest.raises(BaselineError):
+        run(head_of(), other)
+
+
+def test_a_rename_map_carries_debt_across_a_moved_file() -> None:
+    old = finding("old", path="src/old.py")
+    moved = finding("new", path="src/new.py")
+    out = run(head_of(moved), baseline_of(old), renames={"src/new.py": "src/old.py"})
+    assert out.status is RunStatus.PASSED
+
+
+def test_evaluation_keeps_scan_evidence_and_is_reproducible() -> None:
+    head, base = head_of(finding("old")), baseline_of(finding("old"))
+    first, second = run(head, base), run(head, base)
+    assert first.report_digest == head.report_digest
+    assert first.verdict and second.verdict
+    assert first.verdict.verdict_digest == second.verdict.verdict_digest
+    assert first.policy_digest == policy_digest(manifest())
+
+
+def test_the_verdict_depends_on_the_evaluation_date() -> None:
+    m = manifest(waivers=[waiver(fingerprint=fp_of("n"))])
+    head, base = head_of(finding("n")), baseline_of()
+    early = evaluate(head, m, baseline=base, today=date(2026, 3, 10))
+    late = evaluate(head, m, baseline=base, today=date(2026, 3, 11))
+    assert (early.status, late.status) == (RunStatus.PASSED, RunStatus.POLICY_FAILED)
+    assert early.verdict and late.verdict
+    assert early.verdict.verdict_digest != late.verdict.verdict_digest
+
+
+def test_policy_digest_covers_waivers_and_thresholds() -> None:
+    plain = policy_digest(manifest())
+    assert plain != policy_digest(manifest(waivers=[waiver()]))
+    assert plain != policy_digest(manifest(policy={"thresholds": {"default": {}}}))
+
+
+def test_exit_codes_follow_the_spec() -> None:
+    assert [
+        exit_code(s) for s in (RunStatus.PASSED, RunStatus.POLICY_FAILED, RunStatus.INCOMPLETE)
+    ] == [0, 1, 2]
+    assert exit_code(RunStatus.FAILED_TO_START) == 3
+    assert exit_code(RunStatus.CANCELLED) == 130
+    assert exit_code(RunStatus.RUNNING) != 0
