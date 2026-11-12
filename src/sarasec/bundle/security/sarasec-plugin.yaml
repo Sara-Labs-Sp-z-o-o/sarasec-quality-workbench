@@ -1,0 +1,37 @@
+# Default security bundle: first-party checks that take over the built-in security.* keys as aliases.
+schema_version: 1
+plugin_id: org.sarasec.security
+plugin_version: 0.1.0
+host_api: {major: 1, min_minor: 1}
+title: SaraSec default security bundle
+publisher: Sara Labs
+documentation: https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md
+license: UNLICENSED
+checks:
+  - id: secrets
+    title: Secret scan (TruffleHog)
+    description: >-
+      Runs TruffleHog offline and unverified over the checkout. Reports the detector and the
+      location of a possible credential and never the value. A scan of nothing is not a pass.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.secrets]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    tools:
+      - {name: trufflehog}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: secrets_check.py}

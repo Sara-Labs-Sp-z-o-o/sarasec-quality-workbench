@@ -20,14 +20,18 @@ from sarasec.plugins.registry import PluginRegistry, load_registry, register_pac
 
 ROOT = Path(__file__).resolve().parent.parent
 QUALITY_DIR = ROOT / "src" / "sarasec" / "bundle" / "quality"
+SECURITY_DIR = ROOT / "src" / "sarasec" / "bundle" / "security"
 PLUGIN_ID = "org.sarasec.quality"
+SECURITY_ID = "org.sarasec.security"
+PLUGINS = {"quality": PLUGIN_ID, "security": SECURITY_ID}
 CLOCK = lambda: "2026-01-01T00:00:00+00:00"  # noqa: E731
 
 
 def registry_with_bundle(tmp_path: Path) -> PluginRegistry:
     store = Store(tmp_path / "store")
-    if store.get_plugin(PLUGIN_ID) is None:
-        register_package(store, QUALITY_DIR, package_digest(QUALITY_DIR))
+    for plugin_id, directory in ((PLUGIN_ID, QUALITY_DIR), (SECURITY_ID, SECURITY_DIR)):
+        if store.get_plugin(plugin_id) is None:
+            register_package(store, directory, package_digest(directory))
     return load_registry(store)
 
 
@@ -39,13 +43,15 @@ def manifest(
     ingest: str = "on",
     languages: tuple[str, ...] = ("python", "typescript"),
 ) -> Manifest:
-    local = key.split(".", 1)[1]
+    group, local = key.split(".", 1)
     return Manifest.model_validate(
         {
             "schema_version": 1,
             "target": {"id": "demo", "repository": "example-org/demo", "languages": languages},
             "profiles": {"p": [key]},
-            "plugin_checks": {f"{PLUGIN_ID}/{local}": {"mode": mode, "settings": settings or {}}},
+            "plugin_checks": {
+                f"{PLUGINS[group]}/{local}": {"mode": mode, "settings": settings or {}}
+            },
             "integrations": {"ci_artifact_ingest": {"mode": ingest}},
         }
     )
