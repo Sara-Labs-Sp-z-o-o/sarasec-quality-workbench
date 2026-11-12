@@ -59,6 +59,9 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         await pilot.press("r")
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
+        await pilot.press("q")
+        assert screen.query_one("#run-repo", Input).value == "q"
+        screen.query_one("#run-repo", Input).value = ""
         await pilot.press("enter")
         assert "Enter a checkout" in str(screen.query_one("#run-status", Static).render())
         assert not store.list_runs()
@@ -122,8 +125,8 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert started.is_set() and screen.running
-        await pilot.press("escape")
-        assert app.screen is screen
+        await pilot.press("escape", "q")
+        assert app.screen is screen and app.is_running
         assert "active" in str(screen.query_one("#run-status", Static).render())
         await pilot.press("ctrl+x")
         for _ in range(50):
