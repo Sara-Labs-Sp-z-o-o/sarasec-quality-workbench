@@ -72,10 +72,12 @@ class ModuleDraft:
             if registered is None:
                 raise ValueError("Plugin descriptor is unavailable")
             allowed = [mode.value for mode in registered.check.modes]
-            if current not in allowed:
-                raise ValueError("Current mode is not allowed by the plugin")
             config = proposed["plugin_checks"].setdefault(key, {"mode": current, "settings": {}})
-            config["mode"] = allowed[(allowed.index(current) + 1) % len(allowed)]
+            config["mode"] = (
+                allowed[(allowed.index(current) + 1) % len(allowed)]
+                if current in allowed
+                else "off"
+            )
         else:
             spec = MODULES_BY_KEY[key]
             allowed = [mode.value for mode in spec.allowed_modes]
@@ -84,9 +86,13 @@ class ModuleDraft:
                 allowed = [
                     mode for mode in allowed if mode in {m.value for m in registered.check.modes}
                 ]
-            if current not in allowed:
-                raise ValueError("Current mode is not allowed by the plugin")
-            new_mode = allowed[(allowed.index(current) + 1) % len(allowed)]
+            if not allowed:
+                raise ValueError("No mode is supported by both the module and plugin")
+            new_mode = (
+                allowed[(allowed.index(current) + 1) % len(allowed)]
+                if current in allowed
+                else "off"
+            )
             group = proposed["checks"].setdefault(spec.group, {})
             config = group.setdefault(spec.name, {"mode": current})
             config["mode"] = new_mode
