@@ -35,3 +35,30 @@ checks:
     resources: {timeout_s: 600, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: secrets_check.py}
+  - id: dependencies
+    title: Dependency vulnerabilities (OSV-Scanner CI report)
+    description: >-
+      Ingests an OSV-Scanner JSON report produced with --all-packages by the target's CI. The
+      packages listed are the coverage; a report that lists none is not a pass.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.dependencies]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of OSV-Scanner JSON reports.
+    applicability:
+      languages: [python, typescript]
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: dependencies_check.py}
