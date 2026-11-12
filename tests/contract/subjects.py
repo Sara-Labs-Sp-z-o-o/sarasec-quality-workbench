@@ -148,6 +148,49 @@ else:
 """
 
 
+class _Trufflehog(Subject):
+    def tool_script(
+        self,
+        files: int,
+        findings: Sequence[Found] = (),
+        *,
+        version: str | None = None,
+        leak_port: int | None = None,
+    ) -> str:
+        listed, prelude = _with_leak(findings, leak_port)
+        hits = [
+            json.dumps(
+                {
+                    "DetectorName": rule,
+                    "Verified": False,
+                    "SourceMetadata": {"Data": {"Filesystem": {"file": path, "line": line}}},
+                }
+            )
+            for rule, path, line in listed
+        ]
+        net = json.dumps(
+            {
+                "DetectorName": "NET1",
+                "Verified": False,
+                "SourceMetadata": {"Data": {"Filesystem": {"file": "a.py", "line": 1}}},
+            }
+        )
+        return f"""
+{prelude}
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("trufflehog {version or self.version}", file=sys.stderr)
+elif args[:1] == ["filesystem"]:
+    for hit in {hits!r}:
+        print(hit)
+    if REACHED:
+        print({net!r})
+    print('{{"msg": "finished scanning", "chunks": {files}}}', file=sys.stderr)
+else:
+    sys.exit(9)
+"""
+
+
 BUNDLE = _Ruff(
     name="bundle",
     plugin_id="org.sarasec.quality",
@@ -166,4 +209,13 @@ INDEPENDENT = _Synthlint(
     source=conformance.runnable_plugin(),
     version="2.0.0",
 )
-SUBJECTS = (BUNDLE, INDEPENDENT)
+SECURITY = _Trufflehog(
+    name="security-bundle",
+    plugin_id="org.sarasec.security",
+    check_id="secrets",
+    alias="security.secrets",
+    tool="trufflehog",
+    source=ROOT / "src" / "sarasec" / "bundle" / "security",
+    version="3.99.8",
+)
+SUBJECTS = (BUNDLE, SECURITY, INDEPENDENT)
