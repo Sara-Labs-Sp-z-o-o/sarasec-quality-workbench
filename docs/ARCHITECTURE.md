@@ -1,21 +1,21 @@
 # Architecture overview
 
-> **Stage:** planned contracts, not yet a claim of a working implementation. This document should evolve alongside tested code.
+> **Stage:** the planner, bounded runner, plugin registry, first-party quality bundle, CLI and portions of the TUI are implemented. Baselines, policy evaluation, agent exports and advisory integrations remain planned. The diagram includes those planned components; see [known limitations](../CONTRIBUTING.md#known-limitations-and-test-gaps) for current boundaries.
 
-SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. Python and TypeScript support is planned through a default plugin bundle, while independently distributed packs add other stacks.
+SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. The first-party bundle runs Ruff and mypy and ingests TypeScript, ESLint, test and coverage reports; other integrations remain planned.
 
 ## Pipeline
 
 ```mermaid
 flowchart LR
   T[Versioned target manifest] --> P[Planner]
-  P --> R[Bounded runner]
+  P --> R[Bounded runner · implemented]
   R --> Q[Quality plugins]
   R --> S[Security plugins]
   Q --> N[Normalized findings]
   S --> N
-  N --> B[Baseline matcher]
-  B --> G[Deterministic policy]
+  N --> B[Baseline matcher · planned]
+  B --> G[Deterministic policy · planned]
   G --> O[CLI, TUI, CI, agent briefs]
   A[Optional AI / PostHog] -. advisory only .-> N
 ```
@@ -26,7 +26,7 @@ flowchart LR
 |---|---|---|
 | Target registry/configuration | Typed target manifests, profiles, allowed contexts, module modes | Local UI overrides cannot silently alter approved CI policy |
 | Planner | Computes exact check plan and permissions | No implicit production network access |
-| Runner | Controls subprocesses, timeouts, concurrency and cancellation | Scanners cannot modify target source; artifacts are isolated |
+| Runner | Controls subprocesses, timeouts and cancellation; checks currently run sequentially | Scanners cannot modify target source; artifacts are isolated |
 | Plugin registry / default bundle | Registers bundled and optional independent check descriptors | The same host contract, permissions and policy apply to all plugins |
 | Quality plugins | Reuse target lint, type, test and coverage checks (Ruff, mypy and report ingestion for TypeScript, ESLint, tests and coverage are implemented); architecture/test-integrity checks are planned | Don't claim ESLint ran if the target's script only runs TypeScript |
 | Security plugins | Secrets, dependencies, SAST, container/IaC, authorized API/DAST checks | Active probes require synthetic targets and explicit scopes |

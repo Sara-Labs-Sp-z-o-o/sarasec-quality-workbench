@@ -5,13 +5,17 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status: early development (E-BPR02b).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. Local plugin packages can be validated, registered against a pinned content digest and, if they declare a Python entrypoint, run through the sandboxed bounded runner with strictly validated output and recorded provenance (see the [plugin standard](docs/PLUGIN_STANDARD.md) for what the sandbox does and does not enforce). **No scanner plugins ship yet**, so `sarasec run` still reports every enabled built-in module as `incomplete` rather than pretending a clean result. Policy evaluation of plugin findings is not implemented. The Textual shell can select registered targets and profiles. Baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
+> **Project status: early development.** SaraSec can validate manifests, register targets, preview plans, and run registered checks in a bounded runner with stored, redacted reports. A first-party quality bundle provides Ruff and mypy checks and ingests TypeScript, ESLint, test and coverage reports; it must be registered explicitly. The TUI supports target selection, session-only module drafts, plan preview and local runs. Policy evaluation, baselines, exports and live run progress are not implemented. Missing or unavailable checks are reported as incomplete. Scanner commands are refused where a supported sandbox is unavailable, including Windows. See the [bundle guide](docs/DEFAULT_BUNDLE.md) and [known limitations](CONTRIBUTING.md#known-limitations-and-test-gaps).
+
+![SaraSec modules screen with check modes](docs/assets/screenshots/02-modules.svg)
+
+*The modules screen for the synthetic demo target before bundle registration. Changes here are session-only.*
 
 ## Why SaraSec?
 
 AI-generated code can look plausible while introducing broken assumptions, weak tests, unsafe authorization, unnecessary complexity or subtle regressions. SaraSec is designed to give developers one reproducible place to verify that code **before it is merged**.
 
-The planned core coordinates verification, normalizes findings, compares them with an approved baseline and prepares evidence for a coding agent. Plugins integrate existing linters, type checkers, tests and security scanners. A default bundle will offer common checks; optional plugins will cover additional stacks. **SaraSec does not rewrite target code.**
+The planned core coordinates verification, normalizes findings, compares them with an approved baseline and prepares evidence for a coding agent. Plugins integrate existing linters, type checkers, tests and security scanners. The first-party bundle provides common quality checks; optional plugins can cover additional stacks. **SaraSec does not rewrite target code.**
 
 | Verify | Investigate | Control |
 |---|---|---|
@@ -36,7 +40,7 @@ flowchart TB
     X -.-> R
 ```
 
-The scan engine, CLI, CI integration and terminal dashboard share **one set of contracts and policy rules**. The TUI is an operator interface, not a separate service.
+This diagram includes planned baseline, policy, CI and export features. The implemented CLI and TUI share the planner, runner and plugin contracts; the TUI is an operator interface, not a separate service.
 
 ## Terminal experience
 
@@ -61,9 +65,11 @@ Every registered module can be configured independently. A local toggle does **n
 
 ## Screenshots
 
-**Actual TUI screenshots are pending capture.** The initial gallery will show: target selection, all-feature toggles, scan progress, baseline-aware findings, and a detailed agent-ready finding. Screenshots must come from real executions using a synthetic demo repository, not generated illustrations or private data.
+![SaraSec read-only plan preview showing checks and availability](docs/assets/screenshots/03-plan.svg)
 
-See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the corresponding screens are implemented, this section will contain embedded, captioned images from `docs/assets/screenshots/`.
+*The read-only plan preview before bundle registration; opening this screen does not run checks.*
+
+These captures are exported from the running Textual app. See the [capture and privacy checklist](docs/SCREENSHOTS.md).
 
 ## Quick start
 
@@ -79,7 +85,7 @@ uv run sarasec targets add examples/targets/demo/sarasec.yaml
 uv run sarasec targets list
 uv run sarasec plan --target demo-app --profile fast --dry-run
 uv run sarasec plan --target demo-app --profile standard --json
-uv run sarasec run --target demo-app --repo . --profile fast   # exits 2: no adapters yet
+uv run sarasec run --target demo-app --repo . --profile fast   # unavailable checks make the run incomplete
 uv run sarasec runs list
 uv run sarasec tui
 ```
@@ -105,7 +111,7 @@ uv run sarasec plugins bundle add
 
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
 
-In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The TUI can launch a local plan and show module results; detailed findings and live progress are not yet available.
+In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is not saved; it is used for plan previews and explicitly started local runs. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The TUI can launch a local plan and show module results; detailed findings and live progress are not yet available.
 
 Press `M` after selecting a target to preview its modules, registered plugin checks and integrations. Use `/` to filter, Tab to return to the list, and Space to cycle the selected mode. The Provider / status column shows which plugin supplies a check and whether it is available. An aliased check appears under its built-in name; if a profile explicitly selects the plugin ID as a separate check, that entry also appears. Select a plugin-backed check and press Enter to inspect its descriptor and edit its settings as a JSON object. Settings use the shared plugin validator. In the details screen, use Tab to move between the settings field and scrollable details. `D` shows a colored diff, `V` validates the draft, and `R` rolls back all session changes after confirmation. You can also press `R` from the diff screen. These edits exist only in the current session: they are not saved, do not change CI policy, and are discarded when leaving the screen. The plan preview uses the saved manifest, not the draft. Module configuration persistence is not implemented yet.
 
@@ -120,7 +126,7 @@ uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.m
 
 Exit codes: `0` complete and passed, `2` required checks incomplete or unavailable, `3` invalid configuration, `130` cancelled. Code `1` (policy blocked) arrives with the policy engine.
 
-Scanner binaries, a bundled demo scan and troubleshooting will be documented when the corresponding adapters ship.
+The demo manifest is synthetic. The bundle guide describes scanner prerequisites, report inputs, and limitations.
 
 ## Verification profiles
 
@@ -134,7 +140,7 @@ The `deep` profile does **not** by itself authorize network scanning. Dangerous 
 
 ## What blocks a pull request?
 
-SaraSec is **baseline-aware**: it blocks new or regressed violations under approved deterministic rules, rather than forcing an entire legacy codebase to be clean on day one. Existing issues remain visible. Scanner failures and missing tests are reported as **incomplete**, not passed. Critical-risk overrides require a deliberate, reviewed policy decision.
+The planned baseline-aware policy will block new or regressed violations under approved deterministic rules, rather than forcing an entire legacy codebase to be clean on day one. Baseline comparison and policy enforcement are not implemented yet. Scanner failures and missing tests are reported as **incomplete**, not passed. The intended policy will keep existing issues visible and require deliberate review for critical-risk overrides.
 
 AI recommendations and PostHog signals are advisory; they can be copied into an agent-ready brief, but are not trusted as proof of a vulnerability.
 
@@ -189,8 +195,17 @@ sarasec-quality-workbench/
 
 ## Roadmap and contribution
 
-The implementation starts with the CLI/configuration engine and bounded runner, followed by a minimal plugin host, a default bundle of scanner plugins and baseline-aware CI integration. The planned milestones verify bundled and independent plugin results across CLI, TUI and CI. More expensive testing, independently distributed plugins and AI assistance are optional add-ons with explicit safety controls. See the two engineering specifications for the full PR sequence.
+The CLI/configuration engine, bounded runner, plugin host and first quality bundle are implemented; baseline-aware policy and CI integration remain planned. The planned milestones verify bundled and independent plugin results across CLI, TUI and CI. More expensive testing, independently distributed plugins and AI assistance are optional add-ons with explicit safety controls. See the two engineering specifications for the full PR sequence.
 
 The detailed engineering implementation plans are maintained in a separate planning bundle and should be reviewed before publishing sensitive target-specific material. This is a **portfolio-first engineering tool** with reusable architecture. It is designed to be genuinely useful across repositories, without introducing premature SaaS billing, tenants or a promotional website.
 
 *SaraSec Quality Workbench — verify the change, then trust the merge.*
+
+## Contributors
+
+- **Victor** — project ideation, product direction, frontend and UX, and code review.
+- **Francis** — backend design and implementation, and code writing.
+
+## License
+
+The project is available under the [PolyForm Noncommercial License 1.0.0](LICENSE). It permits noncommercial use under its terms; uses outside its permitted purposes require a separate license. This is a source-available license, not an open-source license. Third-party dependencies remain under their own licenses.

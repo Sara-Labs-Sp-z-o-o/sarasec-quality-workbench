@@ -4,7 +4,7 @@ The repository's [root README](../README.md) is the landing page. This index kee
 
 ## Start here
 
-1. [Project overview and planned quick start](../README.md) — audience, scope, safety boundaries, and CLI examples.
+1. [Project overview and quick start](../README.md) — audience, scope, safety boundaries, and CLI examples.
 2. [Architecture overview](ARCHITECTURE.md) — scan pipeline, typed findings, policies, interfaces and trust boundaries.
 3. [Screenshot and demo protocol](SCREENSHOTS.md) — synthetic fixtures, privacy requirements, filenames and visual QA.
 4. [Contributing](../CONTRIBUTING.md) — review discipline and test expectations.

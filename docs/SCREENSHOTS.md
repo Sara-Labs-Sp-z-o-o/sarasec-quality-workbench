@@ -4,13 +4,13 @@
 
 ## Canonical gallery
 
-Capture these screens in `docs/assets/screenshots/` from a **running** build using a safe demonstration target:
+Capture these screens in `docs/assets/screenshots/` from a **running** build using a safe demonstration target. The current modules and plan images are Textual SVG exports from the synthetic demo; the remaining gallery entries are future targets:
 
 | Filename | UI scenario | Required visible information |
 |---|---|---|
 | `01-targets.png` | Target selection | Example repository, last run, status, available profiles |
-| `02-modules.png` | Module toggles | Quality/security categories, off/audit/gate states and availability |
-| `03-run.png` | Scan plan or active scan | Checks selected, status and progress, errors distinguished from findings |
+| `02-modules.svg` | Module toggles | Quality/security categories, off/audit/gate states and availability |
+| `03-plan.svg` | Scan plan or active scan | Checks selected, status and progress, errors distinguished from findings |
 | `04-findings.png` | Results and baseline comparison | New, existing and regressed issues; severity and filtering |
 | `05-finding-detail.png` | Agent-ready finding | Rule, source location, sanitized evidence and remediation verification instructions |
 
@@ -28,7 +28,7 @@ Do not add broken README image links before the corresponding images are committ
 1. Start the documented demo workflow using the current tagged version of the application.
 2. Set a consistent terminal size (approximately 120×36 or wider as needed), readable font size and a calm high-contrast theme.
 3. Navigate using the same shortcuts documented in the README and Help screen.
-4. Capture the **actual window** as PNG, tightly cropped without cutting text or hiding important context. Textual-native SVG capture may also be retained as a source asset if supported by the implemented renderer.
+4. Capture the **actual window** or export the running Textual screen as SVG, without cutting text or hiding important context. A PNG can be used when it improves rendering.
 5. Check that every image is legible at the rendered width used on GitHub. Aim for modest file sizes without losing readable terminal text.
 6. Scrub personal names, absolute home paths, access tokens, API keys, provider credentials, live URLs, session identifiers and all private source or user content.
 7. Review every captured screen manually; confirm that statuses, module names and actions match the current UI.
