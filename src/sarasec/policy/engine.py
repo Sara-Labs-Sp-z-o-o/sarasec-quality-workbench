@@ -88,13 +88,15 @@ def _ref(module: str, f: Finding) -> FindingRef:
     )
 
 
-def _block_reason(f: Finding, legacy_needs_approval: bool, below_threshold: bool) -> str | None:
+def _block_reason(
+    f: Finding, legacy_needs_approval: bool, below_threshold: bool, regression: str | None
+) -> str | None:
     if below_threshold:
         return None
     if f.baseline_relation is BaselineRelation.NEW:
         return "new finding at or above the gate threshold"
     if f.baseline_relation is BaselineRelation.REGRESSED:
-        return "finding regressed to a higher severity than the baseline"
+        return f"finding regressed against the baseline ({regression or 'worse than before'})"
     if (
         f.baseline_relation is BaselineRelation.EXISTING
         and f.severity is Severity.CRITICAL
@@ -110,6 +112,7 @@ def _evaluate_gate(
     active: tuple[Waiver, ...],
     uses: Counter[str],
     uncompared: Mapping[str, str],
+    regressions: Mapping[tuple[str, str], str],
 ) -> tuple[list[Violation], list[WaivedFinding], list[FindingRef], list[str]]:
     threshold = manifest.policy.threshold_for(module.key)
     legacy = manifest.policy.critical_legacy_policy == "explicit_approval_required"
@@ -141,7 +144,7 @@ def _evaluate_gate(
             if not below:
                 unclassified += 1
             continue
-        why = _block_reason(f, legacy, below)
+        why = _block_reason(f, legacy, below, regressions.get((module.key, f.fingerprint)))
         if why is not None:
             blocking.append(Violation(**_ref(module.key, f).model_dump(), reason=why))
     reasons: list[str] = []
@@ -187,7 +190,9 @@ def evaluate(
             )
         if module.mode != Mode.GATE.value or module.status is not ModuleStatus.FINDINGS:
             continue
-        b, w, r, why = _evaluate_gate(module, manifest, active, uses, uncompared)
+        b, w, r, why = _evaluate_gate(
+            module, manifest, active, uses, uncompared, comparison.regressions
+        )
         blocking += b
         waived += w
         review += r

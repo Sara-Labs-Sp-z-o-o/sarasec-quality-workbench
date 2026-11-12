@@ -40,6 +40,7 @@ def finding(
     verification: VerificationStatus = VerificationStatus.VERIFIED,
     engine: str = "ruff",
     relation: BaselineRelation = BaselineRelation.UNCLASSIFIED,
+    occurrences: int = 1,
 ) -> Finding:
     return Finding(
         finding_id=f"F-{fp}",
@@ -61,7 +62,10 @@ def finding(
         last_seen=STAMP,
         baseline_relation=relation,
         verification_status=verification,
-        provenance=(),
+        provenance=tuple(
+            {"engine": engine, "source_diagnostic_id": None, "line": line + i}
+            for i in range(occurrences)
+        ),
     )
 
 
@@ -137,6 +141,7 @@ def record(
 
 def sealed(run: RunRecord) -> RunRecord:
     """The record with a report digest that matches its content, as a real run carries."""
-    from sarasec.core.runner import recompute_report_digest
+    from sarasec.core.runner import compute_seal, recompute_report_digest
 
-    return run.model_copy(update={"report_digest": recompute_report_digest(run)})
+    digested = run.model_copy(update={"report_digest": recompute_report_digest(run)})
+    return digested.model_copy(update={"integrity": compute_seal(digested)})

@@ -9,7 +9,7 @@ configuration change is never allowed to turn existing debt into "new" or hide a
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sarasec.findings.models import (
     BaselineRelation,
@@ -40,6 +40,8 @@ class Comparison:
     record: RunRecord
     modules: tuple[ModuleComparison, ...]
     resolved: tuple[ResolvedFinding, ...]
+    # Why a finding counts as regressed, keyed by (module key, fingerprint).
+    regressions: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def incompatible(self) -> tuple[ModuleComparison, ...]:
         return tuple(m for m in self.modules if not m.compatible)
@@ -72,24 +74,40 @@ def _order(finding: Finding) -> tuple[str, int, str]:
     return (finding.path, finding.span.line_start if finding.span else 0, finding.fingerprint)
 
 
-def _relation(head: Finding, base: Finding) -> BaselineRelation:
+def occurrences(finding: Finding) -> int:
+    """How many places the tool reported this finding. Normalization merges findings with the
+    same engine, rule, path and message into one fingerprint and keeps each place as a
+    provenance entry, so the count is the number of such entries."""
+    return max(1, len(finding.provenance))
+
+
+def _relation(head: Finding, base: Finding) -> tuple[BaselineRelation, str | None]:
     if head.severity.rank > base.severity.rank:
-        return BaselineRelation.REGRESSED
-    return BaselineRelation.EXISTING
+        return (
+            BaselineRelation.REGRESSED,
+            f"severity rose from {base.severity.value} to {head.severity.value}",
+        )
+    if occurrences(head) > occurrences(base):
+        return (
+            BaselineRelation.REGRESSED,
+            f"occurrences rose from {occurrences(base)} to {occurrences(head)}",
+        )
+    return BaselineRelation.EXISTING, None
 
 
 def _compare_findings(
     head: tuple[Finding, ...], base: tuple[Finding, ...], renames: Mapping[str, str]
-) -> tuple[tuple[Finding, ...], tuple[Finding, ...]]:
-    """Return the head findings with relations set, and the base findings with no counterpart."""
+) -> tuple[tuple[Finding, ...], tuple[Finding, ...], dict[str, str]]:
+    """Return the head findings with relations set, the base findings with no counterpart and
+    the reason each regression is one (keyed by fingerprint)."""
     base_by_fingerprint = {f.fingerprint: f for f in base}
     matched: set[str] = set()
-    relations: dict[str, tuple[BaselineRelation, Finding | None]] = {}
+    relations: dict[str, tuple[BaselineRelation, str | None]] = {}
     for finding in head:
         counterpart = base_by_fingerprint.get(finding.fingerprint)
         if counterpart is not None:
             matched.add(counterpart.fingerprint)
-            relations[finding.fingerprint] = (_relation(finding, counterpart), counterpart)
+            relations[finding.fingerprint] = _relation(finding, counterpart)
 
     free_base = sorted((f for f in base if f.fingerprint not in matched), key=_order)
     for finding in sorted((f for f in head if f.fingerprint not in relations), key=_order):
@@ -112,12 +130,13 @@ def _compare_findings(
         else:
             free_base.remove(pair)
             matched.add(pair.fingerprint)
-            relations[finding.fingerprint] = (_relation(finding, pair), pair)
+            relations[finding.fingerprint] = _relation(finding, pair)
 
     classified = tuple(
         f.model_copy(update={"baseline_relation": relations[f.fingerprint][0]}) for f in head
     )
-    return classified, tuple(f for f in base if f.fingerprint not in matched)
+    reasons = {fp: why for fp, (_, why) in relations.items() if why}
+    return classified, tuple(f for f in base if f.fingerprint not in matched), reasons
 
 
 def classify(
@@ -138,6 +157,7 @@ def classify(
     modules: list[ModuleResult] = []
     comparisons: list[ModuleComparison] = []
     resolved: list[ResolvedFinding] = []
+    regressions: dict[tuple[str, str], str] = {}
     for module in head.modules:
         if not module.findings and module.status not in _COMPARABLE:
             comparisons.append(ModuleComparison(module.key, False, "module did not complete"))
@@ -153,7 +173,10 @@ def classify(
             modules.append(module)
             continue
         base_module = base_modules[module.key]
-        classified, gone = _compare_findings(module.findings, base_module.findings, renames or {})
+        classified, gone, why_regressed = _compare_findings(
+            module.findings, base_module.findings, renames or {}
+        )
+        regressions.update({(module.key, fp): why for fp, why in why_regressed.items()})
         modules.append(module.model_copy(update={"findings": classified}))
         comparisons.append(ModuleComparison(module.key, True))
         if module.status in _COMPARABLE:
@@ -162,4 +185,5 @@ def classify(
         record=head.model_copy(update={"modules": tuple(modules)}),
         modules=tuple(comparisons),
         resolved=tuple(resolved),
+        regressions=regressions,
     )

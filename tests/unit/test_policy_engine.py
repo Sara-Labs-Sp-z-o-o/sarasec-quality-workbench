@@ -328,3 +328,20 @@ def test_exit_codes_follow_the_spec() -> None:
     assert exit_code(RunStatus.FAILED_TO_START) == 3
     assert exit_code(RunStatus.CANCELLED) == 130
     assert exit_code(RunStatus.RUNNING) != 0
+
+
+def test_an_added_occurrence_blocks_and_the_verdict_says_why() -> None:
+    out = run(
+        head_of(finding("x", occurrences=2)),
+        baseline_of(finding("x", occurrences=1)),
+    )
+    assert out.status is RunStatus.POLICY_FAILED and out.verdict
+    assert "occurrences rose from 1 to 2" in out.verdict.blocking[0].reason
+
+
+def test_a_severity_regression_names_the_severities() -> None:
+    out = run(
+        head_of(finding("x", severity=Severity.HIGH)),
+        baseline_of(finding("x", severity=Severity.LOW)),
+    )
+    assert out.verdict and "severity rose from low to high" in out.verdict.blocking[0].reason

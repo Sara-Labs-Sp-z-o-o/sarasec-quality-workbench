@@ -184,3 +184,54 @@ def test_parse_renames_reads_only_rename_lines() -> None:
 def test_parse_renames_never_returns_unsafe_paths() -> None:
     mapping = parse_renames("R100\tsrc/a.py\t/etc/passwd\nR100\t/abs/a.py\tsrc/b.py\n")
     assert mapping == {}
+
+
+def test_an_added_occurrence_of_a_known_finding_is_a_regression() -> None:
+    base = record(module(findings=(finding("x", occurrences=1),)))
+    head = record(module(findings=(finding("x", occurrences=2),)))
+    result = classify(head, base)
+    assert relations(result) == {"F-x": REGRESSED}
+    assert "occurrences rose from 1 to 2" in next(iter(result.regressions.values()))
+
+
+def test_moved_or_removed_occurrences_do_not_regress() -> None:
+    base = record(module(findings=(finding("x", occurrences=2, line=3),)))
+    assert relations(
+        classify(record(module(findings=(finding("x", occurrences=2, line=90),))), base)
+    ) == {"F-x": EXISTING}
+    assert relations(classify(record(module(findings=(finding("x", occurrences=1),))), base)) == {
+        "F-x": EXISTING
+    }
+
+
+def test_an_added_occurrence_follows_a_rename_too() -> None:
+    base = record(module(findings=(finding("old", path="src/old.py", occurrences=1),)))
+    head = record(module(findings=(finding("new", path="src/new.py", occurrences=2),)))
+    result = classify(head, base, renames={"src/new.py": "src/old.py"})
+    assert relations(result) == {"F-new": REGRESSED}
+
+
+def test_real_normalization_keeps_every_occurrence_for_comparison() -> None:
+    from sarasec.findings.models import Confidence, RawFinding, Span
+    from sarasec.findings.normalizer import normalize_findings
+
+    def scan(*lines: int):  # type: ignore[no-untyped-def]
+        raw = [
+            RawFinding(
+                rule_id="E501",
+                category="lint",
+                severity=Severity.MEDIUM,
+                confidence=Confidence.HIGH,
+                path="src/a.py",
+                message="line too long",
+                span=Span(line_start=n),
+            )
+            for n in lines
+        ]
+        found = tuple(normalize_findings(raw, engine="ruff", engine_version="1.0", seen_at="t"))
+        return record(module(findings=found))
+
+    before, after = scan(3), scan(3, 40)
+    assert len(before.findings) == 1 and len(after.findings) == 1, "merged into one fingerprint"
+    assert relations(classify(after, before)) == {after.findings[0].finding_id: REGRESSED}
+    assert relations(classify(scan(10), before)) == {before.findings[0].finding_id: EXISTING}
