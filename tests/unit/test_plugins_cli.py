@@ -39,6 +39,9 @@ def test_add_dry_run_list_show_remove(tmp_path: Path) -> None:
 
     r = runner.invoke(app, ["plugins", "add", str(pkg), "--digest", digest])
     assert r.exit_code == 0 and "register: org.example.sample 1.0.0" in r.output
+    listing = runner.invoke(app, ["plugins", "list"]).output.rstrip("\n")
+    assert listing == "org.example.sample\t1.0.0\tavailable\tchecks=3", "columns stay tab-separated"
+    assert "\ufffd" not in listing
     rows = json.loads(runner.invoke(app, ["plugins", "list", "--json"]).output)
     assert rows[0]["plugin_id"] == "org.example.sample"
     assert rows[0]["availability"] == "available"
@@ -143,3 +146,14 @@ def test_config_refuses_a_package_that_changed_since_registration(tmp_path: Path
     r = runner.invoke(app, ["plugins", "config", "org.example.sample/lint"])
     assert r.exit_code == 3
     assert "digest_mismatch" in r.output and "cannot be verified" in r.output
+
+
+def test_row_keeps_its_own_tabs_but_neutralizes_hostile_field_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from sarasec.cli.plugins import _row
+
+    _row("id\x1b[31m", "1.0\t0", "available", note="  (a\nb\u202eevil)")
+    out = capsys.readouterr().out
+    assert out == "id\ufffd[31m\t1.0\ufffd0\tavailable  (a\ufffdb\ufffdevil)\n"
+    assert out.count("\t") == 2, "only the separators the command wrote"
