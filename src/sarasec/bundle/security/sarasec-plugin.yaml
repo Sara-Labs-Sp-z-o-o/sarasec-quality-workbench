@@ -62,3 +62,33 @@ checks:
     resources: {timeout_s: 60, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: dependencies_check.py}
+  - id: sast
+    title: Static analysis (Semgrep, SaraSec rule pack)
+    description: >-
+      Runs Semgrep offline with the rule pack shipped in this package. No registry rules are
+      fetched and source lines are not copied into findings. The files scanned are the coverage.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.sast]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx"]
+    tools:
+      - {name: semgrep}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: sast_check.py}
