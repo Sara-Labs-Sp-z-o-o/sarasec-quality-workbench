@@ -331,3 +331,131 @@ def test_no_drift_is_the_control(bench: Bench, subject: Subject) -> None:
     assert not record.verdict.baseline.uncompared  # type: ignore[union-attr]
 
 
+# ---- install, upgrade, removal and incompatible versions --------------------------------
+
+
+@each
+def test_upgrade_downgrade_and_removal_return_the_core_to_incomplete(
+    bench: Bench, subject: Subject
+) -> None:
+    manifest = bench.manifest(subject)
+    bench.tool(subject, files=2)
+    first = bench.install(subject)
+    digest_v1 = bench.plan(manifest)["plan_digest"]
+
+    second = bench.install(subject, version="1.1.0")
+    digest_v2 = bench.plan(manifest)["plan_digest"]
+    assert digest_v2 != digest_v1, "another plugin build is another plan"
+    assert only(bench.run(manifest)[1]).plugin.plugin_version == "1.1.0"  # type: ignore[union-attr]
+
+    refused = bench.cli("plugins", "add", str(first), "--digest", package_digest(first))
+    assert refused.exit_code == 3, "a duplicate plugin id needs an explicit --upgrade"
+    assert bench.add(first, "--upgrade").exit_code == 0
+    assert bench.plan(manifest)["plan_digest"] == digest_v1, (
+        "reinstalling the same bytes restores the plan"
+    )
+    assert second.is_dir()
+
+    assert bench.cli("plugins", "remove", subject.plugin_id).exit_code == 0
+    code, record = bench.run(manifest)
+    assert (code, record.status, only(record).status) == (
+        2,
+        RunStatus.INCOMPLETE,
+        ModuleStatus.INCOMPLETE,
+    )
+    assert first.is_dir(), "removal unregisters; package files stay"
+
+
+@each
+def test_a_package_changed_after_registration_is_not_run(bench: Bench, subject: Subject) -> None:
+    manifest = bench.manifest(subject)
+    bench.tool(subject, files=2)
+    package = bench.install(subject)
+    (package / "README.md").write_text("tampered\n")
+    code, record = bench.run(manifest)
+    assert (code, only(record).status) == (2, ModuleStatus.INCOMPLETE)
+    assert "digest_mismatch" in (only(record).reason or "")
+
+
+@each
+def test_an_incompatible_host_api_is_refused_and_the_core_still_works(
+    bench: Bench, subject: Subject
+) -> None:
+    manifest = bench.manifest(subject)
+    future = subject.copy(bench.root / "future", min_minor=99)
+    result = bench.add(future)
+    assert result.exit_code == 3 and "host API" in result.output
+    assert bench.cli("plugins", "list").output.strip() == "no plugins registered"
+    code, record = bench.run(manifest)
+    assert (code, only(record).status) == (2, ModuleStatus.INCOMPLETE)
+    assert bench.cli("plan", "--manifest", str(manifest)).exit_code == 0
+
+
+# ---- missing tools, partial coverage and failures ---------------------------------------
+
+
+@each
+def test_a_missing_tool_is_incomplete(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    code, record = bench.run(bench.manifest(subject))
+    module = only(record)
+    assert module.status is ModuleStatus.INCOMPLETE and "required tool not found" in (
+        module.reason or ""
+    )
+    assert (code, record.status) == (2, RunStatus.INCOMPLETE)
+
+
+@each
+def test_a_tool_that_scanned_nothing_is_not_a_pass(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    bench.tool(subject, files=0)
+    code, record = bench.run(bench.manifest(subject))
+    assert only(record).status is ModuleStatus.INCOMPLETE
+    assert (code, record.status) == (2, RunStatus.INCOMPLETE)
+
+
+@each
+def test_a_crashing_tool_is_an_error_not_a_pass(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    path = bench.bin / subject.tool
+    path.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(7)\n")
+    path.chmod(0o755)
+    code, record = bench.run(bench.manifest(subject))
+    assert only(record).status is ModuleStatus.ERROR
+    assert (code, record.status) == (2, RunStatus.INCOMPLETE)
+
+
+@each
+def test_hostile_settings_are_a_configuration_error(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    bench.tool(subject, files=2)
+    manifest = bench.manifest(subject, settings={"paths": ["a.py"], "shell": "rm -rf /"})
+    result = bench.cli("run", "--manifest", str(manifest), "--repo", str(bench.repo))
+    assert result.exit_code == 3 and "unknown setting" in result.output
+
+
+@each
+def test_the_checkout_is_never_modified(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    bench.tool(subject, files=2, findings=WORSE)
+    before = tree(bench.repo)
+    bench.run(bench.manifest(subject, mode="audit"))
+    assert tree(bench.repo) == before
+
+
+def test_a_partial_run_keeps_what_completed(bench: Bench) -> None:
+    """One plugin's missing tool must not hide another plugin's verified result."""
+    for subject in (BUNDLE, INDEPENDENT):
+        bench.install(subject)
+    bench.tool(BUNDLE, files=2, findings=DEBT)  # synthlint is deliberately absent
+    code, record = bench.run(bench.manifest(BUNDLE, INDEPENDENT, mode="audit"))
+    by_key = {m.key: m for m in record.modules}
+    assert by_key[BUNDLE.alias].status is ModuleStatus.FINDINGS
+    assert by_key[INDEPENDENT.alias].status is ModuleStatus.INCOMPLETE
+    assert (code, record.status) == (2, RunStatus.INCOMPLETE)
+    assert {m.plugin.plugin_id for m in record.modules if m.plugin} == {
+        BUNDLE.plugin_id,
+        INDEPENDENT.plugin_id,
+    }
+
+
