@@ -105,12 +105,20 @@ def parse_report(artifact: Artifact, root: str) -> tuple[list[dict[str, Any]], i
                 raise CheckError(f"OSV report {artifact.path}: a package has no name or version")
             packages += 1
             name, version = package["name"], package["version"]
-            vulns = {
-                v["id"]: v
-                for v in _list(entry.get("vulnerabilities"), "vulnerabilities")
-                if isinstance(v, dict) and isinstance(v.get("id"), str)
-            }
-            groups = [g for g in _list(entry.get("groups"), "groups") if isinstance(g, dict)]
+            vulns: dict[str, dict[str, Any]] = {}
+            for v in _list(entry.get("vulnerabilities"), "vulnerabilities"):
+                # A dropped entry would leave a package counted as analyzed and clean.
+                if not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]:
+                    raise CheckError(
+                        f"OSV report {artifact.path}: a vulnerability of {_bundle.clean(name, 64)} "
+                        "has no advisory id"
+                    )
+                vulns[v["id"]] = v
+            groups = []
+            for g in _list(entry.get("groups"), "groups"):
+                if not isinstance(g, dict):
+                    raise CheckError(f"OSV report {artifact.path}: a group is not an object")
+                groups.append(g)
             seen: set[str] = set()
             batches: list[tuple[list[str], object]] = []
             for group in groups:

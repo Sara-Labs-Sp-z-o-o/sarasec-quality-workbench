@@ -130,6 +130,23 @@ def test_other_shapes_are_refused(raw: bytes) -> None:
         dependencies_check.parse_report(artifact(raw), "/nowhere")
 
 
+@pytest.mark.parametrize(
+    "bad", [{"summary": "no id"}, {"id": ""}, {"id": 7}, "PYSEC-1", None], ids=repr
+)
+def test_a_malformed_vulnerability_is_refused_not_dropped(bad: Any) -> None:
+    pkg = package("libfoo", "1.0.0", [vuln("OSV-S-1")])
+    pkg["vulnerabilities"].append(bad)
+    with pytest.raises(CheckError, match="no advisory id"):
+        dependencies_check.parse_report(artifact(report(pkg)), "/nowhere")
+
+
+def test_a_malformed_group_is_refused() -> None:
+    pkg = package("libfoo", "1.0.0", [vuln("OSV-S-1")])
+    pkg["groups"] = ["OSV-S-1"]
+    with pytest.raises(CheckError, match="group"):
+        dependencies_check.parse_report(artifact(report(pkg)), "/nowhere")
+
+
 # ---- through the host ------------------------------------------------------------------
 
 
@@ -189,6 +206,18 @@ def test_a_missing_report_is_incomplete_and_keeps_what_was_read(tmp_path: Path, 
     config = {"reports": ["reports/osv.json", "reports/missing.json"]}
     module = module_of(run_key(tmp_path, repo, "security.dependencies", config))
     assert module.status is ModuleStatus.INCOMPLETE and len(module.findings) == 1
+
+
+@POSIX
+def test_a_package_with_a_malformed_vulnerability_never_passes_through_the_host(
+    tmp_path: Path, repo: Path
+) -> None:
+    pkg = package("libfoo", "1.0.0", [vuln("OSV-S-1")])
+    pkg["vulnerabilities"] = [{"summary": "an advisory with no id"}]
+    write(repo, report(pkg))
+    record = run_key(tmp_path, repo, "security.dependencies", CONFIG)
+    assert module_of(record).status is ModuleStatus.ERROR
+    assert record.status is not RunStatus.PASSED
 
 
 @POSIX
