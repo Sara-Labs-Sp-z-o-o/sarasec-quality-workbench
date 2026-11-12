@@ -120,7 +120,7 @@ uv run sarasec findings list --target demo-app --new-only
 **Baseline, policy and exports:**
 
 ```bash
-uv run sarasec run --manifest base/sarasec.yaml --repo head --baseline base-report.json --base BASE_SHA --head HEAD_SHA
+uv run sarasec run --manifest base/sarasec.yaml --repo head --baseline base-report.json --base BASE_SHA --head HEAD_SHA --diff changes.diff
 uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.md
 uv run sarasec export --run-id RUN_ID --format agent-json --out ./reports/fix-brief.json
 ```

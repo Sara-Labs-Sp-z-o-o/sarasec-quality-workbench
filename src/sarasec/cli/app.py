@@ -11,7 +11,7 @@ from typing import Annotated
 import typer
 
 from sarasec import __version__
-from sarasec.baseline import MAX_RENAME_BYTES, parse_renames
+from sarasec.baseline import MAX_DIFF_BYTES, MAX_RENAME_BYTES, LineMap, parse_diff, parse_renames
 from sarasec.baseline.load import BaselineError, check_target, load_baseline_file, verified
 from sarasec.cli.plugins import plugins_app
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
@@ -220,6 +220,12 @@ def run(
         Path | None,
         typer.Option(help="Output of `git diff --name-status -M BASE HEAD`, to follow renames."),
     ] = None,
+    diff: Annotated[
+        Path | None,
+        typer.Option(
+            help="Output of `git diff -U0 -M BASE HEAD`: tells a moved occurrence from a new one."
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON report.")] = False,
 ) -> None:
     """Execute a plan against a checkout, apply the policy and store the report.
@@ -236,6 +242,9 @@ def run(
         if base_report is not None:
             check_target(base_report, loaded.manifest.target.id, loaded.manifest.target.repository)
         rename_map = _load_renames(renames)
+        line_map = _load_diff(diff)
+        if line_map is not None:
+            rename_map = {**line_map.renames, **rename_map}
         registry = _registry(store)
         plan_ = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
         store.recover_interrupted()
@@ -261,6 +270,7 @@ def run(
                 baseline=base_report,
                 baseline_source=base_source,
                 renames=rename_map,
+                lines=line_map,
             )
             store.save_run(record)
     except (PlanError, StoreError, BaselineError) as exc:
@@ -297,6 +307,17 @@ def _load_baseline(store: Store, value: str | None) -> tuple[RunRecord | None, s
     if stored is None:
         raise BaselineError(f"baseline {value!r} is neither a readable file nor a stored run id")
     return verified(stored), f"run {value}"
+
+
+def _load_diff(path: Path | None) -> LineMap | None:
+    if path is None:
+        return None
+    try:
+        if path.stat().st_size > MAX_DIFF_BYTES:
+            raise BaselineError(f"diff is larger than {MAX_DIFF_BYTES} bytes")
+        return parse_diff(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError as exc:
+        raise BaselineError(f"cannot read diff: {exc.strerror}: {path}") from exc
 
 
 def _load_renames(path: Path | None) -> dict[str, str]:

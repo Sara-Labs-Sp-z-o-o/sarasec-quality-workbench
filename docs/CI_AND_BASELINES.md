@@ -8,7 +8,7 @@
 flowchart LR
     S[Scan head] --> C[Classify against baseline]
     B[Baseline report of the base revision] --> C
-    R[Rename list from git] --> C
+    R[Line diff from git] --> C
     C --> P[Policy: thresholds + waivers]
     P --> V[Verdict + exit code]
     V --> E[Exports: JSON, Markdown, SARIF, agent brief, summary]
@@ -36,7 +36,7 @@ A proven violation wins over incompleteness: when both exist the run is `policy_
 sarasec run --manifest base/sarasec.yaml --repo base --head "$BASE_SHA" --json > base-report.json
 sarasec run --manifest base/sarasec.yaml --repo head \
   --baseline base-report.json --base "$BASE_SHA" --head "$HEAD_SHA" \
-  --renames renames.txt        # git diff --name-status -M BASE HEAD
+  --diff changes.diff          # git diff -U0 -M BASE HEAD
 ```
 
 `--baseline` takes an exported JSON report or the id of a stored run. A baseline is accepted only if all of this holds:
@@ -56,7 +56,21 @@ Each module is compared on its own. Its base result must have completed with ana
 
 ### Matching
 
-Findings are matched by fingerprint, which does not include line numbers, so moving code within a file keeps its identity. A finding whose severity is higher than the baseline's is `regressed`. So is a finding with more occurrences than in the baseline: the normalizer merges findings with the same engine, rule, path and message into one fingerprint and keeps each location, so a second occurrence of a known finding in the same file is counted, and the verdict says "occurrences rose from 1 to 2". Moving occurrences within a file does not change the count. With `--renames`, a finding in a renamed file is matched to the base finding in the old path with the same rule, symbol and message; each base finding is claimed at most once. Paths git quotes because of unusual characters are ignored, which can only make a verdict stricter.
+Findings are matched by fingerprint, which does not include line numbers, so moving code keeps its identity. A finding whose severity is higher than the baseline's is `regressed`.
+
+The normalizer merges findings with the same engine, rule, path and message into one fingerprint and keeps each location, so a finding can have several *occurrences*. They are compared too:
+
+| Supplied | Rule |
+|---|---|
+| any | more occurrences than the baseline: `regressed` ("occurrences rose from 1 to 2") |
+| `--diff` from `git diff -U0 -M BASE HEAD` | every head occurrence must sit on an **unchanged** baseline line, mapped through the diff. An occurrence on an edited line, or one that replaced another, is `regressed`, even when the count is equal. |
+| no diff, one occurrence | allowed to move: it is the same finding at another line |
+| no diff, several occurrences | they must have shifted together by one offset; anything else is `regressed`, because a replacement cannot be ruled out |
+| a diff that could not be read reliably (git quoted a path) | treated as no diff |
+
+The line diff also supplies renames, so a finding in a moved file stays attached to its debt; `--renames FILE` (`git diff --name-status -M`) still works on its own. A renamed file's findings are matched to the base findings of the old path with the same rule, symbol and message, each base finding at most once. Without any rename information a moved file's findings are `new`. Paths git quotes because of unusual characters cannot be mapped, which can only make a verdict stricter.
+
+Because only unchanged lines count as existing, an offending line you edit but leave violating counts as a regression: fix it or accept it with a waiver. This is the usual "no new violations on changed code" reading.
 
 ## Policy
 
@@ -99,7 +113,7 @@ waivers:
     expires: 2026-03-10
 ```
 
-A waiver names one finding (`fingerprint`) or one rule together with a path glob. It always has an approver, a reason, a creation date and an expiry at most 180 days later; a glob must contain at least one literal path segment, so a blanket ignore cannot be written. `*` and `?` stay within a path segment, `**` crosses directories. A waiver is in force from `created` to `expires` inclusive. Outside that window it is reported as `not_yet_valid` or `expired` and accepts nothing; one that matches nothing is reported `unused` so stale entries are visible. An invalid waiver is an invalid manifest (exit `3`).
+A waiver names one finding (`fingerprint`) or one rule together with a path glob. A fingerprint waiver approves the finding **as reviewed**: one occurrence unless `occurrences: N` says otherwise. If the finding later has more occurrences, the waiver no longer covers it, the verdict reports the waiver as `exceeded`, and the change needs a new approval (raise `occurrences` in a reviewed manifest change). Rule and path waivers cover the whole class within their glob. A waiver does not pin severity. It always has an approver, a reason, a creation date and an expiry at most 180 days later; a glob must contain at least one literal path segment, so a blanket ignore cannot be written. `*` and `?` stay within a path segment, `**` crosses directories. A waiver is in force from `created` to `expires` inclusive. Outside that window it is reported as `not_yet_valid` or `expired` and accepts nothing; one that matches nothing is reported `unused` so stale entries are visible. An invalid waiver is an invalid manifest (exit `3`).
 
 Waivers live in the manifest, so **the manifest that decides a run must come from a revision the author of the change does not control**. In a pull request workflow, read it from the base revision and require review for changes to it. The example does this. The verdict records the policy digest, which covers thresholds and waivers.
 
@@ -130,7 +144,8 @@ Exports decide nothing; they read the stored verdict. Text that originates in fi
 
 - The baseline is a report produced by a job you control. SaraSec verifies it is intact and describes the base revision, not who made it.
 - A baseline must come from compatible tools. After upgrading a scanner, a plugin or a plugin's settings, the first run against an older baseline is `incomplete` until the baseline is regenerated.
-- Rename mapping needs the git rename list; without it a moved file's findings are `new`.
+- Without `--diff`, one occurrence that is replaced by a textually identical finding elsewhere in the same file cannot be told from a move. Supply the line diff (the example does) to close that. The fingerprint is not built from source text, because the bundled checks report none.
+- Rename mapping needs the git diff or rename list; without it a moved file's findings are `new`.
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
 - Policy does not yet consume branch coverage, changed-line coverage or flaky-test history.
 - No GitHub check runs or inline annotations are published, and `findings list` is not implemented.

@@ -47,7 +47,11 @@ def test_the_pull_request_scan_uses_the_baseline_and_fails_the_job_on_its_exit_c
     workflow: dict[Any, Any],
 ) -> None:
     scan = next(s for s in steps(workflow) if "--baseline" in s.get("run", ""))
-    assert "--base " in scan["run"] and "--renames" in scan["run"]
+    assert (
+        "--base " in scan["run"]
+        and "--diff changes.diff" in scan["run"]
+        and "-U0 -M" in scan["run"]
+    )
     assert "set +e" not in scan["run"] and "|| true" not in scan["run"]
 
 

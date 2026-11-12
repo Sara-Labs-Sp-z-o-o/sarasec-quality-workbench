@@ -34,6 +34,7 @@ class Scanner:
     findings: tuple[str, ...] = ()
     version = "1.0"
     path = "src/a.py"
+    line = 1
 
     def run(self, ctx: AdapterContext) -> AdapterResult:
         raw = tuple(
@@ -44,7 +45,7 @@ class Scanner:
                 confidence=Confidence.HIGH,
                 path=self.path,
                 message=f"problem {name}",
-                span=Span(line_start=1),
+                span=Span(line_start=self.line),
                 context=name,
             )
             for name in self.findings
@@ -54,7 +55,9 @@ class Scanner:
 
 @pytest.fixture
 def scan(monkeypatch: pytest.MonkeyPatch) -> type[Scanner]:
-    scanner = type("S", (Scanner,), {"findings": (), "version": "1.0", "path": "src/a.py"})
+    scanner = type(
+        "S", (Scanner,), {"findings": (), "version": "1.0", "path": "src/a.py", "line": 1}
+    )
     monkeypatch.setattr(cli, "default_adapters", lambda: {"quality.ruff": scanner()})
     return scanner
 
@@ -337,3 +340,54 @@ class TestGithubSummary:
             app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--head", HEAD]
         )
         assert result.exit_code == 2 and "could not write the GitHub job summary" in result.output
+
+
+class TestLineDiff:
+    def base(self, scan, manifest, repo, tmp_path) -> Path:  # type: ignore[no-untyped-def]
+        scan.findings = ("E1",)
+        return export(tmp_path, invoke(manifest, repo, "--head", BASE).output)
+
+    def args(self, base: Path, *extra: str) -> tuple[str, ...]:
+        return ("--baseline", str(base), "--base", BASE, "--head", HEAD, *extra)
+
+    def test_an_occurrence_that_moved_onto_a_changed_line_blocks_only_with_the_diff(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path
+    ) -> None:
+        base = self.base(scan, manifest, repo, tmp_path)
+        scan.line = 40
+        assert invoke(manifest, repo, *self.args(base)).exit_code == 0
+        touched = export(
+            tmp_path,
+            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n",
+            "changes.diff",
+        )
+        result = invoke(manifest, repo, *self.args(base, "--diff", str(touched)))
+        assert result.exit_code == 1
+        assert "not on an unchanged baseline line" in result.output
+
+    def test_an_unchanged_line_that_only_moved_down_stays_existing(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path
+    ) -> None:
+        base = self.base(scan, manifest, repo, tmp_path)
+        scan.line = 4
+        shifted = export(
+            tmp_path,
+            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -0,0 +1,3 @@\n",
+            "changes.diff",
+        )
+        assert invoke(manifest, repo, *self.args(base, "--diff", str(shifted))).exit_code == 0
+
+    def test_renames_come_from_the_diff_too(self, scan, manifest, repo, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        base = self.base(scan, manifest, repo, tmp_path)
+        scan.path = "src/moved.py"
+        assert invoke(manifest, repo, *self.args(base)).exit_code == 1
+        renamed = export(
+            tmp_path,
+            "diff --git a/src/a.py b/src/moved.py\nsimilarity index 100%\n"
+            "rename from src/a.py\nrename to src/moved.py\n",
+            "changes.diff",
+        )
+        assert invoke(manifest, repo, *self.args(base, "--diff", str(renamed))).exit_code == 0
+
+    def test_a_missing_diff_file_exits_3(self, scan, manifest, repo) -> None:  # type: ignore[no-untyped-def]
+        assert invoke(manifest, repo, "--diff", "missing.diff").exit_code == 3

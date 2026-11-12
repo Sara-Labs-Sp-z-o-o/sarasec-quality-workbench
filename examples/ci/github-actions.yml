@@ -53,9 +53,9 @@ jobs:
 
       - name: Scan the pull request against the baseline
         run: |
-          git -C head diff --name-status -M "$BASE_SHA" "$HEAD_SHA" > renames.txt
+          git -C head diff -U0 -M "$BASE_SHA" "$HEAD_SHA" > changes.diff
           sarasec run --manifest "base/$MANIFEST" --repo head \
-            --baseline base-report.json --renames renames.txt \
+            --baseline base-report.json --diff changes.diff \
             --base "$BASE_SHA" --head "$HEAD_SHA" --json > head-report.json
 
       - name: Export reports

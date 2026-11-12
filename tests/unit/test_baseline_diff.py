@@ -235,3 +235,98 @@ def test_real_normalization_keeps_every_occurrence_for_comparison() -> None:
     assert len(before.findings) == 1 and len(after.findings) == 1, "merged into one fingerprint"
     assert relations(classify(after, before)) == {after.findings[0].finding_id: REGRESSED}
     assert relations(classify(scan(10), before)) == {before.findings[0].finding_id: EXISTING}
+
+
+def occ(path: str, *lines: int, fp: str = "x"):  # type: ignore[no-untyped-def]
+    f = finding(fp, path=path, line=lines[0], occurrences=1)
+    prov = tuple({"engine": "ruff", "source_diagnostic_id": None, "line": n} for n in lines)
+    return f.model_copy(update={"provenance": prov})
+
+
+def test_a_replaced_occurrence_with_the_same_count_is_a_regression_given_a_line_diff() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/a.py", 10, 30),)))
+    head = record(module(findings=(occ("src/a.py", 29, 50),)))
+    lines = LineMap(files={"src/a.py": ((10, 1, 9, 0),)})
+    result = classify(head, base, lines=lines)
+    assert relations(result) == {"F-x": REGRESSED}
+    assert "1 occurrence(s) are not on an unchanged baseline line" in next(
+        iter(result.regressions.values())
+    )
+
+
+def test_the_same_replacement_is_caught_without_a_diff_when_there_are_several() -> None:
+    base = record(module(findings=(occ("src/a.py", 10, 30),)))
+    head = record(module(findings=(occ("src/a.py", 29, 50),)))
+    result = classify(head, base)
+    assert relations(result) == {"F-x": REGRESSED}
+    assert "cannot be ruled out" in next(iter(result.regressions.values()))
+
+
+def test_a_single_occurrence_may_move_without_a_diff_but_not_onto_a_changed_line() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/a.py", 10),)))
+    head = record(module(findings=(occ("src/a.py", 40),)))
+    assert relations(classify(head, base)) == {"F-x": EXISTING}
+    edited = LineMap(files={"src/a.py": ((10, 1, 10, 1),)})
+    assert relations(classify(head, base, lines=edited)) == {"F-x": REGRESSED}
+
+
+def test_a_uniform_shift_is_existing_with_or_without_a_diff() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/a.py", 10, 30),)))
+    head = record(module(findings=(occ("src/a.py", 13, 33),)))
+    assert relations(classify(head, base)) == {"F-x": EXISTING}
+    lines = LineMap(files={"src/a.py": ((0, 0, 1, 3),)})
+    assert relations(classify(head, base, lines=lines)) == {"F-x": EXISTING}
+
+
+def test_an_edit_between_occurrences_is_existing_with_a_diff_and_cautious_without() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/a.py", 10, 30),)))
+    head = record(module(findings=(occ("src/a.py", 10, 33),)))
+    lines = LineMap(files={"src/a.py": ((20, 0, 21, 3),)})
+    assert relations(classify(head, base, lines=lines)) == {"F-x": EXISTING}
+    assert relations(classify(head, base)) == {"F-x": REGRESSED}
+
+
+def test_an_unreliable_diff_is_not_trusted() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/a.py", 10, 30),)))
+    head = record(module(findings=(occ("src/a.py", 10, 33),)))
+    lines = LineMap(files={"src/a.py": ((20, 0, 21, 3),)}, reliable=False)
+    assert relations(classify(head, base, lines=lines)) == {"F-x": REGRESSED}
+
+
+def test_unknown_lines_with_several_occurrences_are_cautious() -> None:
+    base = record(module(findings=(occ("src/a.py", 10, 30),)))
+    head = record(
+        module(
+            findings=(
+                finding("x", occurrences=2).model_copy(
+                    update={
+                        "provenance": (
+                            {"engine": "ruff", "source_diagnostic_id": None, "line": None},
+                            {"engine": "ruff", "source_diagnostic_id": None, "line": None},
+                        )
+                    }
+                ),
+            )
+        )
+    )
+    assert relations(classify(head, base)) == {"F-x": REGRESSED}
+
+
+def test_occurrences_follow_a_rename_given_a_diff() -> None:
+    from sarasec.baseline import LineMap
+
+    base = record(module(findings=(occ("src/old.py", 10, 30, fp="old"),)))
+    head = record(module(findings=(occ("src/new.py", 10, 30, fp="new"),)))
+    lines = LineMap(renames={"src/new.py": "src/old.py"})
+    result = classify(head, base, renames=lines.renames, lines=lines)
+    assert relations(result) == {"F-new": EXISTING}

@@ -23,7 +23,7 @@ from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 
-from sarasec.baseline import classify
+from sarasec.baseline import LineMap, classify
 from sarasec.baseline.load import unusable_reason
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest, Waiver
@@ -173,6 +173,7 @@ def evaluate(
     baseline: RunRecord | None = None,
     baseline_source: str | None = None,
     renames: Mapping[str, str] | None = None,
+    lines: LineMap | None = None,
     today: date | None = None,
 ) -> RunRecord:
     """Classify against the baseline, apply policy and return the record with its verdict.
@@ -181,7 +182,7 @@ def evaluate(
     """
     today = today or datetime.now(UTC).date()
     unusable = unusable_reason(baseline, record) if baseline is not None else None
-    comparison = classify(record, baseline, renames=renames, unusable_reason=unusable)
+    comparison = classify(record, baseline, renames=renames, lines=lines, unusable_reason=unusable)
     classified = comparison.record
     uncompared = {m.key: m.reason or "not compared" for m in comparison.incompatible()}
 

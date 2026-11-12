@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from sarasec.baseline.lines import LineMap
 from sarasec.findings.models import (
     BaselineRelation,
     Finding,
@@ -74,29 +75,68 @@ def _order(finding: Finding) -> tuple[str, int, str]:
     return (finding.path, finding.span.line_start if finding.span else 0, finding.fingerprint)
 
 
-def occurrences(finding: Finding) -> int:
-    """How many places the tool reported this finding. Normalization merges findings with the
-    same engine, rule, path and message into one fingerprint and keeps each place as a
-    provenance entry, so the count is the number of such entries."""
-    return max(1, len(finding.provenance))
+def _lines(finding: Finding) -> list[int | None]:
+    return sorted((p.get("line") for p in finding.provenance), key=lambda n: (n is None, n or 0))
 
 
-def _relation(head: Finding, base: Finding) -> tuple[BaselineRelation, str | None]:
+def _occurrence_change(head: Finding, base: Finding, lines: LineMap | None) -> str | None:
+    """Why the head has an occurrence the baseline did not approve, or None.
+
+    Occurrences are the places the tool reported one fingerprint. More than before is always a
+    regression. With a line diff, every head occurrence must sit on an unchanged baseline line.
+    Without one, line numbers cannot separate a moved occurrence from a replaced one: a single
+    occurrence is allowed to move (the documented identity rule), several must have shifted
+    together, and anything else is treated as changed.
+    """
+    n_head, n_base = head.occurrence_count, base.occurrence_count
+    if n_head > n_base:
+        return f"occurrences rose from {n_base} to {n_head}"
+    head_lines, base_lines = _lines(head), _lines(base)
+    unknown = None in head_lines or None in base_lines or len(head_lines) != n_head
+    if lines is not None and lines.reliable and not unknown and len(base_lines) == n_base:
+        mapped = [lines.base_to_head(head.path, line) for line in base_lines if line is not None]
+        remaining = [m for m in mapped if m is not None]
+        fresh = []
+        for line in head_lines:
+            if line in remaining:
+                remaining.remove(line)
+            else:
+                fresh.append(line)
+        if fresh:
+            return f"{len(fresh)} occurrence(s) are not on an unchanged baseline line"
+        return None
+    if n_head == 1:
+        return None
+    if unknown or len(base_lines) != n_base:
+        return "occurrence locations are unknown, so a replacement cannot be ruled out"
+    known_base = [b for b in base_lines if b is not None]
+    first = head_lines[0]
+    assert first is not None
+    for shift in {first - b for b in known_base}:
+        if all(h is not None and h - shift in known_base for h in head_lines):
+            return None
+    return "occurrence locations changed without a line diff, so a replacement cannot be ruled out"
+
+
+def _relation(
+    head: Finding, base: Finding, lines: LineMap | None
+) -> tuple[BaselineRelation, str | None]:
     if head.severity.rank > base.severity.rank:
         return (
             BaselineRelation.REGRESSED,
             f"severity rose from {base.severity.value} to {head.severity.value}",
         )
-    if occurrences(head) > occurrences(base):
-        return (
-            BaselineRelation.REGRESSED,
-            f"occurrences rose from {occurrences(base)} to {occurrences(head)}",
-        )
+    change = _occurrence_change(head, base, lines)
+    if change is not None:
+        return BaselineRelation.REGRESSED, change
     return BaselineRelation.EXISTING, None
 
 
 def _compare_findings(
-    head: tuple[Finding, ...], base: tuple[Finding, ...], renames: Mapping[str, str]
+    head: tuple[Finding, ...],
+    base: tuple[Finding, ...],
+    renames: Mapping[str, str],
+    lines: LineMap | None,
 ) -> tuple[tuple[Finding, ...], tuple[Finding, ...], dict[str, str]]:
     """Return the head findings with relations set, the base findings with no counterpart and
     the reason each regression is one (keyed by fingerprint)."""
@@ -107,7 +147,7 @@ def _compare_findings(
         counterpart = base_by_fingerprint.get(finding.fingerprint)
         if counterpart is not None:
             matched.add(counterpart.fingerprint)
-            relations[finding.fingerprint] = _relation(finding, counterpart)
+            relations[finding.fingerprint] = _relation(finding, counterpart, lines)
 
     free_base = sorted((f for f in base if f.fingerprint not in matched), key=_order)
     for finding in sorted((f for f in head if f.fingerprint not in relations), key=_order):
@@ -130,7 +170,7 @@ def _compare_findings(
         else:
             free_base.remove(pair)
             matched.add(pair.fingerprint)
-            relations[finding.fingerprint] = _relation(finding, pair)
+            relations[finding.fingerprint] = _relation(finding, pair, lines)
 
     classified = tuple(
         f.model_copy(update={"baseline_relation": relations[f.fingerprint][0]}) for f in head
@@ -144,6 +184,7 @@ def classify(
     base: RunRecord | None,
     *,
     renames: Mapping[str, str] | None = None,
+    lines: LineMap | None = None,
     unusable_reason: str | None = None,
 ) -> Comparison:
     """Set ``baseline_relation`` on every finding of ``head`` that can be compared.
@@ -174,7 +215,7 @@ def classify(
             continue
         base_module = base_modules[module.key]
         classified, gone, why_regressed = _compare_findings(
-            module.findings, base_module.findings, renames or {}
+            module.findings, base_module.findings, renames or {}, lines
         )
         regressions.update({(module.key, fp): why for fp, why in why_regressed.items()})
         modules.append(module.model_copy(update={"findings": classified}))
