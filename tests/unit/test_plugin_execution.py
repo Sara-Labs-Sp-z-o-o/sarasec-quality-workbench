@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -349,6 +348,17 @@ print(json.dumps({"protocol": 1, "check": check, "findings": [],
 )
 
 
+def _cache_path(python: str, source: Path) -> Path:
+    """Where *that* interpreter would look for the cache of ``source``. The name carries the
+    interpreter's version tag, so it must not be computed by the interpreter running pytest: the
+    ``python3`` on PATH can be another version (as on a Windows runner)."""
+    code = "import importlib.util,sys; print(importlib.util.cache_from_source(sys.argv[1]))"
+    out = subprocess.run(
+        [python, "-c", code, str(source)], capture_output=True, text=True, check=True
+    ).stdout
+    return Path(out.strip())
+
+
 def _compile_to(python: str, source: Path, cfile: Path) -> None:
     cfile.parent.mkdir(parents=True, exist_ok=True)
     code = "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)"
@@ -369,7 +379,7 @@ def test_planted_bytecode_is_never_loaded(tmp_path: Path, store: Store, repo: Pa
     evil = tmp_path / "evil.py"
     evil.write_text('VALUE = "poisoned"\n')
     os.utime(evil, ns=(helper.stat().st_atime_ns, helper.stat().st_mtime_ns))
-    cache = Path(importlib.util.cache_from_source(str(helper)))
+    cache = _cache_path(python, helper)
     _compile_to(python, evil, cache)
     # And a sourceless module that exists only as bytecode.
     side_src = tmp_path / "sideload.py"
