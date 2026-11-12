@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+EXAMPLE = ROOT / "examples" / "ci" / "github-actions.yml"
+
+
+@pytest.fixture(scope="module")
+def workflow() -> dict[Any, Any]:
+    loaded = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def steps(workflow: dict[Any, Any]) -> list[dict[Any, Any]]:
+    return list(workflow["jobs"]["sarasec"]["steps"])
+
+
+def test_the_workflow_runs_untrusted_code_unprivileged(workflow: dict[Any, Any]) -> None:
+    triggers = workflow[True] if True in workflow else workflow["on"]  # YAML 1.1 reads `on` as True
+    assert set(triggers) == {"pull_request"}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "pull_request_target" not in EXAMPLE.read_text(encoding="utf-8").replace(
+        "Do not use pull_request_target here", ""
+    )
+    for step in steps(workflow):
+        if str(step.get("uses", "")).startswith("actions/checkout"):
+            assert step["with"]["persist-credentials"] is False
+
+
+def test_policy_and_waivers_come_from_the_base_revision(workflow: dict[Any, Any]) -> None:
+    commands = "\n".join(s.get("run", "") for s in steps(workflow))
+    assert commands.count('--manifest "base/$MANIFEST"') == 2
+    assert '--manifest "head/' not in commands
+    checkouts = [s for s in steps(workflow) if "checkout" in str(s.get("uses", ""))]
+    assert {c["with"]["path"] for c in checkouts} == {"head", "base"}
+    base = next(c for c in checkouts if c["with"]["path"] == "base")
+    assert base["with"]["ref"] == "${{ github.event.pull_request.base.sha }}"
+
+
+def test_the_pull_request_scan_uses_the_baseline_and_fails_the_job_on_its_exit_code(
+    workflow: dict[Any, Any],
+) -> None:
+    scan = next(s for s in steps(workflow) if "--baseline" in s.get("run", ""))
+    assert (
+        "--base " in scan["run"]
+        and "--diff changes.diff" in scan["run"]
+        and "-U0 -M" in scan["run"]
+    )
+    assert "set +e" not in scan["run"] and "|| true" not in scan["run"]
+
+
+def test_the_baseline_scan_only_tolerates_the_exit_codes_that_leave_a_report(
+    workflow: dict[Any, Any],
+) -> None:
+    base = next(s for s in steps(workflow) if "base-report.json" in s.get("run", ""))
+    assert '[ "$code" -le 2 ] || exit "$code"' in base["run"]

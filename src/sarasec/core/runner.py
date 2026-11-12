@@ -25,6 +25,7 @@ from sarasec.core.modules import Mode
 from sarasec.core.planner import Plan, PlanEntry, PlanStatus
 from sarasec.core.snapshot import SnapshotError, snapshot_tree
 from sarasec.findings.models import (
+    BaselineRelation,
     Coverage,
     ModuleResult,
     ModuleStatus,
@@ -51,7 +52,10 @@ def compute_report_digest(record_body: dict[str, object]) -> str:
 
 
 def _stable_body(
-    plan: Plan, modules: tuple[ModuleResult, ...], versions: dict[str, str]
+    plan_digest: str,
+    manifest_digest: str,
+    modules: tuple[ModuleResult, ...],
+    versions: dict[str, str],
 ) -> dict[str, object]:
     stable_modules = []
     for m in modules:
@@ -60,13 +64,49 @@ def _stable_body(
             d.pop("plugin", None)  # built-in report digests stay what they were
         for f in d["findings"]:
             f.pop("first_seen"), f.pop("last_seen")
+            f["baseline_relation"] = BaselineRelation.UNCLASSIFIED.value  # scan evidence only
         stable_modules.append(d)
     return {
-        "plan_digest": plan.digest,
-        "manifest_digest": plan.manifest_digest,
+        "plan_digest": plan_digest,
+        "manifest_digest": manifest_digest,
         "scanner_versions": dict(sorted(versions.items())),
         "modules": stable_modules,
     }
+
+
+def recompute_report_digest(record: RunRecord) -> str:
+    """The report digest a record's content should carry. Baseline classification and the
+    verdict are not part of it, so a classified record still verifies against its scan digest."""
+    body = _stable_body(
+        record.plan_digest, record.manifest_digest, record.modules, record.scanner_versions
+    )
+    return compute_report_digest(body)
+
+
+SEAL_VERSION = 1
+
+
+def compute_seal(record: RunRecord) -> str:
+    """Versioned integrity seal over the scan evidence and the identity the report claims.
+
+    It covers the report digest together with target, repository, revisions, context, profile
+    and plan and manifest digests, so editing any of them, for example to pass a report off as
+    the scan of another revision, no longer verifies. Status, verdict and baseline
+    classification are outside it: policy sets those after the scan. The seal detects edits; it
+    does not authenticate who produced the report.
+    """
+    body = {
+        "report_digest": record.report_digest,
+        "target_id": record.target_id,
+        "repository": record.repository,
+        "head_sha": record.head_sha,
+        "base_sha": record.base_sha,
+        "context": record.context,
+        "profile": record.profile,
+        "plan_digest": record.plan_digest,
+        "manifest_digest": record.manifest_digest,
+    }
+    return f"v{SEAL_VERSION}:" + hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
 
 
 def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> ModuleResult:
@@ -81,10 +121,10 @@ def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> Modul
 
 
 def aggregate_status(modules: tuple[ModuleResult, ...]) -> RunStatus:
-    """Policy evaluation (policy_failed) arrives with the policy engine.
+    """The status of a scan before policy is applied (see ``sarasec.policy.evaluate``).
 
-    Until then a gate-mode module with findings yields ``incomplete``: the gate was not
-    evaluated, so the run cannot be reported as passed.
+    A gate-mode module with findings yields ``incomplete`` here: its gate has not been
+    evaluated yet, so a scan result on its own can never be reported as passed.
     """
     statuses = {m.status for m in modules}
     if ModuleStatus.CANCELLED in statuses:
@@ -177,8 +217,6 @@ def _run_module(
             reason = f"{reason} ({coverage.detail})"
     elif findings:
         status = ModuleStatus.FINDINGS
-        if entry.mode == Mode.GATE.value:
-            reason = "gate policy is not evaluated yet; findings cannot be treated as a pass"
     else:
         status = ModuleStatus.PASSED
     module = ModuleResult(
@@ -278,7 +316,7 @@ def execute_plan(
                 modules.append(_static_result(entry, ModuleStatus.CANCELLED, "interrupted"))
 
     final = tuple(modules)
-    return RunRecord(
+    unsealed = RunRecord(
         run_id=run_id,
         target_id=plan.target_id,
         repository=manifest.target.repository,
@@ -296,5 +334,8 @@ def execute_plan(
         finished_at=clock(),
         limits_used={"modules_run": modules_run},
         modules=final,
-        report_digest=compute_report_digest(_stable_body(plan, final, versions)),
+        report_digest=compute_report_digest(
+            _stable_body(plan.digest, plan.manifest_digest, final, versions)
+        ),
     )
+    return unsealed.model_copy(update={"integrity": compute_seal(unsealed)})
