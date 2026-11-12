@@ -7,7 +7,7 @@ from policy_support import finding, module, record, sealed
 
 from sarasec.baseline import classify
 from sarasec.baseline import load as load_mod
-from sarasec.baseline.load import BaselineError, load_baseline_file, unusable_reason
+from sarasec.baseline.load import BaselineError, load_baseline_file, unusable_reason, verified
 from sarasec.findings.models import BaselineRelation
 
 
@@ -85,3 +85,73 @@ def test_revisions_that_are_not_recorded_make_the_baseline_unusable() -> None:
 def test_a_baseline_for_another_target_is_an_error(other) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(BaselineError, match="not o/r / t1"):
         unusable_reason(other, record(base="b" * 40))
+
+
+def _sealed_json() -> str:
+    return sealed(record(module(findings=(finding("x"),)))).model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"head_sha":"' + "h" * 40 + '"', '"head_sha":"' + "c" * 40 + '"'),
+        ('"base_sha":"' + "b" * 40 + '"', '"base_sha":"' + "c" * 40 + '"'),
+        ('"target_id":"t1"', '"target_id":"t2"'),
+        ('"repository":"o/r"', '"repository":"o/other"'),
+        ('"context":"pull_request"', '"context":"local"'),
+        ('"profile":"standard"', '"profile":"fast"'),
+    ],
+)
+def test_editing_the_identity_a_report_claims_is_refused(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    text = _sealed_json()
+    assert old in text
+    with pytest.raises(BaselineError, match="identity does not match its integrity seal"):
+        load_baseline_file(write(tmp_path, text.replace(old, new, 1)))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"plan_digest":"' + "p" * 64 + '"', '"plan_digest":"' + "q" * 64 + '"'),
+        ('"manifest_digest":"' + "m" * 64 + '"', '"manifest_digest":"' + "n" * 64 + '"'),
+    ],
+)
+def test_editing_the_plan_or_manifest_digest_is_refused(tmp_path: Path, old: str, new: str) -> None:
+    text = _sealed_json()
+    with pytest.raises(BaselineError, match="report digest"):
+        load_baseline_file(write(tmp_path, text.replace(old, new, 1)))
+
+
+def test_a_report_without_a_seal_is_refused_with_how_to_fix_it(tmp_path: Path) -> None:
+    unsealed = record(module(findings=(finding("x"),)))
+    from sarasec.core.runner import recompute_report_digest
+
+    unsealed = unsealed.model_copy(update={"report_digest": recompute_report_digest(unsealed)})
+    with pytest.raises(BaselineError, match="no integrity seal .* regenerate it"):
+        load_baseline_file(write(tmp_path, unsealed.model_dump_json()))
+
+
+def test_a_forged_seal_value_is_refused(tmp_path: Path) -> None:
+    text = _sealed_json().replace('"integrity":"v1:', '"integrity":"v2:', 1)
+    with pytest.raises(BaselineError, match="integrity seal"):
+        load_baseline_file(write(tmp_path, text))
+
+
+def test_evaluation_keeps_the_seal_so_a_judged_report_still_verifies() -> None:
+    from datetime import date
+
+    from sarasec.config.schema import Manifest
+    from sarasec.policy import evaluate
+
+    m = Manifest.model_validate(
+        {
+            "schema_version": 1,
+            "target": {"id": "t1", "repository": "o/r", "languages": ["python"]},
+        }
+    )
+    head = sealed(record(module(findings=(finding("x"),))))
+    judged = evaluate(head, m, today=date(2026, 2, 1))
+    assert judged.integrity == head.integrity
+    assert verified(judged) == judged

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from sarasec.core.runner import recompute_report_digest
+from sarasec.core.runner import SEAL_VERSION, compute_seal, recompute_report_digest
 from sarasec.findings.models import RunRecord
 
 MAX_BASELINE_BYTES = 64 * 1024 * 1024
@@ -41,13 +41,26 @@ def load_baseline_file(path: Path) -> RunRecord:
 
 
 def verified(record: RunRecord) -> RunRecord:
-    """Refuse a report whose content no longer matches its own digest.
+    """Refuse a report whose content or claimed identity was changed after the scan.
 
-    This detects corruption and careless edits. It does not authenticate the producer: protect
-    the artifact the way you protect any CI artifact that others rely on.
+    The report digest covers the findings and results; the seal adds target, repository,
+    revisions, context, profile and the plan and manifest digests. A report without a seal
+    predates it and is refused: regenerate it. This detects corruption and edits. It does not
+    authenticate the producer: protect the artifact the way you protect any CI artifact that
+    others rely on.
     """
     if recompute_report_digest(record) != record.report_digest:
         raise BaselineError("baseline content does not match its report digest")
+    if record.integrity is None:
+        raise BaselineError(
+            f"baseline has no integrity seal (v{SEAL_VERSION}); it predates sealing, so"
+            " regenerate it with this version of sarasec"
+        )
+    if record.integrity != compute_seal(record):
+        raise BaselineError(
+            "baseline identity does not match its integrity seal"
+            " (target, repository, revision, context, profile or digests were changed)"
+        )
     return record
 
 

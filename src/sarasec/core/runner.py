@@ -83,6 +83,32 @@ def recompute_report_digest(record: RunRecord) -> str:
     return compute_report_digest(body)
 
 
+SEAL_VERSION = 1
+
+
+def compute_seal(record: RunRecord) -> str:
+    """Versioned integrity seal over the scan evidence and the identity the report claims.
+
+    It covers the report digest together with target, repository, revisions, context, profile
+    and plan and manifest digests, so editing any of them, for example to pass a report off as
+    the scan of another revision, no longer verifies. Status, verdict and baseline
+    classification are outside it: policy sets those after the scan. The seal detects edits; it
+    does not authenticate who produced the report.
+    """
+    body = {
+        "report_digest": record.report_digest,
+        "target_id": record.target_id,
+        "repository": record.repository,
+        "head_sha": record.head_sha,
+        "base_sha": record.base_sha,
+        "context": record.context,
+        "profile": record.profile,
+        "plan_digest": record.plan_digest,
+        "manifest_digest": record.manifest_digest,
+    }
+    return f"v{SEAL_VERSION}:" + hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+
+
 def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> ModuleResult:
     return ModuleResult(
         key=entry.key,
@@ -290,7 +316,7 @@ def execute_plan(
                 modules.append(_static_result(entry, ModuleStatus.CANCELLED, "interrupted"))
 
     final = tuple(modules)
-    return RunRecord(
+    unsealed = RunRecord(
         run_id=run_id,
         target_id=plan.target_id,
         repository=manifest.target.repository,
@@ -312,3 +338,4 @@ def execute_plan(
             _stable_body(plan.digest, plan.manifest_digest, final, versions)
         ),
     )
+    return unsealed.model_copy(update={"integrity": compute_seal(unsealed)})

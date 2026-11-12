@@ -221,6 +221,7 @@ class RunRecord(_Model):
     limits_used: dict[str, int]
     modules: tuple[ModuleResult, ...]
     report_digest: str
+    integrity: str | None = None
     verdict: Verdict | None = None
 
     @property
