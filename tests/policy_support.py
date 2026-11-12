@@ -126,3 +126,10 @@ def record(
         modules=modules,
         report_digest="d" * 64,
     )
+
+
+def sealed(run: RunRecord) -> RunRecord:
+    """The record with a report digest that matches its content, as a real run carries."""
+    from sarasec.core.runner import recompute_report_digest
+
+    return run.model_copy(update={"report_digest": recompute_report_digest(run)})

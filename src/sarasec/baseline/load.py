@@ -1,0 +1,70 @@
+"""Load a baseline run and decide whether it can be trusted as the base of this run.
+
+Two outcomes are kept apart on purpose. A baseline that is corrupt or belongs to another
+target is a configuration error and stops the command. A baseline that is intact but cannot be
+shown to describe the base revision is *unusable*: the run continues, nothing is classified,
+and gate findings make the run incomplete rather than guessing.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from sarasec.core.runner import recompute_report_digest
+from sarasec.findings.models import RunRecord
+
+MAX_BASELINE_BYTES = 64 * 1024 * 1024
+
+
+class BaselineError(Exception):
+    pass
+
+
+def load_baseline_file(path: Path) -> RunRecord:
+    """Read a run report exported as JSON and verify that it is intact."""
+    try:
+        size = path.stat().st_size
+        if size > MAX_BASELINE_BYTES:
+            raise BaselineError(f"baseline is larger than {MAX_BASELINE_BYTES} bytes")
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise BaselineError(f"cannot read baseline: {exc.strerror}: {path}") from exc
+    try:
+        record = RunRecord.model_validate_json(raw)
+    except ValidationError as exc:
+        raise BaselineError(
+            f"baseline is not a sarasec run report ({exc.error_count()} problem(s))"
+        ) from exc
+    return verified(record)
+
+
+def verified(record: RunRecord) -> RunRecord:
+    """Refuse a report whose content no longer matches its own digest.
+
+    This detects corruption and careless edits. It does not authenticate the producer: protect
+    the artifact the way you protect any CI artifact that others rely on.
+    """
+    if recompute_report_digest(record) != record.report_digest:
+        raise BaselineError("baseline content does not match its report digest")
+    return record
+
+
+def unusable_reason(baseline: RunRecord, head: RunRecord) -> str | None:
+    """Why this baseline cannot stand for the base of ``head``; raises if it is the wrong target."""
+    if baseline.target_id != head.target_id or baseline.repository != head.repository:
+        raise BaselineError(
+            f"baseline is for {baseline.repository} / {baseline.target_id},"
+            f" not {head.repository} / {head.target_id}"
+        )
+    if head.base_sha is None:
+        return "the base revision of this run is unknown (pass --base)"
+    if baseline.head_sha is None:
+        return "the baseline does not record which revision it scanned"
+    if baseline.head_sha != head.base_sha:
+        return (
+            f"the baseline scanned {baseline.head_sha[:12]}, not the base revision"
+            f" {head.base_sha[:12]}"
+        )
+    return None

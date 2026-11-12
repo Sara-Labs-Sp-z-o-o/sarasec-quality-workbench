@@ -25,6 +25,7 @@ from sarasec.core.modules import Mode
 from sarasec.core.planner import Plan, PlanEntry, PlanStatus
 from sarasec.core.snapshot import SnapshotError, snapshot_tree
 from sarasec.findings.models import (
+    BaselineRelation,
     Coverage,
     ModuleResult,
     ModuleStatus,
@@ -51,7 +52,10 @@ def compute_report_digest(record_body: dict[str, object]) -> str:
 
 
 def _stable_body(
-    plan: Plan, modules: tuple[ModuleResult, ...], versions: dict[str, str]
+    plan_digest: str,
+    manifest_digest: str,
+    modules: tuple[ModuleResult, ...],
+    versions: dict[str, str],
 ) -> dict[str, object]:
     stable_modules = []
     for m in modules:
@@ -60,13 +64,23 @@ def _stable_body(
             d.pop("plugin", None)  # built-in report digests stay what they were
         for f in d["findings"]:
             f.pop("first_seen"), f.pop("last_seen")
+            f["baseline_relation"] = BaselineRelation.UNCLASSIFIED.value  # scan evidence only
         stable_modules.append(d)
     return {
-        "plan_digest": plan.digest,
-        "manifest_digest": plan.manifest_digest,
+        "plan_digest": plan_digest,
+        "manifest_digest": manifest_digest,
         "scanner_versions": dict(sorted(versions.items())),
         "modules": stable_modules,
     }
+
+
+def recompute_report_digest(record: RunRecord) -> str:
+    """The report digest a record's content should carry. Baseline classification and the
+    verdict are not part of it, so a classified record still verifies against its scan digest."""
+    body = _stable_body(
+        record.plan_digest, record.manifest_digest, record.modules, record.scanner_versions
+    )
+    return compute_report_digest(body)
 
 
 def _static_result(entry: PlanEntry, status: ModuleStatus, reason: str) -> ModuleResult:
@@ -296,5 +310,7 @@ def execute_plan(
         finished_at=clock(),
         limits_used={"modules_run": modules_run},
         modules=final,
-        report_digest=compute_report_digest(_stable_body(plan, final, versions)),
+        report_digest=compute_report_digest(
+            _stable_body(plan.digest, plan.manifest_digest, final, versions)
+        ),
     )
