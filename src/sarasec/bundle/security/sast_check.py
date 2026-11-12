@@ -79,6 +79,10 @@ def parse_report(stdout: bytes, root: str) -> tuple[list[dict[str, Any]], int, i
 
 
 def run(config: dict[str, Any]) -> Result:
+    # With the network denied, Semgrep's version check and metrics hang until the timeout instead of
+    # failing fast, even for `--version`. The environment switches stop them before they start.
+    os.environ["SEMGREP_ENABLE_VERSION_CHECK"] = "0"
+    os.environ["SEMGREP_SEND_METRICS"] = "off"
     paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")] or ["."]
     if not RULES.is_file():
         raise CheckError("the SaraSec rule pack is missing from the plugin package")
