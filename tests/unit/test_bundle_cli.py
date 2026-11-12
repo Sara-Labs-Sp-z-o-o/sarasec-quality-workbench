@@ -62,6 +62,8 @@ def test_bundle_add_registers_once_and_enables_nothing() -> None:
     assert [len(r["checks"]) for r in rows] == [6, 3]
     listing = runner.invoke(app, ["plugins", "bundle", "list"]).output
     assert "matches lock" in listing and "registered" in listing
+    first = listing.splitlines()[0].split("\t")
+    assert first[:3] == [PLUGIN_ID, "0.1.0", "matches lock"], "columns stay tab-separated"
 
 
 def test_changed_bundle_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
