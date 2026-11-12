@@ -49,9 +49,14 @@ def test_plan_preview_shows_real_planner_restrictions(tmp_path: Path) -> None:
     assert "network-active" in text
     assert "execution.network" in text
     assert "denied" in text
-    assert "unavailable" in text
-    assert "(no adapter)" in text
-    assert "available" in text
+    assert "not evaluated" in text
+    standard = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    standard_output = StringIO()
+    Console(file=standard_output, width=120, color_system=None).print(
+        render_plan(standard, loaded.manifest, {"quality.ruff"})
+    )
+    assert "unavailable" in standard_output.getvalue()
+    assert "available" in standard_output.getvalue()
     assert "Allowlisted hosts: none" in text
     assert plan.digest in text
 
@@ -62,7 +67,7 @@ def test_plan_preview_shows_real_planner_restrictions(tmp_path: Path) -> None:
     narrow_text = narrow_output.getvalue()
     assert "quality.complexity" in narrow_text
     assert "blocked_network" in narrow_text
-    assert "unavailable" in narrow_text
+    assert "not evaluated" in narrow_text
     assert plan.digest in "".join(narrow_text.split())
 
 

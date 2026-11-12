@@ -70,10 +70,13 @@ def render_plan(
         if entry.reason:
             decision.append(f"\n{_safe(entry.reason)}", style="yellow")
         is_available = entry.key in available
-        adapter = Text(
-            "available" if is_available else "unavailable (no adapter)",
-            style="green" if is_available else "yellow",
-        )
+        if entry.status is not PlanStatus.PLANNED:
+            adapter = Text("not evaluated", style="dim")
+        else:
+            adapter = Text(
+                "available" if is_available else "unavailable (no adapter)",
+                style="green" if is_available else "yellow",
+            )
         if compact:
             cell = Text(f"Mode: {_safe(entry.mode)} ({_safe(entry.mode_source)})\nPlan: ")
             cell.append_text(decision)

@@ -21,6 +21,10 @@ def test_plugin_draft_uses_descriptor_modes_and_validation(tmp_path: Path) -> No
     draft = ModuleDraft(manifest, registry)
     key = "org.sarasec.quality/coverage"
     assert draft.mode(key) == ("audit", "default")
+    alias_mode = draft.mode("quality.coverage")[0]
+    draft.set_plugin_settings(key, {"min_line_percent": 80})
+    assert draft.mode("quality.coverage")[0] == alias_mode
+    draft.reset()
     draft.cycle(key)
     assert draft.mode(key) == ("gate", "draft")
     draft.set_plugin_settings(key, {"min_line_percent": 80})

@@ -15,7 +15,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from sarasec.config.schema import Manifest
 from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
-from sarasec.core.planner import effective_module
+from sarasec.core.planner import Context, PlanError, build_plan, effective_module
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
@@ -120,6 +120,8 @@ class ModuleDraft:
     def validate(self) -> None:
         manifest = self.manifest()
         for key, config in manifest.plugin_checks.items():
+            if config.mode == "off":
+                continue
             registered = self.registry.check(key)
             if registered is None or not registered.available:
                 raise ValueError(f"{key}: plugin is unavailable")
@@ -129,6 +131,11 @@ class ModuleDraft:
                 effective_check_config(key, registered.check, config.settings)
             except CheckConfigError as exc:
                 raise ValueError("; ".join((str(exc), *exc.problems))) from exc
+        for profile in manifest.effective_profiles():
+            try:
+                build_plan(manifest, "0" * 64, profile, Context.LOCAL, self.registry)
+            except PlanError as exc:
+                raise ValueError(f"{profile}: {exc}") from exc
 
     def reset(self) -> None:
         self.data = deepcopy(self.original)
@@ -220,7 +227,10 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
             "Settings (JSON object; Enter validates; session only):",
         ]
         for name, option in check.config.options.items():
+            constraints = option.model_dump(mode="json", exclude={"type", "description", "default"})
             lines.append(f"  {name}: {option.type} | default: {json.dumps(option.default)}")
+            if constraints:
+                lines.append(f"    Constraints: {json.dumps(constraints, ensure_ascii=True)}")
             if option.description:
                 lines.append(f"    {option.description}")
         if not check.config.options:
@@ -292,15 +302,24 @@ class ModulesScreen(Screen[None]):
             + [f"integrations.{key}" for key in INTEGRATIONS]
         )
         self.visible_keys: list[str] = []
+        self.invalid_plugins = [
+            f"{plugin.plugin_id}: {plugin.reason or plugin.availability.value}"
+            for plugin in self.draft.registry.plugins
+            if plugin.descriptor is None
+        ]
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="modules-content"):
-            yield Static(
+            help_text = (
                 "Session preview only — no changes saved; CI policy unaffected. "
-                "Enter: plugin details/settings; no scans can be launched.",
-                id="modules-help",
+                "Enter: plugin details/settings; no scans can be launched."
             )
+            if self.invalid_plugins:
+                invalid = "; ".join(self.invalid_plugins)
+                safe = "".join(c if c.isprintable() else "�" for c in invalid)
+                help_text += f"\nUnavailable descriptors: {safe}"
+            yield Static(help_text, id="modules-help", markup=False)
             yield Input(placeholder="Filter modules (/ to focus)", id="module-filter")
             yield DataTable(id="module-table", cursor_type="row")
             yield Static(
