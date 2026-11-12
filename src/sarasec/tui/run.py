@@ -24,6 +24,7 @@ from sarasec.findings.models import RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
+from sarasec.tui.findings import ResultsScreen
 
 
 def run_local_plan(
@@ -66,6 +67,7 @@ class RunScreen(Screen[None]):
         Binding("escape", "back", "Back", priority=True),
         Binding("q", "back", "Back"),
         Binding("ctrl+x", "cancel_run", "Cancel run", priority=True),
+        Binding("f", "results", "Results"),
     ]
     CSS = """
     #run-content { height: 1fr; padding: 0 1; }
@@ -84,6 +86,7 @@ class RunScreen(Screen[None]):
         self.cancel_event = threading.Event()
         self.running = False
         self.finished = False
+        self.record: RunRecord | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -145,8 +148,10 @@ class RunScreen(Screen[None]):
             self.query_one("#run-status", Static).update(f"Run failed: {safe_text(error)}")
             return
         assert record is not None
+        self.record = record
         self.query_one("#run-status", Static).update(
             f"Run {safe_text(record.status.value)} · stored as {safe_text(record.run_id)}"
+            " · Policy not evaluated"
         )
         lines = ["", "MODULE RESULTS"]
         for module in record.modules:
@@ -155,8 +160,12 @@ class RunScreen(Screen[None]):
                 f"{safe_text(module.key)}: {safe_text(module.status.value)}"
                 f" · {len(module.findings)} finding(s){note}"
             )
-        lines.append("\nEsc: return to the plan.")
+        lines.append("\nF: inspect results and findings · Esc: return to the plan.")
         self.query_one("#run-result", Static).update("\n".join(lines))
+
+    def action_results(self) -> None:
+        if self.record is not None and not self.running:
+            self.app.push_screen(ResultsScreen(self.record))
 
     def action_cancel_run(self) -> None:
         if self.running:

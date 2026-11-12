@@ -15,6 +15,7 @@ from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import RegistryError, load_registry
+from sarasec.tui.findings import HistoryScreen
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import ModulesScreen
 from sarasec.tui.plan import PlanScreen
@@ -39,7 +40,7 @@ class HelpScreen(ModalScreen[None]):
             yield Static("Help", classes="heading")
             yield Static(
                 "Tab: move focus  |  Arrows: navigate  |  Enter: select\n"
-                "M: modules preview  |  P: plan preview (R: run)\n"
+                "M: modules  |  P: plan (R: run)  |  H: run history\n"
                 "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
                 "Register targets with sarasec targets add <manifest>. "
                 "Profile selection does not run or save a scan."
@@ -54,6 +55,7 @@ class WorkbenchApp(App[None]):
         Binding("question_mark", "help", "Help"),
         Binding("m", "modules", "Modules"),
         Binding("p", "plan", "Plan"),
+        Binding("h", "history", "History"),
     ]
     CSS = """
     Screen { layout: vertical; }
@@ -124,9 +126,9 @@ class WorkbenchApp(App[None]):
             profile.value = target.default_profile
         details = f"{target.id} — {target.manifest_path}"
         details += (
-            f" | Invalid: {target.error}"
+            f" | Invalid: {target.error} | H: run history."
             if target.error
-            else " | M: modules preview | P: plan preview."
+            else " | M: modules | P: plan | H: history."
         )
         self.query_one("#selection", Static).update(safe_text(details))
         if not profile.disabled:
@@ -134,6 +136,12 @@ class WorkbenchApp(App[None]):
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
+
+    def action_history(self) -> None:
+        if self.selected_target is None:
+            self.query_one("#selection", Static).update("Select a target first.")
+            return
+        self.push_screen(HistoryScreen(self.store, self.selected_target.id))
 
     def action_modules(self) -> None:
         loaded = self._selected_manifest("modules")
