@@ -459,3 +459,56 @@ def test_a_partial_run_keeps_what_completed(bench: Bench) -> None:
     }
 
 
+# ---- offline behavior ----------------------------------------------------------------------
+
+
+@each
+@pytest.mark.skipif(not sandbox_available(), reason="no OS sandbox on this host")
+def test_a_plugin_check_runs_offline(
+    bench: Bench, subject: Subject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool tries the loopback. Without the sandbox it connects (the control); with the
+    sandbox the connection is refused, so the finding that proves a leak never appears."""
+    bench.install(subject)
+    manifest = bench.manifest(subject, mode="audit")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        bench.tool(subject, files=2, leak_port=listener.getsockname()[1])
+        _, control = bench.run(manifest)
+        assert "NET1" in {f.rule_id for f in only(control).findings}, "the probe must work"
+
+        confined = CommandPolicy(frozenset(), search_path=str(bench.bin), sandbox=True)
+        monkeypatch.setattr(cli, "default_policy", lambda: confined)
+        code, record = bench.run(manifest)
+    assert only(record).status is ModuleStatus.PASSED, only(record).reason
+    assert (code, record.status) == (0, RunStatus.PASSED)
+
+
+# ---- aliases -----------------------------------------------------------------------------
+
+
+@each
+def test_an_alias_keeps_the_builtin_key_and_its_off_switch(bench: Bench, subject: Subject) -> None:
+    group, name = subject.alias.split(".")
+    bench.install(subject)
+    bench.tool(subject, files=2)
+    manifest = bench.manifest(subject)
+    data = yaml.safe_load(manifest.read_text())
+    data["checks"] = {group: {name: {"mode": "off"}}}
+    manifest.write_text(yaml.safe_dump(data))
+    entry = bench.plan(manifest)["modules"][0]
+    assert (entry["key"], entry["status"], entry["mode"]) == (subject.alias, "disabled", "off")
+    assert bench.run(manifest)[0] == 2, "nothing verified is never a pass"
+
+
+@each
+def test_an_alias_cannot_name_another_engine(bench: Bench, subject: Subject) -> None:
+    group, name = subject.alias.split(".")
+    bench.install(subject)
+    manifest = bench.manifest(subject)
+    data = yaml.safe_load(manifest.read_text())
+    data["checks"] = {group: {name: {"mode": "audit", "engine": "other"}}}
+    manifest.write_text(yaml.safe_dump(data))
+    result = bench.cli("plan", "--manifest", str(manifest))
+    assert result.exit_code == 3 and "engine" in result.output
