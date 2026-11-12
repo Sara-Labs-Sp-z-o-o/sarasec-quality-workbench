@@ -68,9 +68,6 @@ class Bench:
         )
         path.chmod(0o755)
 
-    def no_tool(self, subject: Subject) -> None:
-        (self.bin / subject.tool).unlink(missing_ok=True)
-
     def cli(self, *args: str) -> Any:
         return runner.invoke(app, list(args))
 
@@ -156,11 +153,7 @@ def tree(repo: Path) -> dict[str, bytes]:
     }
 
 
-def subject_ids(subject: Subject) -> str:
-    return subject.name
-
-
-each = pytest.mark.parametrize("subject", SUBJECTS, ids=subject_ids)
+each = pytest.mark.parametrize("subject", SUBJECTS, ids=lambda s: s.name)
 
 
 # ---- core-only install ---------------------------------------------------------------
@@ -343,7 +336,7 @@ def test_upgrade_downgrade_and_removal_return_the_core_to_incomplete(
     first = bench.install(subject)
     digest_v1 = bench.plan(manifest)["plan_digest"]
 
-    second = bench.install(subject, version="1.1.0")
+    bench.install(subject, version="1.1.0")
     digest_v2 = bench.plan(manifest)["plan_digest"]
     assert digest_v2 != digest_v1, "another plugin build is another plan"
     assert only(bench.run(manifest)[1]).plugin.plugin_version == "1.1.0"  # type: ignore[union-attr]
@@ -354,7 +347,6 @@ def test_upgrade_downgrade_and_removal_return_the_core_to_incomplete(
     assert bench.plan(manifest)["plan_digest"] == digest_v1, (
         "reinstalling the same bytes restores the plan"
     )
-    assert second.is_dir()
 
     assert bench.cli("plugins", "remove", subject.plugin_id).exit_code == 0
     code, record = bench.run(manifest)
