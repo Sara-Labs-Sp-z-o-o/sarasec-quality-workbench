@@ -48,6 +48,12 @@ def _echo(text: str = "", *, err: bool = False) -> None:
     typer.echo(safe_text(text), err=err)
 
 
+def _row(*fields: str, note: str = "") -> None:
+    """Print one tab-separated row. Each field is sanitised on its own, so the separators the
+    command itself writes stay readable while untrusted text cannot smuggle one in."""
+    typer.echo("\t".join(safe_text(f) for f in fields) + safe_text(note))
+
+
 def _fail(message: str, problems: tuple[str, ...] = ()) -> typer.Exit:
     _echo(f"error: {message}", err=True)
     for problem in problems:
@@ -163,7 +169,7 @@ def plugins_list(as_json: JsonOpt = False) -> None:
     for p in registry.plugins:
         checks = len(p.descriptor.checks) if p.descriptor else 0
         note = f"  ({p.reason})" if p.reason else ""
-        _echo(f"{p.plugin_id}\t{p.version}\t{p.availability.value}\tchecks={checks}{note}")
+        _row(p.plugin_id, p.version, p.availability.value, f"checks={checks}", note=note)
 
 
 @plugins_app.command("show")
@@ -280,7 +286,7 @@ def bundle_list() -> None:
             state = "registered"
         else:
             state = f"registered, {installed.availability.value}: run `bundle add --upgrade`"
-        _echo(f"{p.plugin_id}\t{p.version}\t{intact}\t{state}")
+        _row(p.plugin_id, p.version, intact, state)
         _echo(f"  digest {p.digest}")
 
 
