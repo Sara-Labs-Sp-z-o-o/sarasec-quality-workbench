@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from rich import box
 from rich.console import Group
@@ -102,21 +102,32 @@ def render_plan(
     details.append(
         f"  Manifest digest: {_safe(plan.manifest_digest)}\n"
         f"  Plan digest: {_safe(plan.digest)}\n\n"
-        "Execution and run monitoring are not available from this screen."
+        "Press R to choose a checkout and launch this plan."
     )
     return Group(overview, table, details)
 
 
 class PlanScreen(Screen[None]):
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("q", "back", "Back"),
+        Binding("r", "launch", "Run"),
+    ]
     CSS = """
     #plan-content { height: 1fr; padding: 0 1; }
     #plan-text { height: auto; }
     """
 
-    def __init__(self, plan: Plan, manifest: Manifest, available: Collection[str]) -> None:
+    def __init__(
+        self,
+        plan: Plan,
+        manifest: Manifest,
+        available: Collection[str],
+        launch: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__()
         self.plan = plan
+        self.launch = launch
         self.manifest = manifest
         self.available = available
         self.preview = render_plan(plan, manifest, available)
@@ -135,6 +146,10 @@ class PlanScreen(Screen[None]):
             self.plan, self.manifest, self.available, compact=event.size.width < 90
         )
         self.query_one("#plan-text", Static).update(self.preview)
+
+    def action_launch(self) -> None:
+        if self.launch is not None:
+            self.launch()
 
     def action_back(self) -> None:
         self.app.pop_screen()

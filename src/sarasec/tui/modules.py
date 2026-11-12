@@ -12,7 +12,7 @@ from rich.highlighter import JSONHighlighter
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, Static
 
@@ -271,9 +271,11 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     CSS = """
     PluginSettingsScreen { align: center middle; }
     #plugin-box { width: 95%; height: 90%; border: solid $accent; background: $surface; }
-    #plugin-details { height: auto; padding: 1; }
+    #plugin-heading { height: 1; padding: 0 1; text-style: bold; color: $accent; }
+    #plugin-scroll { height: 1fr; min-height: 1; }
+    #plugin-details { height: auto; padding: 0 1; }
     #plugin-settings { height: 3; }
-    #plugin-message { height: auto; padding: 0 1; }
+    #plugin-message { height: auto; max-height: 2; padding: 0 1; }
     """
 
     def __init__(self, registered: RegisteredCheck, settings: dict[str, object]) -> None:
@@ -283,35 +285,63 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
 
     def compose(self) -> ComposeResult:
         check, plugin = self.registered.check, self.registered.plugin
-        lines = [
-            f"{check.title} — {self.registered.check_id}",
-            f"Plugin: {plugin.plugin_id} {plugin.version} | {plugin.availability.value}",
-            f"Reason: {plugin.reason or 'none'}",
-            f"Host API: {plugin.descriptor.host_api if plugin.descriptor else 'unknown'}",
-            f"Modes: {', '.join(mode.value for mode in check.modes)}",
-            f"Aliases: {', '.join(check.aliases) or 'none'}",
-            f"Contexts: {', '.join(context.value for context in check.contexts) or 'none'}",
-            f"Network requested: {'yes' if check.permissions.network else 'no'} (not a grant)",
-            f"Entrypoint: {check.entrypoint.script if check.entrypoint else 'none'}",
-            check.description or "",
-            "",
-            "Settings (JSON object; Enter validates; session only):",
-        ]
-        for name, option in check.config.options.items():
-            constraints = option.model_dump(mode="json", exclude={"type", "description", "default"})
-            lines.append(f"  {name}: {option.type} | default: {json.dumps(option.default)}")
-            if constraints:
-                lines.append(f"    Constraints: {json.dumps(constraints, ensure_ascii=True)}")
-            if option.description:
-                lines.append(f"    {option.description}")
+
+        def safe(value: object) -> str:
+            return "".join(c if c.isprintable() else "�" for c in str(value))
+
+        details = Text()
+
+        def section(title: str) -> None:
+            details.append(f"\n{title}\n", style="bold cyan")
+
+        def row(label: str, value: object) -> None:
+            details.append(f"  {label:<12}", style="dim")
+            details.append(f"{safe(value)}\n")
+
+        section("CHECK")
+        row("Plugin", f"{plugin.plugin_id} {plugin.version}")
+        row("Check ID", self.registered.check_id)
+        row("Status", plugin.availability.value)
+        if plugin.reason:
+            row("Reason", plugin.reason)
+        row("Host API", plugin.descriptor.host_api if plugin.descriptor else "unknown")
+        row("Aliases", ", ".join(check.aliases) or "none")
+        row("Modes", ", ".join(mode.value for mode in check.modes))
+        row("Contexts", ", ".join(context.value for context in check.contexts) or "none")
+        row("Network", "requested (not granted)" if check.permissions.network else "not requested")
+        row("Entrypoint", check.entrypoint.script if check.entrypoint else "none")
+        if check.description:
+            details.append(f"\n{safe(check.description)}\n")
+        section("SETTINGS")
         if not check.config.options:
-            lines.append("  No settings declared.")
-        safe = "\n".join("".join(c if c.isprintable() else "�" for c in line) for line in lines)
-        with VerticalScroll(id="plugin-box"):
-            yield Static(safe, id="plugin-details", markup=False)
-            yield Input(value=json.dumps(self.settings, ensure_ascii=True), id="plugin-settings")
+            details.append("  No settings declared.\n")
+        for name, option in check.config.options.items():
+            details.append(f"\n  {safe(name)}", style="bold")
+            details.append(f"  ·  {safe(option.type.replace('_', ' '))}", style="cyan")
+            default = "required" if option.default is None else json.dumps(option.default)
+            details.append(f"  ·  default: {safe(default)}\n", style="dim")
+            constraints = option.model_dump(mode="json", exclude={"type", "description", "default"})
+            if constraints:
+                readable = ", ".join(
+                    f"{key.replace('_', ' ')}: {value}" for key, value in constraints.items()
+                )
+                details.append(f"    {safe(readable)}\n", style="dim")
+            if option.description:
+                details.append(f"    {safe(option.description)}\n")
+
+        with Vertical(id="plugin-box"):
+            yield Static(safe(check.title), id="plugin-heading", markup=False)
+            with VerticalScroll(id="plugin-scroll"):
+                yield Static(details, id="plugin-details", markup=False)
+            yield Input(
+                value=json.dumps(self.settings, ensure_ascii=True),
+                id="plugin-settings",
+                placeholder="Settings as JSON",
+            )
             yield Static(
-                "Enter: validate and apply to draft | Esc: back", id="plugin-message", markup=False
+                "Enter: apply draft  |  Tab: browse details  |  Esc: back",
+                id="plugin-message",
+                markup=False,
             )
         yield Footer()
 

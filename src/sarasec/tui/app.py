@@ -18,6 +18,7 @@ from sarasec.plugins.registry import RegistryError, load_registry
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import ModulesScreen
 from sarasec.tui.plan import PlanScreen
+from sarasec.tui.run import RunScreen
 
 
 def safe_text(value: str) -> str:
@@ -38,7 +39,7 @@ class HelpScreen(ModalScreen[None]):
             yield Static("Help", classes="heading")
             yield Static(
                 "Tab: move focus  |  Arrows: navigate  |  Enter: select\n"
-                "M: modules preview  |  P: plan preview\n"
+                "M: modules preview  |  P: plan preview (R: run)\n"
                 "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
                 "Register targets with sarasec targets add <manifest>. "
                 "Profile selection does not run or save a scan."
@@ -85,7 +86,7 @@ class WorkbenchApp(App[None]):
             yield Label("Profile (selection only)", id="profile-label")
             yield Select([("standard", "standard")], allow_blank=False, id="profile", disabled=True)
             yield Static(
-                "Select a target. Scanning is not available yet.", id="selection", markup=False
+                "Select a target, then press P to preview its plan.", id="selection", markup=False
             )
         yield Footer()
 
@@ -180,4 +181,8 @@ class WorkbenchApp(App[None]):
             self.query_one("#selection", Static).update(f"Cannot open plan: {safe_text(str(exc))}")
             return
         adapters = merged_adapters(default_adapters(), plan, loaded.manifest, registry)
-        self.push_screen(PlanScreen(plan, loaded.manifest, adapters.keys()))
+
+        def launch() -> None:
+            self.push_screen(RunScreen(plan, loaded.manifest, registry, self.store))
+
+        self.push_screen(PlanScreen(plan, loaded.manifest, adapters.keys(), launch))

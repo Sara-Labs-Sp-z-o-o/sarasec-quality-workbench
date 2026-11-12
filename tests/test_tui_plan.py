@@ -92,7 +92,7 @@ async def test_plan_uses_selected_profile_and_leaves_files_unchanged(tmp_path: P
             await pilot.pause(0.1)
         assert scroll.max_scroll_y > 0
         assert scroll.scroll_y == scroll.max_scroll_y
-        assert "Execution" in app.export_screenshot()
+        assert "checkout" in app.export_screenshot()
         await pilot.resize_terminal(120, 24)
         await pilot.pause()
         table = next(item for item in app.screen.preview.renderables if isinstance(item, Table))
