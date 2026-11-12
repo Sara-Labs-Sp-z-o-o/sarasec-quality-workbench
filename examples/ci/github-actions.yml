@@ -1,0 +1,75 @@
+# Example pull-request workflow for a repository that uses SaraSec.
+#
+# Copy it to .github/workflows/sarasec.yml and adapt the marked values. It is an example, not a
+# tested action: pin every action to a full commit SHA and pin the SaraSec version you install.
+#
+# Trust model: the policy and the waivers are read from the BASE revision's manifest, so a pull
+# request cannot approve its own findings by editing them. Protect the base branch and require a
+# review for changes to the manifest (for example with CODEOWNERS). Untrusted pull request code
+# runs in an unprivileged job with read-only permissions. Do not use pull_request_target here.
+name: SaraSec
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  sarasec:
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      MANIFEST: sarasec.yaml # path of the manifest inside the repository
+    steps:
+      - uses: actions/checkout@v4 # pin to a commit SHA
+        with:
+          path: head
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4 # pin to a commit SHA
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5 # pin to a commit SHA
+      - name: Install SaraSec and the tools your profile needs
+        run: |
+          uv tool install "git+https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench@<release-tag>"
+          uv tool install ruff
+          uv tool install mypy
+          sarasec plugins bundle add
+
+      - name: Scan the base revision for the baseline
+        run: |
+          set +e
+          sarasec run --manifest "base/$MANIFEST" --repo base --head "$BASE_SHA" --json > base-report.json
+          code=$?
+          # 0, 1 and 2 still leave a usable report (modules that completed keep their findings).
+          # Anything else is a setup failure and must fail the job.
+          [ "$code" -le 2 ] || exit "$code"
+
+      - name: Scan the pull request against the baseline
+        run: |
+          git -C head diff --name-status -M "$BASE_SHA" "$HEAD_SHA" > renames.txt
+          sarasec run --manifest "base/$MANIFEST" --repo head \
+            --baseline base-report.json --renames renames.txt \
+            --base "$BASE_SHA" --head "$HEAD_SHA" --json > head-report.json
+
+      - name: Export reports
+        if: always()
+        run: |
+          run_id=$(python3 -c "import json;print(json.load(open('head-report.json'))['run_id'])")
+          sarasec export --run-id "$run_id" --format markdown --out reports/report.md
+          sarasec export --run-id "$run_id" --format agent-json --out reports/fix-brief.json
+          sarasec export --run-id "$run_id" --format sarif --out reports/sarasec.sarif
+      - uses: actions/upload-artifact@v4 # pin to a commit SHA
+        if: always()
+        with:
+          name: sarasec-reports
+          path: |
+            reports/
+            base-report.json
+            head-report.json

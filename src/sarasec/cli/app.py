@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
@@ -21,7 +22,7 @@ from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.export import ExportError, ExportFormat, export
+from sarasec.findings.export import ExportError, ExportFormat, export, summary_markdown
 from sarasec.findings.models import RunRecord
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
@@ -268,7 +269,22 @@ def run(
         typer.echo(record.model_dump_json(indent=2))
     else:
         _print_run(record)
+    if loaded.manifest.integrations.github_feedback.mode == "on":
+        _publish_github_summary(record)
     raise typer.Exit(exit_code(record.status))
+
+
+def _publish_github_summary(record: RunRecord) -> None:
+    """Append the CI summary to the job summary GitHub offers. Best effort: the exit code and
+    the stored report stay authoritative whether or not this succeeds."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(summary_markdown(record) + "\n")
+    except (OSError, ExportError) as exc:
+        typer.echo(f"warning: could not write the GitHub job summary: {exc}", err=True)
 
 
 def _load_baseline(store: Store, value: str | None) -> tuple[RunRecord | None, str | None]:

@@ -293,3 +293,47 @@ class TestExportCommand:
         result = runner.invoke(app, ["export", "--run-id", "legacy", "--format", "markdown"])
         assert result.exit_code == 3 and "no verdict" in result.output
         assert runner.invoke(app, ["export", "--run-id", "legacy"]).exit_code == 0
+
+
+class TestGithubSummary:
+    def enable(self, manifest: Path, mode: str) -> None:
+        data = yaml.safe_load(manifest.read_text())
+        data["integrations"] = {"github_feedback": {"mode": mode}}
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def test_the_summary_is_appended_when_the_integration_is_on(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path, monkeypatch
+    ) -> None:
+        summary = tmp_path / "summary.md"
+        summary.write_text("earlier step\n")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        self.enable(manifest, "on")
+        scan.findings = ("E1",)
+        assert invoke(manifest, repo).exit_code == 2
+        text = summary.read_text()
+        assert text.startswith("earlier step\n") and "**Verdict: incomplete**" in text
+
+    def test_nothing_is_written_when_the_integration_is_off(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path, monkeypatch
+    ) -> None:
+        summary = tmp_path / "summary.md"
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        self.enable(manifest, "off")
+        assert invoke(manifest, repo).exit_code == 0
+        assert not summary.exists()
+
+    def test_nothing_happens_outside_github(self, scan, manifest, repo, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+        self.enable(manifest, "on")
+        assert invoke(manifest, repo).exit_code == 0
+
+    def test_a_failing_summary_never_changes_the_exit_code(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "missing-dir" / "summary.md"))
+        self.enable(manifest, "on")
+        scan.findings = ("E1",)
+        result = runner.invoke(
+            app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--head", HEAD]
+        )
+        assert result.exit_code == 2 and "could not write the GitHub job summary" in result.output
