@@ -1,0 +1,256 @@
+"""E-BPR05a: one end-to-end suite for the default bundle and an independent plugin.
+
+Every scenario runs against both subjects in ``subjects.py`` through the real CLI, the shared
+planner, the bounded runner, the baseline differ and the policy engine, with synthetic tools on
+``PATH``. A scenario that holds for one subject and not the other means one of them has a
+privileged path, which the plugin standard forbids.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from contract.subjects import BUNDLE, INDEPENDENT, SUBJECTS, Found, Subject
+from sarasec.cli import app as cli
+from sarasec.cli.app import app
+from sarasec.config.loader import load_manifest
+from sarasec.core.executor import CommandPolicy, sandbox_available
+from sarasec.core.planner import Context, build_plan
+from sarasec.core.store import Store
+from sarasec.findings.models import ModuleResult, ModuleStatus, RunRecord, RunStatus
+from sarasec.plugins.package import package_digest
+from sarasec.plugins.registry import load_registry
+from sarasec.tui import run as tui_run
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
+)
+
+runner = CliRunner()
+BASE = "b" * 40
+HEAD = "a" * 40
+DEBT: tuple[Found, ...] = (("F401", "a.py", 1),)
+WORSE: tuple[Found, ...] = (*DEBT, ("E501", "b.py", 2))
+
+
+@dataclass
+class Bench:
+    """A private home, checkout and ``PATH`` for one scenario."""
+
+    root: Path
+    bin: Path
+    repo: Path
+
+    def tool(
+        self,
+        subject: Subject,
+        files: int = 2,
+        findings: tuple[Found, ...] = (),
+        *,
+        version: str | None = None,
+        leak_port: int | None = None,
+    ) -> None:
+        """Install (or replace) the synthetic tool a subject wraps."""
+        path = self.bin / subject.tool
+        path.write_text(
+            "#!/usr/bin/env python3\nimport sys\n"
+            + subject.tool_script(files, findings, version=version, leak_port=leak_port)
+        )
+        path.chmod(0o755)
+
+    def no_tool(self, subject: Subject) -> None:
+        (self.bin / subject.tool).unlink(missing_ok=True)
+
+    def cli(self, *args: str) -> Any:
+        return runner.invoke(app, list(args))
+
+    def add(self, package: Path, *extra: str) -> Any:
+        return self.cli("plugins", "add", str(package), "--digest", package_digest(package), *extra)
+
+    def install(self, subject: Subject, version: str | None = None) -> Path:
+        package = subject.copy(
+            self.root / f"{subject.name}-{version or 'orig'}", plugin_version=version
+        )
+        result = self.add(package, "--upgrade")
+        assert result.exit_code == 0, result.output
+        return package
+
+    def manifest(
+        self,
+        *subjects: Subject,
+        mode: str = "gate",
+        settings: dict[str, Any] | None = None,
+        name: str = "sarasec.yaml",
+    ) -> Path:
+        data = {
+            "schema_version": 1,
+            "target": {"id": "demo", "repository": "example-org/demo", "languages": ["python"]},
+            "execution": {"default_profile": "p"},
+            "profiles": {"p": [s.alias for s in subjects]},
+            "plugin_checks": {
+                s.check: {"mode": mode, "settings": settings or {}} for s in subjects
+            },
+        }
+        path = self.root / name
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        assert self.cli("targets", "add", str(path)).exit_code == 0
+        return path
+
+    def plan(self, manifest: Path, context: str = "local") -> dict[str, Any]:
+        result = self.cli("plan", "--manifest", str(manifest), "--context", context, "--json")
+        assert result.exit_code == 0, result.output
+        parsed: dict[str, Any] = json.loads(result.output)
+        return parsed
+
+    def run(self, manifest: Path, *extra: str) -> tuple[int, RunRecord]:
+        result = self.cli(
+            "run", "--manifest", str(manifest), "--repo", str(self.repo), "--json", *extra
+        )
+        return result.exit_code, RunRecord.model_validate_json(result.output)
+
+    def baseline(self, manifest: Path, name: str = "base.json") -> Path:
+        """Run as the base revision and keep the report the way CI would."""
+        _, record = self.run(manifest, "--head", BASE)
+        path = self.root / name
+        path.write_text(record.model_dump_json(), encoding="utf-8")
+        return path
+
+    def head(self, manifest: Path, baseline: Path) -> tuple[int, RunRecord]:
+        return self.run(manifest, "--baseline", str(baseline), "--base", BASE, "--head", HEAD)
+
+
+@pytest.fixture
+def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
+    root = tmp_path / "work"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "python3").symlink_to(sys.executable)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("import os\n")
+    (repo / "b.py").write_text("x = 1\n")
+    # Only the synthetic tools and python3 are visible: a real ruff must never answer for a fake.
+    policy = CommandPolicy(frozenset(), search_path=str(root / "bin"), sandbox=False)
+    monkeypatch.setattr(cli, "default_policy", lambda: policy)
+    monkeypatch.setattr(tui_run, "CommandPolicy", lambda **_: policy)
+    return Bench(root, root / "bin", repo)
+
+
+def only(record: RunRecord) -> ModuleResult:
+    assert len(record.modules) == 1, [m.key for m in record.modules]
+    return record.modules[0]
+
+
+def tree(repo: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(repo)): p.read_bytes() for p in sorted(repo.rglob("*")) if p.is_file()
+    }
+
+
+def subject_ids(subject: Subject) -> str:
+    return subject.name
+
+
+each = pytest.mark.parametrize("subject", SUBJECTS, ids=subject_ids)
+
+
+# ---- core-only install ---------------------------------------------------------------
+
+
+@each
+def test_core_without_the_plugin_is_incomplete_never_green(bench: Bench, subject: Subject) -> None:
+    manifest = bench.manifest(subject)
+    entry = bench.plan(manifest)["modules"][0]
+    assert entry["key"] == subject.alias and entry["status"] == "planned"
+    assert "plugin" not in entry, "nothing is attributed to a plugin that is not installed"
+    code, record = bench.run(manifest)
+    assert only(record).status is ModuleStatus.INCOMPLETE
+    assert record.status is RunStatus.INCOMPLETE and code == 2
+
+
+@each
+def test_registered_plugin_makes_the_alias_runnable(bench: Bench, subject: Subject) -> None:
+    manifest = bench.manifest(subject)
+    bench.tool(subject, files=2)
+    package = bench.install(subject)
+    entry = bench.plan(manifest)["modules"][0]
+    assert entry["key"] == subject.alias and entry["status"] == "planned"
+    assert entry["plugin"]["package_digest"] == package_digest(package)
+    code, record = bench.run(manifest)
+    module = only(record)
+    assert module.key == subject.alias and module.status is ModuleStatus.PASSED
+    assert module.plugin is not None and module.plugin.plugin_id == subject.plugin_id
+    assert module.engine == subject.check and module.engine_version == subject.version
+    assert (record.status, code) == (RunStatus.PASSED, 0)
+
+
+# ---- CLI, TUI and CI use one planner and one runner ---------------------------------
+
+
+@each
+def test_cli_tui_and_ci_plan_identically(bench: Bench, subject: Subject) -> None:
+    import asyncio
+
+    from textual.widgets import Select
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.plan import PlanScreen
+
+    manifest = bench.manifest(subject)
+    bench.install(subject)
+    cli_plan = bench.plan(manifest)
+
+    async def tui_plan() -> Any:
+        app = WorkbenchApp(RegistryTargetSource(Store()))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.press("down", "enter")
+            app.query_one("#profile", Select).value = "p"
+            await pilot.press("p")
+            assert isinstance(app.screen, PlanScreen)
+            return app.screen.plan
+
+    tui = asyncio.run(tui_plan())
+    assert tui.to_dict() == cli_plan, "the TUI preview is the CLI plan, not its own"
+
+    ci = bench.plan(manifest, "pull_request")
+    assert ci["modules"] == cli_plan["modules"], "a CI plan changes no plugin decision"
+    assert ci["plan_digest"] != cli_plan["plan_digest"] and ci["context"] == "pull_request"
+
+
+@each
+def test_cli_tui_and_ci_runs_agree(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    bench.tool(subject, files=3, findings=DEBT)
+    manifest = bench.manifest(subject, mode="audit")
+    loaded = load_manifest(manifest)
+
+    cli_code, cli_record = bench.run(manifest)
+    _, ci_record = bench.run(manifest, "--context", "pull_request")
+    registry = load_registry(Store())
+    plan = build_plan(loaded.manifest, loaded.digest, "p", Context.LOCAL, registry)
+    tui_record = tui_run.run_local_plan(
+        plan, loaded.manifest, registry, Store(), bench.repo, threading.Event()
+    )
+
+    def summary(record: RunRecord) -> list[Any]:
+        return [
+            (m.key, m.status, [f.fingerprint for f in m.findings], m.plugin, m.coverage)
+            for m in record.modules
+        ]
+
+    assert summary(cli_record) == summary(tui_record) == summary(ci_record)
+    assert only(cli_record).status is ModuleStatus.FINDINGS
+    assert cli_record.plan_digest == tui_record.plan_digest
+    assert cli_code == 0 and cli_record.status is tui_record.status is RunStatus.PASSED
+
+
