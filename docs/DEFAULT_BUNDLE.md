@@ -1,6 +1,6 @@
 # Default quality bundle
 
-> **Status: implemented (E-BPR03), host API 1.1.** The bundle is one first-party plugin package, `org.sarasec.quality`, with six independently configurable checks. It is shipped with SaraSec but is an ordinary plugin: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Policy evaluation of its findings (gate verdicts) is not implemented yet (E-BPR05).
+> **Status: implemented (E-BPR03), host API 1.1.** The bundle is one first-party plugin package, `org.sarasec.quality`, with six independently configurable checks. It is shipped with SaraSec but is an ordinary plugin: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -77,7 +77,7 @@ Report paths must stay inside the checkout. Absolute paths, `..`, symbolic links
 | Situation | Module status |
 |---|---|
 | Tool or report parsed, units analyzed, no findings | `passed` |
-| Findings, units analyzed | `findings` (a gate-mode module with findings makes the run `incomplete` until E-BPR05) |
+| Findings, units analyzed | `findings` (in gate mode, new or regressed findings block and findings with no usable baseline make the run `incomplete`) |
 | Tool not on `PATH`, no report configured, a configured report missing | `incomplete` |
 | Zero units analyzed: Ruff found no files, no tests discovered, every test skipped, a tsc report without `--listFiles`, an empty ESLint or coverage report | `incomplete`, with the reason shown |
 | Report in the wrong format, malformed or oversized input, tool failure, timeout, unrecognized tool output | `error` |
@@ -98,7 +98,7 @@ The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-imple
 
 - `tsc`, ESLint and the target's test commands are not run directly; only their reports are read. A report carries no proof of when or from which revision it was produced, so a stale report reads as current. Only the digest of what was read is recorded.
 - Paths in reports from another machine are mapped onto the checkout by stripping the checkout prefix or by the longest matching suffix that is a real file. A path that cannot be placed is not invented: coverage still counts it, and other findings point at the report instead.
-- Coverage is line coverage. Branch coverage, changed-line coverage and baseline comparison are not evaluated (E-BPR05). Coverage never shows that tests are meaningful.
+- Coverage is line coverage. Branch coverage and changed-line coverage are not evaluated. Findings are compared with a baseline by the policy, but coverage is not gated on its change. Coverage never shows that tests are meaningful.
 - Flaky detection recognizes duplicate results within one report and the retry markers some runners write. It cannot see retries a runner does not report.
 - Ruff's and mypy's version constraints are not enforced by the host, and mypy runs in the host's Python environment.
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.

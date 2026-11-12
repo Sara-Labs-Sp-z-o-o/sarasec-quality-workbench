@@ -1,0 +1,135 @@
+# CI, baselines and policy
+
+> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), branch coverage or changed-line policy, and published GitHub check runs or annotations. Only the job summary is written.
+
+## How a verdict is reached
+
+```mermaid
+flowchart LR
+    S[Scan head] --> C[Classify against baseline]
+    B[Baseline report of the base revision] --> C
+    R[Rename list from git] --> C
+    C --> P[Policy: thresholds + waivers]
+    P --> V[Verdict + exit code]
+    V --> E[Exports: JSON, Markdown, SARIF, agent brief, summary]
+```
+
+1. The scan produces module results and findings, as before. Its `report_digest` identifies this scan evidence only.
+2. Each finding is compared with the baseline and gets a relation: `new`, `regressed`, `existing` or `unclassified`. Findings present only in the baseline are `resolved`.
+3. The policy turns relations, thresholds and waivers into a status, an exit code and a verdict, stored with the run and carrying its own `verdict_digest`.
+
+## Exit codes
+
+| Code | Run status | Meaning |
+|---|---|---|
+| `0` | `passed` | Every enabled module completed and no gate finding blocks. Audit findings are permitted and still listed. |
+| `1` | `policy_failed` | At least one finding blocks under the policy. |
+| `2` | `incomplete` | A check errored, was unavailable or analyzed nothing, or a gate finding could not be compared with a baseline. A required CI gate must not treat `2` as success. |
+| `3` | | Invalid configuration or setup, including a corrupt, edited or foreign baseline. |
+| `130` | `cancelled` | The run was cancelled. |
+
+A proven violation wins over incompleteness: when both exist the run is `policy_failed` (`1`) and the verdict still lists what was incomplete.
+
+## Baselines
+
+```bash
+sarasec run --manifest base/sarasec.yaml --repo base --head "$BASE_SHA" --json > base-report.json
+sarasec run --manifest base/sarasec.yaml --repo head \
+  --baseline base-report.json --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --renames renames.txt        # git diff --name-status -M BASE HEAD
+```
+
+`--baseline` takes an exported JSON report or the id of a stored run. A baseline is accepted only if all of this holds:
+
+| Check | Failure |
+|---|---|
+| The file is a run report whose content matches its own report digest | exit `3` (corrupt or edited) |
+| It is for the same target and repository | exit `3` |
+| It records the revision it scanned, and that revision equals `--base` | the baseline is *unusable*: nothing is classified, gate findings make the run `incomplete` |
+
+The digest check detects corruption and careless edits. It does not authenticate who produced the report: keep the baseline artifact in a place the pull request cannot write, and produce it on the protected base revision.
+
+### What can be compared
+
+Each module is compared on its own. Its base result must have completed with analyzed units and match the head on engine, engine version, plugin package digest and version, plugin configuration digest and coverage unit. If any of these differ, or the base module errored, was incomplete or is missing, the module's findings stay `unclassified` and the reason is listed. This is deliberate: a tool upgrade or a configuration change must not turn existing debt into new violations, and must not hide a regression behind a clean-looking diff. After a planned upgrade, produce a fresh baseline.
+
+### Matching
+
+Findings are matched by fingerprint, which does not include line numbers, so moving code within a file keeps its identity. A finding whose severity is higher than the baseline's is `regressed`. With `--renames`, a finding in a renamed file is matched to the base finding in the old path with the same rule, symbol and message; each base finding is claimed at most once. Paths git quotes because of unusual characters are ignored, which can only make a verdict stricter.
+
+## Policy
+
+```yaml
+policy:
+  strategy: baseline_aware
+  critical_legacy_policy: explicit_approval_required   # or "off"
+  thresholds:
+    default: {min_severity: low, min_confidence: medium}
+    security.secrets: {min_severity: info, min_confidence: low}
+```
+
+Only `gate` mode modules can block. For each gate finding, in this order:
+
+| Situation | Effect |
+|---|---|
+| An active waiver covers it | accepted, listed under waived |
+| Verification status `review_required` | listed, never blocks |
+| Below the module's severity or confidence threshold | ignored |
+| `new` or `regressed` | **blocks** |
+| `existing` and `critical`, while `critical_legacy_policy` is `explicit_approval_required` | **blocks** until a waiver records the approval |
+| `existing` otherwise | allowed, reported as debt |
+| `unclassified` | the run is `incomplete` |
+
+Audit findings are shown but never block or make a run incomplete. Every enabled module still has to complete: an errored, unavailable or empty module makes the run `incomplete`, as it did before policy existed. A run in which nothing was verified is `incomplete`.
+
+Thresholds default to `low` severity and `medium` confidence. Policy reads no model output and no clock except the evaluation date, so the same report, manifest, baseline and date give the same verdict.
+
+## Waivers
+
+```yaml
+waivers:
+  - id: legacy-e501
+    module: quality.ruff
+    rule_id: E501
+    path: src/legacy/**
+    reason: Legacy module scheduled for removal in the Q3 rewrite
+    approver: wiktor
+    created: 2026-01-10
+    expires: 2026-03-10
+```
+
+A waiver names one finding (`fingerprint`) or one rule together with a path glob. It always has an approver, a reason, a creation date and an expiry at most 180 days later; a glob must contain at least one literal path segment, so a blanket ignore cannot be written. `*` and `?` stay within a path segment, `**` crosses directories. A waiver is in force from `created` to `expires` inclusive. Outside that window it is reported as `not_yet_valid` or `expired` and accepts nothing; one that matches nothing is reported `unused` so stale entries are visible. An invalid waiver is an invalid manifest (exit `3`).
+
+Waivers live in the manifest, so **the manifest that decides a run must come from a revision the author of the change does not control**. In a pull request workflow, read it from the base revision and require review for changes to it. The example does this. The verdict records the policy digest, which covers thresholds and waivers.
+
+## Exports
+
+```bash
+sarasec export --run-id RUN_ID --format markdown   --out reports/report.md
+sarasec export --run-id RUN_ID --format agent-json --out reports/fix-brief.json
+sarasec export --run-id RUN_ID --format sarif      --out reports/sarasec.sarif
+sarasec export --run-id RUN_ID --format summary                       # standard output
+```
+
+| Format | Content |
+|---|---|
+| `json` | The full run record, canonical key order |
+| `markdown` | Verdict, modules, blocking violations, incomplete checks, findings table (first 200 rows), resolved debt, waivers, provenance |
+| `sarif` | SARIF 2.1.0, one run per module, stable partial fingerprints, baseline state, waived findings as external suppressions |
+| `agent-json` | Blocking findings as tasks with scope, observation, expected invariant, investigation hint, acceptance and re-check command, plus what is incomplete |
+| `summary` | A screenful: verdict, blocking, incomplete, waivers not in force |
+
+Exports decide nothing; they read the stored verdict. Text that originates in findings is neutralised in Markdown output and the agent brief marks those fields as untrusted data. `proven` in the brief is true only when a finding's verification status is `verified`: a tool result is not a proven vulnerability. A run stored before policy evaluation has no verdict and cannot be exported except as JSON. Only the file named by `--out` is written; an existing file needs `--force`, a symbolic link or directory is refused.
+
+## GitHub Actions
+
+[`examples/ci/github-actions.yml`](../examples/ci/github-actions.yml) is a pull request workflow: it scans the base revision, scans the head against that baseline with the rename list, exports reports and uploads them. With `integrations.github_feedback: {mode: "on"}` the run also appends the summary to the job summary. That is best effort and never changes the exit code. The workflow is read-only, runs untrusted code without privileges, never uses `pull_request_target`, and takes policy and waivers from the base revision. It is an example you adapt, not a published action; pin every action to a commit SHA.
+
+## Known limitations
+
+- The baseline is a report produced by a job you control. SaraSec verifies it is intact and describes the base revision, not who made it.
+- A baseline must come from compatible tools. After upgrading a scanner, a plugin or a plugin's settings, the first run against an older baseline is `incomplete` until the baseline is regenerated.
+- Rename mapping needs the git rename list; without it a moved file's findings are `new`.
+- A check that reached its findings cap (the bundle reports at most 1000 per check and says so) gives an incomplete baseline: findings beyond the cap look `new` in a later run. Reduce the findings at the source.
+- Policy does not yet consume branch coverage, changed-line coverage or flaky-test history.
+- No GitHub check runs or inline annotations are published, and `findings list` is not implemented.

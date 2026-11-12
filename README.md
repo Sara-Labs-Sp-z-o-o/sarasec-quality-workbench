@@ -5,7 +5,7 @@ Find problems, explain them, and block regressions. Let coding agents implement 
 
 **Terminal-first · Read-only against target source · Local-first · CI-compatible**
 
-> **Project status: early development (E-BPR02b).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. Local plugin packages can be validated, registered against a pinned content digest and, if they declare a Python entrypoint, run through the sandboxed bounded runner with strictly validated output and recorded provenance (see the [plugin standard](docs/PLUGIN_STANDARD.md) for what the sandbox does and does not enforce). **No scanner plugins ship yet**, so `sarasec run` still reports every enabled built-in module as `incomplete` rather than pretending a clean result. Policy evaluation of plugin findings is not implemented. The Textual shell can select registered targets and profiles. Baselines and exports are not implemented; commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
+> **Project status: early development (E-BPR05).** The `sarasec` CLI can validate target manifests, register targets, print a deterministic dry-run plan and execute a plan through a safe runner that stores redacted reports. Local plugin packages can be validated, registered against a pinned content digest and, if they declare a Python entrypoint, run through the sandboxed bounded runner with strictly validated output and recorded provenance (see the [plugin standard](docs/PLUGIN_STANDARD.md) for what the sandbox does and does not enforce). Until the bundle is registered (`sarasec plugins bundle add`), `sarasec run` reports every enabled built-in module as `incomplete` rather than pretending a clean result. The default quality bundle ships and the baseline-aware policy is implemented: `sarasec run` can compare with a baseline report, apply thresholds and waivers and exit with a documented code, and `sarasec export` writes JSON, Markdown, SARIF and agent-brief reports (see [CI, baselines and policy](docs/CI_AND_BASELINES.md)). The Textual shell can select registered targets and profiles. Commands marked *planned* below are not executable. Real application screenshots will be added as the corresponding features ship.
 
 ## Why SaraSec?
 
@@ -115,10 +115,17 @@ Press `P` to preview the plan for the selected profile in the local context. It 
 
 ```bash
 uv run sarasec findings list --target demo-app --new-only
-uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.md
 ```
 
-Exit codes: `0` complete and passed, `2` required checks incomplete or unavailable, `3` invalid configuration, `130` cancelled. Code `1` (policy blocked) arrives with the policy engine.
+**Baseline, policy and exports:**
+
+```bash
+uv run sarasec run --manifest base/sarasec.yaml --repo head --baseline base-report.json --base BASE_SHA --head HEAD_SHA
+uv run sarasec export --run-id RUN_ID --format markdown --out ./reports/report.md
+uv run sarasec export --run-id RUN_ID --format agent-json --out ./reports/fix-brief.json
+```
+
+Exit codes: `0` complete and passed, `1` policy blocked, `2` required checks incomplete or unavailable, `3` invalid configuration, `130` cancelled. A gate finding that cannot be compared with a baseline is `incomplete`, not passed.
 
 Scanner binaries, a bundled demo scan and troubleshooting will be documented when the corresponding adapters ship.
 
@@ -134,7 +141,7 @@ The `deep` profile does **not** by itself authorize network scanning. Dangerous 
 
 ## What blocks a pull request?
 
-SaraSec is **baseline-aware**: it blocks new or regressed violations under approved deterministic rules, rather than forcing an entire legacy codebase to be clean on day one. Existing issues remain visible. Scanner failures and missing tests are reported as **incomplete**, not passed. Critical-risk overrides require a deliberate, reviewed policy decision.
+SaraSec is **baseline-aware**: it blocks new or regressed violations under approved deterministic rules, rather than forcing an entire legacy codebase to be clean on day one. Existing issues remain visible. Scanner failures and missing tests are reported as **incomplete**, not passed. Critical-risk overrides require a deliberate, reviewed policy decision: an expiring waiver with a named approver. Details, exit codes and a pull request workflow are in [CI, baselines and policy](docs/CI_AND_BASELINES.md).
 
 AI recommendations and PostHog signals are advisory; they can be copied into an agent-ready brief, but are not trusted as proof of a vulnerability.
 
@@ -158,7 +165,9 @@ sarasec-quality-workbench/
 ├── README.md
 ├── pyproject.toml
 ├── src/sarasec/
-│   ├── core/              # planner, runner, schema and policy
+│   ├── core/              # planner, runner, executor and store
+│   ├── baseline/          # baseline comparison and rename mapping
+│   ├── policy/            # thresholds, waivers, verdicts and exit codes
 │   ├── plugins/           # registry and shared host contracts
 │   ├── bundle/            # first-party plugin bundle and its digest lock
 │   ├── findings/          # normalized evidence and exports

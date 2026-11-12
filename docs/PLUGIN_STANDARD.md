@@ -85,4 +85,6 @@ A sample plugin should pass the same contract suite as third-party packages. No 
 
 **Not enforced, and not claimed:** read confinement (a plugin can read any file the user can read, not only the target); memory or process-count limits; restricting which subprocesses a plugin starts (declared `tools` are checked for presence only, and their version constraints are not enforced); Windows confinement (refused, as for built-in adapters); network grants (permissions remain requests); findings without a file path, which still need a stable scenario reference; `verified` status for plugin findings.
 
-**Not implemented yet:** policy evaluation of plugin findings and gate verdicts (E-BPR05), baseline comparison with plugin provenance, CI wiring, the TUI module registry for plugin checks (E-FPR02a) and the remaining contract-suite cases (baseline drift, offline behavior, end-to-end default-bundle plugin; E-BPR05a).
+**Policy (E-BPR05):** plugin findings are classified against a baseline only when plugin ID, check ID, version, package digest and effective-configuration digest all match the baseline run, and are evaluated by the host policy like any built-in result (see [CI, baselines and policy](CI_AND_BASELINES.md)). A plugin cannot influence the verdict.
+
+**Not implemented yet:** the TUI module registry for plugin checks (E-FPR02a) and the remaining contract-suite cases (offline behavior, end-to-end default-bundle plugin; E-BPR05a).

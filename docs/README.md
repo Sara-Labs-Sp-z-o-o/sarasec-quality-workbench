@@ -10,6 +10,7 @@ The repository's [root README](../README.md) is the landing page. This index kee
 4. [Contributing](../CONTRIBUTING.md) — review discipline and test expectations.
 5. [Plugin standard](PLUGIN_STANDARD.md) — contract for independently versioned checks, trust boundaries, lifecycle and conformance. Registration and bounded execution are implemented; its status section lists what is and is not enforced.
 6. [Default quality bundle](DEFAULT_BUNDLE.md) — the first-party Ruff, mypy, TypeScript, ESLint, test-result and coverage checks: install, inputs, configuration, outcomes and limitations.
+7. [CI, baselines and policy](CI_AND_BASELINES.md) — baseline comparison, thresholds, waivers, exit codes, exports and the GitHub Actions example.
 
 ## Documentation deliverables as implementation progresses
 
@@ -20,7 +21,6 @@ Add these focused guides when their underlying commands have been implemented an
 | Getting started | Windows/Linux install, prerequisites, first safe demo scan, uninstall |
 | Configuration | target manifests, profiles, effective config, toggles, local overrides versus version-controlled CI policy |
 | Scanners and capabilities | which binaries are needed, supported inputs, skipped/unavailable behavior, runtime budgets |
-| CI and baselines | GitHub Actions setup, finding fingerprints, waivers, changed-vs-existing policy, incomplete check handling |
 | Architecture | typed contracts, adapters, runner isolation, SQLite lifecycle, plugin extensibility |
 | Safety and privacy | data classifications, no-source-writes rule, advisory AI sharing, staging test permissions |
 | Troubleshooting | missing scanners, invalid config, unavailable tool, offline behavior, crash/report recovery |
