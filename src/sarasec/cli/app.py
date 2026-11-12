@@ -21,6 +21,7 @@ from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
+from sarasec.findings.export import ExportError, ExportFormat, export
 from sarasec.findings.models import RunRecord
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
@@ -351,6 +352,44 @@ def runs_show(
         typer.echo(record.model_dump_json(indent=2))
     else:
         _print_run(record)
+
+
+@app.command("export")
+def export_run(
+    run_id: Annotated[str, typer.Option("--run-id", help="Stored run to export.")],
+    fmt: Annotated[ExportFormat, typer.Option("--format", help="Export format.")] = (
+        ExportFormat.JSON
+    ),
+    out: Annotated[
+        Path | None, typer.Option("--out", help="File to write; standard output when omitted.")
+    ] = None,
+    force: Annotated[bool, typer.Option("--force", help="Overwrite an existing file.")] = False,
+) -> None:
+    """Export a stored run as JSON, Markdown, SARIF, an agent brief or a CI summary.
+
+    Writes only the file you name, never into a scanned checkout on its own.
+    """
+    try:
+        record = Store().get_run(run_id)
+        if record is None:
+            raise _fail(f"unknown run {run_id!r}")
+        text = export(record, fmt)
+    except (StoreError, ExportError) as exc:
+        raise _fail(str(exc)) from exc
+    if out is None:
+        typer.echo(text, nl=not text.endswith("\n"))
+        return
+    try:
+        if out.is_symlink() or (out.exists() and not out.is_file()):
+            raise _fail(f"refusing to write to {out}: not a regular file")
+        if out.exists() and not force:
+            raise _fail(f"{out} exists; pass --force to overwrite it")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w" if force else "x", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except OSError as exc:
+        raise _fail(f"cannot write {out}: {exc.strerror}") from exc
+    typer.echo(f"wrote {fmt.value} export of {run_id} to {out}")
 
 
 @app.command()

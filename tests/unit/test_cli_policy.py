@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -224,3 +225,71 @@ def test_a_baseline_for_another_target_stops_before_any_run_is_recorded(  # type
     result = invoke(manifest, repo, "--baseline", str(base), "--base", BASE)
     assert result.exit_code == 3 and "not o/r / t1" in result.output
     assert len(Store().list_runs()) == before
+
+
+class TestExportCommand:
+    def stored(self, scan, manifest: Path, repo: Path) -> str:  # type: ignore[no-untyped-def]
+        scan.findings = ("E1",)
+        return RunRecord.model_validate_json(invoke(manifest, repo).output).run_id
+
+    def test_every_format_exports_to_a_file(self, scan, manifest, repo, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        run_id = self.stored(scan, manifest, repo)
+        for fmt, marker in (
+            ("json", '"verdict"'),
+            ("markdown", "# SaraSec report"),
+            ("sarif", '"version": "2.1.0"'),
+            ("agent-json", "sarasec.agent-brief/1"),
+            ("summary", "## SaraSec verdict"),
+        ):
+            out = tmp_path / "reports" / f"out.{fmt}"
+            result = runner.invoke(
+                app, ["export", "--run-id", run_id, "--format", fmt, "--out", str(out)]
+            )
+            assert result.exit_code == 0, result.output
+            assert marker in out.read_text(encoding="utf-8")
+
+    def test_without_out_it_prints_to_standard_output(self, scan, manifest, repo) -> None:  # type: ignore[no-untyped-def]
+        run_id = self.stored(scan, manifest, repo)
+        result = runner.invoke(app, ["export", "--run-id", run_id, "--format", "summary"])
+        assert result.exit_code == 0 and "## SaraSec verdict" in result.output
+
+    def test_an_existing_file_needs_force(self, scan, manifest, repo, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        run_id = self.stored(scan, manifest, repo)
+        out = tmp_path / "r.md"
+        out.write_text("keep me")
+        args = ["export", "--run-id", run_id, "--format", "markdown", "--out", str(out)]
+        refused = runner.invoke(app, args)
+        assert refused.exit_code == 3 and out.read_text() == "keep me"
+        assert runner.invoke(app, [*args, "--force"]).exit_code == 0
+        assert out.read_text().startswith("# SaraSec report")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+    def test_a_symlink_target_is_refused(self, scan, manifest, repo, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        run_id = self.stored(scan, manifest, repo)
+        victim = tmp_path / "victim.txt"
+        victim.write_text("keep me")
+        link = tmp_path / "link.md"
+        link.symlink_to(victim)
+        result = runner.invoke(app, ["export", "--run-id", run_id, "--out", str(link), "--force"])
+        assert result.exit_code == 3 and "not a regular file" in result.output
+        assert victim.read_text() == "keep me"
+
+    def test_a_directory_target_is_refused(self, scan, manifest, repo, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        run_id = self.stored(scan, manifest, repo)
+        result = runner.invoke(
+            app, ["export", "--run-id", run_id, "--out", str(tmp_path), "--force"]
+        )
+        assert result.exit_code == 3 and "not a regular file" in result.output
+
+    def test_unknown_runs_exit_3(self, scan) -> None:  # type: ignore[no-untyped-def]
+        result = runner.invoke(app, ["export", "--run-id", "nope"])
+        assert result.exit_code == 3 and "unknown run" in result.output
+
+    def test_a_run_stored_without_a_verdict_cannot_be_exported(self, scan) -> None:  # type: ignore[no-untyped-def]
+        from policy_support import module, record, sealed
+
+        legacy = sealed(record(module())).model_copy(update={"run_id": "legacy"})
+        Store().save_run(legacy)
+        result = runner.invoke(app, ["export", "--run-id", "legacy", "--format", "markdown"])
+        assert result.exit_code == 3 and "no verdict" in result.output
+        assert runner.invoke(app, ["export", "--run-id", "legacy"]).exit_code == 0
