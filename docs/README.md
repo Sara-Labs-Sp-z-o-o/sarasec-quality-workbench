@@ -9,7 +9,7 @@ The repository's [root README](../README.md) is the landing page. This index kee
 3. [Screenshot and demo protocol](SCREENSHOTS.md) — synthetic fixtures, privacy requirements, filenames and visual QA.
 4. [Contributing](../CONTRIBUTING.md) — review discipline and test expectations.
 5. [Plugin standard](PLUGIN_STANDARD.md) — contract for independently versioned checks, trust boundaries, lifecycle and conformance. Registration and bounded execution are implemented; its status section lists what is and is not enforced.
-6. [Default quality bundle](DEFAULT_BUNDLE.md) — the first-party Ruff, mypy, TypeScript, ESLint, test-result and coverage checks: install, inputs, configuration, outcomes and limitations.
+6. [Default bundle](DEFAULT_BUNDLE.md) — the first-party quality checks (Ruff, mypy, TypeScript, ESLint, test results, coverage) and security checks (TruffleHog, OSV-Scanner reports, Semgrep): install, inputs, configuration, outcomes and limitations.
 7. [CI, baselines and policy](CI_AND_BASELINES.md) — baseline comparison, thresholds, waivers, exit codes, exports and the GitHub Actions example.
 
 ## Documentation deliverables as implementation progresses

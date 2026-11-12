@@ -2,7 +2,7 @@
 
 > **Stage:** planned contracts, not yet a claim of a working implementation. This document should evolve alongside tested code.
 
-SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. Python and TypeScript support is planned through a default plugin bundle, while independently distributed packs add other stacks.
+SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. Python and TypeScript quality checks and the secret, dependency and SAST checks ship in a default plugin bundle, while independently distributed packs add other stacks.
 
 ## Pipeline
 
@@ -29,7 +29,7 @@ flowchart LR
 | Runner | Controls subprocesses, timeouts, concurrency and cancellation | Scanners cannot modify target source; artifacts are isolated |
 | Plugin registry / default bundle | Registers bundled and optional independent check descriptors | The same host contract, permissions and policy apply to all plugins |
 | Quality plugins | Reuse target lint, type, test and coverage checks (Ruff, mypy and report ingestion for TypeScript, ESLint, tests and coverage are implemented); architecture/test-integrity checks are planned | Don't claim ESLint ran if the target's script only runs TypeScript |
-| Security plugins | Secrets, dependencies, SAST, container/IaC, authorized API/DAST checks | Active probes require synthetic targets and explicit scopes |
+| Security plugins | Secrets (TruffleHog, offline and unverified, values never stored), dependencies (OSV-Scanner report ingestion) and SAST (Semgrep, pinned rule pack) are implemented; container/IaC and authorized API/DAST checks are planned | Active probes require synthetic targets and explicit scopes; a report that lists no packages is not a clean dependency result |
 | Findings store | Normalized location, evidence, severity, confidence, run ID, tool version | Strip secret values and minimize stored source snippets |
 | Baseline/policy engine ([guide](CI_AND_BASELINES.md)) | Compare new, existing and regressed findings; evaluate deterministic gates; thresholds and expiring waivers | Tool outages and skipped checks cannot return a passing verdict |
 | Advisory integrations | Optional LLM analysis and runtime signals | Never gate PRs without a verified deterministic rule; external source transfer requires opt-in |
