@@ -16,6 +16,7 @@ from sarasec.plugins.package import package_digest
 
 runner = CliRunner()
 PLUGIN_ID = "org.sarasec.quality"
+SECURITY_ID = "org.sarasec.security"
 
 
 def test_lock_matches_the_bundled_packages() -> None:
@@ -26,9 +27,17 @@ def test_lock_matches_the_bundled_packages() -> None:
     )
 
 
-def test_lock_lists_the_quality_package() -> None:
-    (package,) = bundle.load_lock()
-    assert (package.directory, package.plugin_id) == ("quality", PLUGIN_ID)
+def test_lock_lists_the_quality_and_security_packages() -> None:
+    assert [(p.directory, p.plugin_id) for p in bundle.load_lock()] == [
+        ("quality", PLUGIN_ID),
+        ("security", SECURITY_ID),
+    ]
+
+
+def test_the_shared_helper_is_the_same_in_both_packages() -> None:
+    """Each package must be self-contained, so the helper is copied; the copies must not drift."""
+    quality = (bundle.BUNDLE_DIR / "quality" / "_bundle.py").read_bytes()
+    assert quality == (bundle.BUNDLE_DIR / "security" / "_bundle.py").read_bytes()
 
 
 def test_bundle_add_registers_once_and_enables_nothing() -> None:
@@ -40,13 +49,17 @@ def test_bundle_add_registers_once_and_enables_nothing() -> None:
     added = runner.invoke(app, ["plugins", "bundle", "add"])
     assert added.exit_code == 0, added.output
     assert f"register: {PLUGIN_ID} 0.1.0" in added.output
+    assert f"register: {SECURITY_ID} 0.1.0" in added.output
     assert "registration enables nothing" in added.output
     again = runner.invoke(app, ["plugins", "bundle", "add"])
     assert again.exit_code == 0 and "unchanged" in again.output
 
     rows = json.loads(runner.invoke(app, ["plugins", "list", "--json"]).output)
-    assert [(r["plugin_id"], r["availability"]) for r in rows] == [(PLUGIN_ID, "available")]
-    assert len(rows[0]["checks"]) == 6
+    assert [(r["plugin_id"], r["availability"]) for r in rows] == [
+        (PLUGIN_ID, "available"),
+        (SECURITY_ID, "available"),
+    ]
+    assert [len(r["checks"]) for r in rows] == [6, 3]
     listing = runner.invoke(app, ["plugins", "bundle", "list"]).output
     assert "matches lock" in listing and "registered" in listing
 
@@ -156,3 +169,59 @@ def test_cli_run_of_ruff_and_mypy_leaves_the_checkout_untouched(tmp_path: Path) 
     assert modules["quality.ruff"]["status"] == "findings"
     assert modules["quality.mypy"]["status"] == "findings"
     assert sorted(p.name for p in repo.rglob("*")) == before
+
+
+SECURITY_MANIFEST = """\
+schema_version: 1
+target: {id: demo, repository: example-org/demo, languages: [python]}
+profiles: {p: [security.secrets, security.dependencies, security.sast]}
+plugin_checks:
+  org.sarasec.security/dependencies: {mode: audit, settings: {reports: [reports/osv.json]}}
+"""
+SYNTHETIC_TOKEN = "ghp_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
+
+
+@needs_sandbox
+@pytest.mark.skipif(
+    shutil.which("trufflehog") is None or shutil.which("semgrep") is None,
+    reason="trufflehog and semgrep needed",
+)
+def test_cli_run_of_the_security_checks_inside_the_sandbox(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "reports").mkdir(parents=True)
+    (repo / "app.py").write_text(
+        f'import os\nTOKEN = "{SYNTHETIC_TOKEN}"\n\n\ndef run(user):\n    os.system("ls " + user)\n'
+    )
+    (repo / "reports" / "osv.json").write_text(
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "source": {"path": "uv.lock", "type": "lockfile"},
+                        "packages": [
+                            {"package": {"name": "a", "version": "1", "ecosystem": "PyPI"}}
+                        ],
+                    }
+                ]
+            }
+        )
+    )
+    before = sorted(p.name for p in repo.rglob("*"))
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(SECURITY_MANIFEST)
+    assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
+    result = runner.invoke(
+        app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert SYNTHETIC_TOKEN not in result.output, "a secret never enters a report"
+    modules = {m["key"]: m for m in json.loads(result.output)["modules"]}
+    assert {k: m["status"] for k, m in modules.items()} == {
+        "security.secrets": "findings",
+        "security.dependencies": "passed",
+        "security.sast": "findings",
+    }
+    assert {f["rule_id"] for f in modules["security.sast"]["findings"]} == {
+        "sarasec-python-os-system-dynamic"
+    }
+    assert sorted(p.name for p in repo.rglob("*")) == before, "the checkout stays read-only"

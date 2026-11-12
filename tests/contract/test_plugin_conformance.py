@@ -38,3 +38,12 @@ def test_published_schema_matches_the_models() -> None:
         "regenerate src/sarasec/plugins/schema/plugin-descriptor.v1.json"
         " with `sarasec plugins schema`"
     )
+
+
+def test_runnable_plugin_is_valid_and_declares_an_entrypoint() -> None:
+    descriptor = load_descriptor(conformance.runnable_plugin())
+    assert descriptor.plugin_id == "org.example.synthlint"
+    (check,) = descriptor.checks
+    assert check.entrypoint is not None and check.entrypoint.script == "synthlint_check.py"
+    assert check.aliases == ("quality.architecture",)
+    assert descriptor.host_api.min_minor >= 1, "an entrypoint needs host API 1.1"

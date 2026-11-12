@@ -1,21 +1,21 @@
 # Architecture overview
 
-> **Stage:** the planner, bounded runner, plugin registry, first-party quality bundle, CLI and portions of the TUI are implemented. Baselines, policy evaluation, agent exports and advisory integrations remain planned. The diagram includes those planned components; see [known limitations](../CONTRIBUTING.md#known-limitations-and-test-gaps) for current boundaries.
+> **Stage:** the planner, runner, plugin bundles, baseline comparison, policy evaluation, exports and CLI are implemented; the TUI and integrations continue to evolve. See the [known limitations](../CONTRIBUTING.md#known-limitations-and-test-gaps) for current boundaries.
 
-SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. The first-party bundle runs Ruff and mypy and ingests TypeScript, ESLint, test and coverage reports; other integrations remain planned.
+SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. Python and TypeScript quality checks and the secret, dependency and SAST checks ship in a default plugin bundle, while independently distributed packs add other stacks.
 
 ## Pipeline
 
 ```mermaid
 flowchart LR
   T[Versioned target manifest] --> P[Planner]
-  P --> R[Bounded runner · implemented]
+  P --> R[Bounded runner]
   R --> Q[Quality plugins]
   R --> S[Security plugins]
   Q --> N[Normalized findings]
   S --> N
-  N --> B[Baseline matcher · planned]
-  B --> G[Deterministic policy · planned]
+  N --> B[Baseline matcher]
+  B --> G[Deterministic policy]
   G --> O[CLI, TUI, CI, agent briefs]
   A[Optional AI / PostHog] -. advisory only .-> N
 ```
@@ -29,13 +29,13 @@ flowchart LR
 | Runner | Controls subprocesses, timeouts and cancellation; checks currently run sequentially | Scanners cannot modify target source; artifacts are isolated |
 | Plugin registry / default bundle | Registers bundled and optional independent check descriptors | The same host contract, permissions and policy apply to all plugins |
 | Quality plugins | Reuse target lint, type, test and coverage checks (Ruff, mypy and report ingestion for TypeScript, ESLint, tests and coverage are implemented); architecture/test-integrity checks are planned | Don't claim ESLint ran if the target's script only runs TypeScript |
-| Security plugins | Secrets, dependencies, SAST, container/IaC, authorized API/DAST checks | Active probes require synthetic targets and explicit scopes |
+| Security plugins | Secrets (TruffleHog, offline and unverified, values never stored), dependencies (OSV-Scanner report ingestion) and SAST (Semgrep, pinned rule pack) are implemented; container/IaC and authorized API/DAST checks are planned | Active probes require synthetic targets and explicit scopes; a report that lists no packages is not a clean dependency result |
 | Findings store | Normalized location, evidence, severity, confidence, run ID, tool version | Strip secret values and minimize stored source snippets |
-| Baseline/policy engine | Compare new, existing and regressed findings; evaluate deterministic gates | Tool outages and skipped checks cannot return a passing verdict |
+| Baseline/policy engine ([guide](CI_AND_BASELINES.md)) | Compare new, existing and regressed findings; evaluate deterministic gates; thresholds and expiring waivers | Tool outages and skipped checks cannot return a passing verdict |
 | Advisory integrations | Optional LLM analysis and runtime signals | Never gate PRs without a verified deterministic rule; external source transfer requires opt-in |
 | CLI / Textual TUI | One shared engine for automation and keyboard-driven workflows | Presentation cannot bypass runner or policy safeguards |
 
-The [plugin standard](PLUGIN_STANDARD.md) defines how separately distributed adapters register checks with the shared engine. Plugin registration (descriptor validation, host API compatibility, pinned digests and the shared registry) and bounded execution of plugin checks are implemented, as is the first default bundle of quality checks (see [the bundle guide](DEFAULT_BUNDLE.md)). Policy evaluation of plugin findings is not. Registering a plugin does not grant permissions or change CI policy.
+The [plugin standard](PLUGIN_STANDARD.md) defines how separately distributed adapters register checks with the shared engine. Plugin registration (descriptor validation, host API compatibility, pinned digests and the shared registry) and bounded execution of plugin checks are implemented, as is the first default bundle of quality checks (see [the bundle guide](DEFAULT_BUNDLE.md)). Plugin findings are judged by the host policy, never by the plugin (see [CI, baselines and policy](CI_AND_BASELINES.md)). Registering a plugin does not grant permissions or change CI policy.
 
 ## Key design decisions
 

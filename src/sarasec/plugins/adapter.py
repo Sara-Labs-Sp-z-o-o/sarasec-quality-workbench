@@ -215,8 +215,14 @@ class PluginCheckAdapter:
         parsed = parse_output(result.stdout, check.id)
         if isinstance(parsed, str):
             return _failure(parsed)
+        capped = len(parsed.findings) >= MAX_FINDINGS
         return AdapterResult(
             findings=tuple(RawFinding(**f.model_dump()) for f in parsed.findings),
+            incomplete_reason=(
+                f"finding limit of {MAX_FINDINGS} reached; findings beyond it may be missing"
+                if capped
+                else None
+            ),
             coverage=Coverage(
                 analyzed=parsed.coverage.analyzed,
                 unit=parsed.coverage.unit,

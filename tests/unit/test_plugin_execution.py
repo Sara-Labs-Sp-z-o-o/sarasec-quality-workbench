@@ -537,6 +537,35 @@ def test_zero_coverage_is_incomplete(tmp_path: Path, store: Store, repo: Path) -
     assert module.status is ModuleStatus.INCOMPLETE
 
 
+def _n_findings(count: int) -> str:
+    return emit(
+        extra=(
+            "findings = [{'rule_id': 'T1', 'category': 'q', 'severity': 'low',"
+            " 'confidence': 'high', 'path': 'a.py', 'message': 'm' + str(i),"
+            f" 'context': 'c' + str(i)}} for i in range({count})]\n"
+        ),
+        output='json.dumps({"protocol": 1, "check": check, "findings": findings, "coverage": {"analyzed": 3}})',
+    )
+
+
+def test_a_result_at_the_finding_limit_is_incomplete_not_complete(
+    tmp_path: Path, store: Store, repo: Path
+) -> None:
+    registry = register(store, make_plugin(tmp_path / "pkg", _n_findings(1000)))
+    module = only(run(manifest(), registry, repo))
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert "finding limit of 1000 reached" in (module.reason or "")
+    assert len(module.findings) == 1000, "what was reported is kept"
+
+
+def test_a_result_below_the_finding_limit_is_complete(
+    tmp_path: Path, store: Store, repo: Path
+) -> None:
+    registry = register(store, make_plugin(tmp_path / "pkg", _n_findings(999)))
+    module = only(run(manifest(), registry, repo))
+    assert module.status is ModuleStatus.FINDINGS and len(module.findings) == 999
+
+
 def test_clean_run_with_coverage_passes(tmp_path: Path, store: Store, repo: Path) -> None:
     registry = register(store, make_plugin(tmp_path / "pkg", emit()))
     record = run(manifest(), registry, repo)

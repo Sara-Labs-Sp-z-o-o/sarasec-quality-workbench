@@ -188,6 +188,112 @@ def test_diff_formatting_preserves_text_and_marks_changes() -> None:
     assert any(span.style == "#ce9178" for span in styled.spans)  # JSON strings
 
 
+def _registered_demo(tmp_path: Path) -> tuple[Store, Path]:
+    store = Store(tmp_path / "state")
+    path = tmp_path / "manifest.yaml"
+    path.write_bytes(Path("examples/targets/demo/sarasec.yaml").read_bytes())
+    loaded = load_manifest(path)
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    package = Path("src/sarasec/bundle/quality").resolve()
+    register_package(store, package, package_digest(package))
+    return store, path
+
+
+async def test_unreadable_plugin_descriptor_is_reported(tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from textual.widgets import Static
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen
+
+    store, _ = _registered_demo(tmp_path)
+    with closing(store._connect()) as conn:
+        conn.execute("UPDATE plugins SET descriptor_json = ?", ("{}",))
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        message = str(app.screen.query_one("#modules-help", Static).render())
+        assert (
+            "org.sarasec.quality" in message and "stored descriptor no longer validates" in message
+        )
+        assert "org.sarasec.quality/coverage" not in app.screen.visible_keys
+
+
+async def test_registry_failure_does_not_open_modules_or_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Static
+
+    from sarasec.plugins.registry import RegistryError
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen
+    from sarasec.tui.plan import PlanScreen
+
+    store, _ = _registered_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+
+        def fail(_: Store) -> None:
+            raise RegistryError("registry unavailable")
+
+        monkeypatch.setattr("sarasec.tui.app.load_registry", fail)
+        await pilot.press("m")
+        assert not isinstance(app.screen, ModulesScreen)
+        assert "Cannot open modules: registry unavailable" in str(
+            app.query_one("#selection", Static).render()
+        )
+        await pilot.press("p")
+        assert not isinstance(app.screen, PlanScreen)
+        assert "Cannot open plan: registry unavailable" in str(
+            app.query_one("#selection", Static).render()
+        )
+
+
+async def test_plugin_settings_editor_works_in_short_terminal(tmp_path: Path) -> None:
+    from textual.widgets import DataTable, Input
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen, PluginSettingsScreen
+
+    store, path = _registered_demo(tmp_path)
+    original = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        screen = app.screen
+        screen.query_one(DataTable).move_cursor(row=screen.visible_keys.index("quality.coverage"))
+        await pilot.press("enter")
+        assert isinstance(app.screen, PluginSettingsScreen)
+        field = app.screen.query_one(Input)
+        # Textual scrolls the focused field into view with an animation, which may still
+        # be in progress on slower CI runners when the key press has returned.
+        for _ in range(30):
+            if app.screen.region.contains_region(field.region):
+                break
+            await pilot.pause(0.1)
+        assert field.has_focus and app.screen.region.contains_region(field.region)
+        field.value = '{"min_line_percent": 80}'
+        await pilot.press("escape")
+        assert isinstance(app.screen, ModulesScreen) and not screen.draft.diff()
+        await pilot.press("enter")
+        app.screen.query_one(Input).value = '{"min_line_percent": 80}'
+        await pilot.press("enter")
+        assert isinstance(app.screen, ModulesScreen)
+        assert screen.draft.manifest().plugin_checks["org.sarasec.quality/coverage"].settings == {
+            "min_line_percent": 80
+        }
+    assert path.read_bytes() == original
+
+
 async def test_plugin_details_keep_settings_visible_while_browsing(tmp_path: Path) -> None:
     from textual.containers import VerticalScroll
     from textual.widgets import DataTable, Input, Static

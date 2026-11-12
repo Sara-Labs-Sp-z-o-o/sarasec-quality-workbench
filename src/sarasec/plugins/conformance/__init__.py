@@ -1,7 +1,8 @@
 """Versioned host conformance fixtures for v1 plugin descriptors.
 
 ``cases()`` lists synthetic descriptors with the outcome every conforming host must
-report. ``sample_plugin()`` is a complete synthetic package (no executable code).
+report. ``sample_plugin()`` is a complete synthetic package (no executable code) and
+``runnable_plugin()`` an independently packaged one that runs through the host.
 Plugin authors can run ``sarasec plugins validate`` on their own package; host
 implementations run :func:`check_case` over every case.
 """
@@ -17,7 +18,7 @@ from sarasec.plugins.compat import HOST_API, HostApi, incompatibility
 from sarasec.plugins.descriptor import DescriptorError, parse_descriptor
 
 FIXTURE_DIR = Path(__file__).parent
-CONFORMANCE_VERSION = "1.1"
+CONFORMANCE_VERSION = "1.2"
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,14 @@ def cases() -> tuple[Case, ...]:
 
 def sample_plugin() -> Path:
     return FIXTURE_DIR / "sample-plugin"
+
+
+def runnable_plugin() -> Path:
+    """A synthetic independent package whose check executes (version 1.2).
+
+    The end-to-end suite runs it next to the default bundle through the same host paths.
+    """
+    return FIXTURE_DIR / "runnable-plugin"
 
 
 def check_case(case: Case, host: HostApi = HOST_API) -> tuple[str, str]:

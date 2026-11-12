@@ -4,16 +4,17 @@
 
 AI can help teams build and iterate quickly, but fast changes still need careful verification. Generated code can miss requirements, overlook authorization checks or introduce subtle regressions. Those gaps matter especially when software handles sensitive data.
 
-Sara Labs is building SaraSec to bring repeatable quality and security checks into the development workflow. The goal is to help developers review AI-generated and AI-assisted changes locally and, eventually, in CI/CD before they reach users. SaraSec coordinates checks and reports their results; people remain responsible for reviewing the changes and deciding how to address findings.
+Sara Labs is building SaraSec to bring repeatable quality and security checks into the development workflow. The goal is to help developers review AI-generated and AI-assisted changes locally and in CI/CD before they reach users. SaraSec coordinates checks and reports their results; people remain responsible for reviewing the changes and deciding how to address findings.
 
-> **Status: early development.** The CLI and terminal interface can register targets, preview plans and start local runs. A first-party quality bundle is available. Security scanner integrations, baseline comparison, policy enforcement and CI/CD integration are still in development. SaraSec does not yet provide a complete security gate.
+> **Status: early development.** The CLI and terminal interface can register targets, preview plans and start local runs. First-party quality and security bundles, baseline comparison, policy evaluation and a GitHub Actions example are available. Coverage is limited and depends on configuration, tools and inputs; SaraSec is not a complete security solution.
 
 ## What works today
 
 - Validate a target manifest and register it locally.
 - Preview a check plan and see whether adapters are available.
 - Run registered checks through a bounded runner and store redacted reports.
-- Register the first-party bundle for Ruff and mypy checks and ingestion of TypeScript, ESLint, test and coverage reports.
+- Register first-party quality and security bundles: Ruff and mypy, report ingestion for TypeScript, ESLint, tests, coverage and dependencies, plus TruffleHog and Semgrep checks.
+- Compare findings with a baseline, apply policy and export reports; see the [CI and baselines guide](docs/CI_AND_BASELINES.md).
 - Use the terminal interface to select a target, preview a plan, edit session-only module drafts and launch a local run.
 
 A missing or unavailable check is reported as incomplete, not passed. Scanner commands require a supported OS sandbox; execution is refused when one is unavailable, including on Windows for now. See the [bundle guide](docs/DEFAULT_BUNDLE.md) and [known limitations](CONTRIBUTING.md#known-limitations-and-test-gaps) for details.
@@ -32,7 +33,7 @@ uv run sarasec tui
 
 In the TUI, select the target with the arrow keys and Enter. Press `M` for modules, `P` for the saved-manifest plan, `?` for help, and `Q` to quit. Module edits are session-only and are not included in the plan preview. From the plan, `R` opens the local run screen.
 
-To register the optional first-party quality bundle, run:
+To register the optional first-party bundles, run:
 
 ```bash
 uv run sarasec plugins bundle list

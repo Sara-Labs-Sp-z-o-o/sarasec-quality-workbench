@@ -114,6 +114,13 @@ class Finding(_Model):
     status: str = "open"
     provenance: tuple[dict[str, Any], ...]
 
+    @property
+    def occurrence_count(self) -> int:
+        """How many places the tool reported this finding. Normalization merges findings with
+        the same engine, rule, path and message into one fingerprint and keeps each place as a
+        provenance entry."""
+        return max(1, len(self.provenance))
+
 
 class Coverage(_Model):
     analyzed: int = Field(ge=0)
@@ -145,6 +152,63 @@ class ModuleResult(_Model):
     plugin: PluginProvenance | None = None
 
 
+class FindingRef(_Model):
+    """A finding named in a verdict, without repeating its evidence."""
+
+    module: str
+    finding_id: str
+    fingerprint: str
+    rule_id: str
+    path: str
+    severity: Severity
+    relation: BaselineRelation
+
+
+class Violation(FindingRef):
+    reason: str
+
+
+class WaivedFinding(FindingRef):
+    waiver_id: str
+    approver: str
+    expires: str
+
+
+class WaiverUse(_Model):
+    """What happened to one configured waiver in this evaluation."""
+
+    id: str
+    module: str
+    state: str  # applied | unused | expired | not_yet_valid
+    matched: int
+    approver: str
+    expires: str
+
+
+class BaselineSummary(_Model):
+    state: str  # none | used | unusable
+    source: str | None = None
+    reason: str | None = None
+    base_sha: str | None = None
+    resolved: tuple[FindingRef, ...] = ()
+    uncompared: dict[str, str] = Field(default_factory=dict)
+
+
+class Verdict(_Model):
+    status: RunStatus
+    exit_code: int
+    policy_digest: str
+    evaluated_on: str
+    blocking: tuple[Violation, ...] = ()
+    incomplete: tuple[str, ...] = ()
+    waived: tuple[WaivedFinding, ...] = ()
+    waivers: tuple[WaiverUse, ...] = ()
+    review_required: tuple[FindingRef, ...] = ()
+    baseline: BaselineSummary
+    counts: dict[str, int] = Field(default_factory=dict)
+    verdict_digest: str
+
+
 class RunRecord(_Model):
     run_id: str
     target_id: str
@@ -164,6 +228,8 @@ class RunRecord(_Model):
     limits_used: dict[str, int]
     modules: tuple[ModuleResult, ...]
     report_digest: str
+    integrity: str | None = None
+    verdict: Verdict | None = None
 
     @property
     def module_status(self) -> dict[str, str]:

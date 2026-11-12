@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
@@ -10,6 +11,8 @@ from typing import Annotated
 import typer
 
 from sarasec import __version__
+from sarasec.baseline import MAX_DIFF_BYTES, MAX_RENAME_BYTES, LineMap, parse_diff, parse_renames
+from sarasec.baseline.load import BaselineError, check_target, load_baseline_file, verified
 from sarasec.cli.plugins import plugins_app
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
@@ -19,11 +22,12 @@ from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import RunRecord, RunStatus
+from sarasec.findings.export import ExportError, ExportFormat, export, summary_markdown
+from sarasec.findings.models import RunRecord
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
+from sarasec.policy import evaluate, exit_code
 
-EXIT_OK = 0
 EXIT_INVALID_CONFIG = 3
 
 app = typer.Typer(
@@ -188,9 +192,6 @@ def plan(
 runs_app = typer.Typer(help="Inspect stored runs.", no_args_is_help=True)
 app.add_typer(runs_app, name="runs")
 
-EXIT_INCOMPLETE = 2
-EXIT_CANCELLED = 130
-
 
 def default_policy() -> CommandPolicy:
     return CommandPolicy(allowed_binaries=frozenset())
@@ -209,14 +210,41 @@ def run(
     context: Annotated[Context, typer.Option(help="Execution context.")] = Context.LOCAL,
     head: Annotated[str | None, typer.Option(help="Head revision to record.")] = None,
     base: Annotated[str | None, typer.Option(help="Base revision to record.")] = None,
+    baseline: Annotated[
+        str | None,
+        typer.Option(
+            help="Report of the base revision to compare with: an exported JSON file or a run id."
+        ),
+    ] = None,
+    renames: Annotated[
+        Path | None,
+        typer.Option(help="Output of `git diff --name-status -M BASE HEAD`, to follow renames."),
+    ] = None,
+    diff: Annotated[
+        Path | None,
+        typer.Option(
+            help="Output of `git diff -U0 -M BASE HEAD`: tells a moved occurrence from a new one."
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON report.")] = False,
 ) -> None:
-    """Execute a plan against a checkout and store the report."""
+    """Execute a plan against a checkout, apply the policy and store the report.
+
+    Exit codes: 0 passed, 1 policy blocked, 2 checks incomplete, 3 invalid configuration or
+    setup, 130 cancelled.
+    """
     loaded = _resolve(target, manifest)
     if not repo.is_dir():
         raise _fail(f"--repo is not a directory: {repo}")
     try:
         store = Store()
+        base_report, base_source = _load_baseline(store, baseline)
+        if base_report is not None:
+            check_target(base_report, loaded.manifest.target.id, loaded.manifest.target.repository)
+        rename_map = _load_renames(renames)
+        line_map = _load_diff(diff)
+        if line_map is not None:
+            rename_map = {**line_map.renames, **rename_map}
         registry = _registry(store)
         plan_ = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
         store.recover_interrupted()
@@ -236,19 +264,77 @@ def run(
                 base_sha=base,
                 on_start=on_start,
             )
+            record = evaluate(
+                record,
+                loaded.manifest,
+                baseline=base_report,
+                baseline_source=base_source,
+                renames=rename_map,
+                lines=line_map,
+            )
             store.save_run(record)
-    except PlanError as exc:
-        raise _fail(str(exc)) from exc
-    except StoreError as exc:
+    except (PlanError, StoreError, BaselineError) as exc:
         raise _fail(str(exc)) from exc
     if as_json:
         typer.echo(record.model_dump_json(indent=2))
     else:
         _print_run(record)
-    if record.status is RunStatus.CANCELLED:
-        raise typer.Exit(EXIT_CANCELLED)
-    if record.status is not RunStatus.PASSED:
-        raise typer.Exit(EXIT_INCOMPLETE)
+    if loaded.manifest.integrations.github_feedback.mode == "on":
+        _publish_github_summary(record)
+    raise typer.Exit(exit_code(record.status))
+
+
+def _publish_github_summary(record: RunRecord) -> None:
+    """Append the CI summary to the job summary GitHub offers. Best effort: the exit code and
+    the stored report stay authoritative whether or not this succeeds."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(summary_markdown(record) + "\n")
+    except (OSError, ExportError) as exc:
+        typer.echo(f"warning: could not write the GitHub job summary: {exc}", err=True)
+
+
+def _load_baseline(store: Store, value: str | None) -> tuple[RunRecord | None, str | None]:
+    if value is None:
+        return None, None
+    path = Path(value)
+    if path.is_file():
+        return load_baseline_file(path), f"file {path.name}"
+    stored = store.get_run(value)
+    if stored is None:
+        raise BaselineError(f"baseline {value!r} is neither a readable file nor a stored run id")
+    return verified(stored), f"run {value}"
+
+
+def _load_diff(path: Path | None) -> LineMap | None:
+    if path is None:
+        return None
+    try:
+        if path.stat().st_size > MAX_DIFF_BYTES:
+            raise BaselineError(f"diff is larger than {MAX_DIFF_BYTES} bytes")
+        line_map = parse_diff(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError as exc:
+        raise BaselineError(f"cannot read diff: {exc.strerror}: {path}") from exc
+    if not line_map.reliable:
+        raise BaselineError(
+            f"diff {path} could not be read reliably (a path git quoted or one outside the "
+            "repository); regenerate it with `git diff -U0 -M BASE HEAD`"
+        )
+    return line_map
+
+
+def _load_renames(path: Path | None) -> dict[str, str]:
+    if path is None:
+        return {}
+    try:
+        if path.stat().st_size > MAX_RENAME_BYTES:
+            raise BaselineError(f"rename list is larger than {MAX_RENAME_BYTES} bytes")
+        return parse_renames(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError as exc:
+        raise BaselineError(f"cannot read rename list: {exc.strerror}: {path}") from exc
 
 
 def _print_run(record: RunRecord) -> None:
@@ -258,6 +344,26 @@ def _print_run(record: RunRecord) -> None:
         note = f"  ({safe_text(m.reason)})" if m.reason else ""
         via = f"  [{m.plugin.plugin_id} {m.plugin.plugin_version}]" if m.plugin else ""
         typer.echo(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{via}{note}")
+    if record.verdict is not None:
+        _print_verdict(record)
+
+
+def _print_verdict(record: RunRecord) -> None:
+    v = record.verdict
+    assert v is not None
+    counts = " ".join(f"{k}={n}" for k, n in v.counts.items()) or "no findings"
+    typer.echo(
+        f"verdict {v.status.value} (exit {v.exit_code})  baseline {v.baseline.state}  {counts}"
+    )
+    if v.baseline.reason:
+        typer.echo(f"  baseline not used: {safe_text(v.baseline.reason)}")
+    for b in v.blocking:
+        typer.echo(f"  BLOCKS {b.module} {safe_text(b.rule_id)} {safe_text(b.path)}: {b.reason}")
+    for line in v.incomplete:
+        typer.echo(f"  INCOMPLETE {safe_text(line)}")
+    for w in v.waivers:
+        if w.state != "applied":
+            typer.echo(f"  waiver {w.id} {w.state} (expires {w.expires})")
 
 
 @runs_app.command("list")
@@ -289,6 +395,44 @@ def runs_show(
         typer.echo(record.model_dump_json(indent=2))
     else:
         _print_run(record)
+
+
+@app.command("export")
+def export_run(
+    run_id: Annotated[str, typer.Option("--run-id", help="Stored run to export.")],
+    fmt: Annotated[ExportFormat, typer.Option("--format", help="Export format.")] = (
+        ExportFormat.JSON
+    ),
+    out: Annotated[
+        Path | None, typer.Option("--out", help="File to write; standard output when omitted.")
+    ] = None,
+    force: Annotated[bool, typer.Option("--force", help="Overwrite an existing file.")] = False,
+) -> None:
+    """Export a stored run as JSON, Markdown, SARIF, an agent brief or a CI summary.
+
+    Writes only the file you name, never into a scanned checkout on its own.
+    """
+    try:
+        record = Store().get_run(run_id)
+        if record is None:
+            raise _fail(f"unknown run {run_id!r}")
+        text = export(record, fmt)
+    except (StoreError, ExportError) as exc:
+        raise _fail(str(exc)) from exc
+    if out is None:
+        typer.echo(text, nl=not text.endswith("\n"))
+        return
+    try:
+        if out.is_symlink() or (out.exists() and not out.is_file()):
+            raise _fail(f"refusing to write to {out}: not a regular file")
+        if out.exists() and not force:
+            raise _fail(f"{out} exists; pass --force to overwrite it")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w" if force else "x", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except OSError as exc:
+        raise _fail(f"cannot write {out}: {exc.strerror}") from exc
+    typer.echo(f"wrote {fmt.value} export of {run_id} to {out}")
 
 
 @app.command()

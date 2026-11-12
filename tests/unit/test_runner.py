@@ -293,3 +293,17 @@ def test_git_config_modification_is_detected(demo_manifest: Path, repo: Path) ->
     rec = run(demo_manifest, repo, [Fake("quality.ruff", evil)])
     assert rec.module_status["quality.ruff"] == "error"
     assert rec.status is RunStatus.INCOMPLETE
+
+
+def test_a_scan_record_carries_a_seal_that_verifies(demo_manifest: Path, repo: Path) -> None:
+    from sarasec.baseline.load import verified
+
+    rec = run(demo_manifest, repo, [Fake("quality.ruff", clean)])
+    assert rec.integrity and rec.integrity.startswith("v1:")
+    assert verified(rec) == rec
+    edited = rec.model_copy(update={"head_sha": "c" * 40})
+    assert edited.integrity == rec.integrity
+    from sarasec.baseline.load import BaselineError
+
+    with pytest.raises(BaselineError):
+        verified(edited)

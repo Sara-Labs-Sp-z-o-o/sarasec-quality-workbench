@@ -1,0 +1,417 @@
+"""Shared helpers for the default quality bundle checks (standard library only).
+
+These scripts run under the host's bounded runner, protocol 1: the checkout is the working
+directory, nothing outside the private workspace is writable and the network is denied. Tool
+output and report files are untrusted data. They are parsed strictly, bounded, and only ever
+turned into findings; nothing read from them is executed or used as a command.
+
+Every check ends in one of three honest outcomes: findings with coverage (the host decides
+whether that is a pass), zero coverage with a reason (the host reports ``incomplete``), or a
+non-zero exit with a message (the host reports ``error``). A check never invents coverage.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import threading
+import time
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import IO, Any, NoReturn
+from xml.parsers import expat
+
+PROTOCOL = 1
+MAX_FINDINGS = 1000  # the host rejects more
+MAX_ARTIFACTS = 32
+MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
+MAX_TOOL_OUTPUT_BYTES = 32 * 1024 * 1024
+MAX_TOOL_STDERR_BYTES = 1024 * 1024
+TOOL_TIMEOUT_S = 240
+MAX_MESSAGE = 400
+MAX_PATH = 512
+_MAX_SUFFIX_PARTS = 24
+_RULE_CHARS = re.compile(r"[^A-Za-z0-9_.:/-]")
+_DRIVE = re.compile(r"^[A-Za-z]:")
+_GLOB_CHARS = frozenset("*?[")
+
+
+class CheckError(Exception):
+    """The check cannot give a trustworthy answer; the host reports ``error``."""
+
+
+@dataclass
+class Result:
+    findings: list[dict[str, Any]] = field(default_factory=list)
+    analyzed: int = 0
+    unit: str = "files"
+    detail: str | None = None
+    tool_version: str | None = None
+    versions: dict[str, str] = field(default_factory=dict)
+
+
+# ---- protocol --------------------------------------------------------------------------
+
+
+def clean(text: object, limit: int) -> str:
+    """Printable, single-spaced and bounded: control characters never leave the check."""
+    value = "".join(" " if ord(c) < 32 or ord(c) == 127 else c for c in str(text))
+    return value.strip()[:limit]
+
+
+def request() -> tuple[str, dict[str, Any]]:
+    if os.environ.get("SARASEC_PROTOCOL") != str(PROTOCOL):
+        raise CheckError("unsupported plugin protocol version")
+    check = os.environ.get("SARASEC_CHECK_ID", "")
+    try:
+        config = json.loads(os.environ.get("SARASEC_CHECK_CONFIG", "{}"))
+    except ValueError as exc:
+        raise CheckError("check configuration is not valid JSON") from exc
+    if not check or not isinstance(config, dict):
+        raise CheckError("malformed check request")
+    return check, config
+
+
+def finding(
+    rule: str,
+    severity: str,
+    path: str,
+    message: str,
+    *,
+    line: int | None = None,
+    end_line: int | None = None,
+    symbol: str | None = None,
+    context: str | None = None,
+    guidance: str | None = None,
+    diagnostic: str | None = None,
+    confidence: str = "high",
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "rule_id": _RULE_CHARS.sub("_", clean(rule, 128)) or "unknown",
+        "category": "quality",
+        "severity": severity,
+        "confidence": confidence,
+        "path": clean(path, MAX_PATH) or "<unknown>",
+        "message": clean(message, MAX_MESSAGE) or "(no message)",
+    }
+    if isinstance(line, int) and not isinstance(line, bool) and 1 <= line <= 2**31:
+        span: dict[str, int] = {"line_start": line}
+        if isinstance(end_line, int) and not isinstance(end_line, bool) and line <= end_line:
+            span["line_end"] = min(end_line, 2**31)
+        body["span"] = span
+    if symbol:
+        body["symbol"] = clean(symbol, 256)
+    if context:
+        body["context"] = clean(context, 1000)
+    if guidance:
+        body["remediation_guidance"] = clean(guidance, MAX_MESSAGE)
+    if diagnostic:
+        body["source_diagnostic_id"] = clean(diagnostic, 128)
+    return body
+
+
+def _sort_key(f: dict[str, Any]) -> tuple[str, int, str, str]:
+    return (f["path"], f.get("span", {}).get("line_start", 0), f["rule_id"], f["message"])
+
+
+def main(run: Callable[[dict[str, Any]], Result]) -> int:
+    """Run one check and print its protocol output. Returns the process exit status."""
+    try:
+        check, config = request()
+        result = run(config)
+        findings = sorted(result.findings, key=_sort_key)
+        detail = result.detail
+        if len(findings) > MAX_FINDINGS:
+            note = f"truncated to {MAX_FINDINGS} of {len(findings)} findings"
+            detail = f"{note}; {detail}" if detail else note
+            findings = findings[:MAX_FINDINGS]
+        coverage: dict[str, Any] = {"analyzed": max(0, result.analyzed), "unit": result.unit}
+        if detail:
+            coverage["detail"] = clean(detail, 200)
+        body: dict[str, Any] = {
+            "protocol": PROTOCOL,
+            "check": check,
+            "findings": findings,
+            "coverage": coverage,
+        }
+        if result.tool_version:
+            body["tool_version"] = clean(result.tool_version, 64)
+        if result.versions:
+            pairs = sorted(result.versions.items())[:16]
+            body["scanner_versions"] = {clean(k, 64): clean(v, 64) for k, v in pairs}
+        sys.stdout.write(json.dumps(body, sort_keys=True))
+    except CheckError as exc:
+        sys.stderr.write(clean(exc, 400) + "\n")
+        return 1
+    return 0
+
+
+# ---- tools -----------------------------------------------------------------------------
+
+
+def _drain(stream: IO[bytes], cap: int, sink: bytearray, over: threading.Event) -> None:
+    """Copy a pipe into ``sink``, stopping and flagging the moment it would exceed ``cap``."""
+    while chunk := stream.read(65536):
+        if len(sink) + len(chunk) > cap:
+            over.set()
+            return
+        sink += chunk
+
+
+def run_tool(
+    argv: list[str],
+    *,
+    timeout: float = TOOL_TIMEOUT_S,
+    max_stdout: int = MAX_TOOL_OUTPUT_BYTES,
+    max_stderr: int = MAX_TOOL_STDERR_BYTES,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run a tool with a fixed argument list. The host sandbox applies; no shell is involved.
+
+    Both output streams are capped while they are read, and the tool is killed the moment either
+    cap is exceeded, so a noisy or runaway tool cannot exhaust memory before being rejected.
+    """
+    name = clean(argv[0], 64)
+    try:
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+    except FileNotFoundError as exc:
+        raise CheckError(f"required tool not found: {name}") from exc
+    except OSError as exc:
+        raise CheckError(f"{name} failed to start: {clean(exc, 100)}") from exc
+    assert proc.stdout is not None and proc.stderr is not None
+    out, err = bytearray(), bytearray()
+    over = threading.Event()
+    readers = [
+        threading.Thread(target=_drain, args=(proc.stdout, max_stdout, out, over), daemon=True),
+        threading.Thread(target=_drain, args=(proc.stderr, max_stderr, err, over), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        while proc.poll() is None:
+            if over.is_set():
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            over.wait(0.05)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        for reader in readers:
+            reader.join(timeout=5)
+        proc.stdout.close()
+        proc.stderr.close()
+    if over.is_set():
+        raise CheckError(f"{name} produced more output than allowed and was stopped")
+    if timed_out:
+        raise CheckError(f"{name} timed out after {timeout:g}s")
+    return subprocess.CompletedProcess(argv, proc.returncode, bytes(out), bytes(err))
+
+
+def tail(data: bytes, limit: int = 200) -> str:
+    return clean(data.decode("utf-8", "replace")[-limit:], limit)
+
+
+def file_digest(path: Path) -> str | None:
+    try:
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return None
+
+
+# ---- paths -----------------------------------------------------------------------------
+
+
+def option_paths(config: dict[str, Any], name: str) -> list[str]:
+    """A string_list setting, validated again: a check never trusts its own caller's types."""
+    raw = config.get(name, [])
+    if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
+        raise CheckError(f"setting {name} must be a list of paths")
+    return list(raw)
+
+
+def safe_relative(path: str) -> str:
+    """A repository-relative POSIX path with no parent steps, drive or control characters."""
+    text = path.replace("\\", "/")
+    if (
+        not text
+        or any(ord(c) < 32 for c in text)
+        or text.startswith(("/", "~"))
+        or _DRIVE.match(text)
+    ):
+        raise CheckError(f"path must be relative to the repository: {clean(path, 80)!r}")
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts:
+        raise CheckError(f"path must not leave the repository: {clean(path, 80)!r}")
+    if parts[0].startswith("-"):
+        parts[0] = "./" + parts[0]  # never parsed as an option by a tool
+    return "/".join(parts)
+
+
+def locate(raw: str, root: str) -> str | None:
+    """Map a path found in a report or tool output to a repository-relative POSIX path.
+
+    A relative path is taken as written. An absolute path (a CI runner's checkout, a Windows
+    drive) is mapped by stripping the checkout prefix, or else by the longest suffix that is a
+    real file in this checkout. A path that cannot be placed returns ``None``; callers then use
+    a stable reference to the report instead of inventing a location.
+    """
+    text = raw.replace("\\", "/")
+    if not text or any(ord(c) < 32 for c in text):
+        return None
+    absolute = text.startswith("/") or bool(_DRIVE.match(text))
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    if parts and _DRIVE.match(parts[0]):
+        parts = parts[1:]
+    if not parts or ".." in parts:
+        return None
+    if not absolute:
+        return "/".join(parts)[:MAX_PATH]
+    for base_root in {root, os.path.realpath(root)}:
+        base = [p for p in base_root.replace("\\", "/").split("/") if p]
+        if base and _DRIVE.match(base[0]):
+            base = base[1:]  # parts above had their drive removed too
+        if len(parts) > len(base) and parts[: len(base)] == base:
+            return "/".join(parts[len(base) :])[:MAX_PATH]
+    for i in range(1, min(len(parts), _MAX_SUFFIX_PARTS)):
+        if os.path.isfile(os.path.join(root, *parts[i:])):
+            return "/".join(parts[i:])[:MAX_PATH]
+    return None
+
+
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**", i):
+            i += 2
+            if pattern.startswith("/", i):
+                out.append("(?:.*/)?")
+                i += 1
+            else:
+                out.append(".*")
+            continue
+        out.append("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c))
+        i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    """``*`` and ``?`` stay inside a path segment; ``**`` crosses segments."""
+    return _glob_regex(pattern.replace("\\", "/")).match(path) is not None
+
+
+# ---- report artifacts ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Artifact:
+    path: str  # repository-relative POSIX path
+    data: bytes
+    digest: str  # sha256 hex of the bytes
+
+
+@dataclass(frozen=True)
+class Artifacts:
+    found: tuple[Artifact, ...]
+    missing: tuple[str, ...]  # configured patterns that matched no file
+
+    def fingerprint(self) -> str:
+        """One stable identity for the exact set of reports that were read."""
+        body = "".join(f"{a.path}\0{a.digest}\n" for a in self.found)
+        return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+
+
+def _no_links(root: Path, match: Path) -> None:
+    current = root
+    for part in match.relative_to(root).parts:
+        current = current / part
+        if stat.S_ISLNK(current.lstat().st_mode):
+            raise CheckError(f"report path crosses a symbolic link: {clean(current.name, 80)}")
+
+
+def find_artifacts(patterns: Iterable[str]) -> Artifacts:
+    """Read the configured reports from the checkout.
+
+    Patterns are repository-relative globs. Symbolic links, special files and oversized files
+    are refused, so a report cannot point outside the checkout or exhaust memory.
+    """
+    root = Path.cwd()
+    found: dict[str, Artifact] = {}
+    missing: list[str] = []
+    for pattern in patterns:
+        rel = safe_relative(pattern)
+        try:
+            matches = sorted(root.glob(rel)) if _GLOB_CHARS & set(rel) else [root / rel]
+            matches = [m for m in matches if os.path.lexists(m)]
+        except (OSError, ValueError, NotImplementedError) as exc:
+            raise CheckError(f"cannot expand report pattern {clean(pattern, 80)!r}") from exc
+        if not matches:
+            missing.append(clean(pattern, 80))
+            continue
+        for match in matches:
+            posix = match.relative_to(root).as_posix()
+            if posix in found:
+                continue
+            _no_links(root, match)
+            try:
+                info = match.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    if stat.S_ISDIR(info.st_mode) and not (_GLOB_CHARS & set(rel)):
+                        raise CheckError(f"report is a directory, not a file: {clean(posix, 80)}")
+                    continue  # a glob may also match directories
+                if info.st_size > MAX_ARTIFACT_BYTES:
+                    raise CheckError(f"report larger than 8 MiB is refused: {clean(posix, 80)}")
+                data = match.read_bytes()
+            except OSError as exc:
+                raise CheckError(f"cannot read report {clean(posix, 80)}: {exc.strerror}") from exc
+            if len(data) > MAX_ARTIFACT_BYTES:
+                raise CheckError(f"report larger than 8 MiB is refused: {clean(posix, 80)}")
+            found[posix] = Artifact(posix, data, hashlib.sha256(data).hexdigest())
+            if len(found) > MAX_ARTIFACTS:
+                raise CheckError(f"more than {MAX_ARTIFACTS} reports; narrow the patterns")
+    return Artifacts(tuple(sorted(found.values(), key=lambda a: a.path)), tuple(missing))
+
+
+def parse_json(artifact: Artifact) -> Any:
+    try:
+        return json.loads(artifact.data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CheckError(f"{artifact.path} is not valid JSON") from exc
+
+
+def parse_xml(artifact: Artifact) -> ET.Element:
+    """Parse a report, refusing DTDs and entity declarations (entity-expansion attacks).
+
+    The bytes are first scanned by expat with handlers that refuse any document type or entity
+    declaration, whatever the declared encoding; only a document that passes is built into a tree.
+    """
+
+    def refuse(*_: object) -> NoReturn:
+        raise CheckError(f"{artifact.path}: XML with a DTD or entity declarations is refused")
+
+    guard = expat.ParserCreate()
+    guard.StartDoctypeDeclHandler = refuse
+    guard.EntityDeclHandler = refuse
+    try:
+        guard.Parse(artifact.data, True)
+        return ET.fromstring(artifact.data)
+    except (expat.ExpatError, ET.ParseError) as exc:
+        raise CheckError(f"{artifact.path} is not well-formed XML: {clean(exc, 100)}") from exc
+
+
+def unreadable(missing: Iterable[str], what: str) -> str:
+    return f"no {what} report found for: {', '.join(missing)}"
