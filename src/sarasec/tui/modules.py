@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import difflib
 import json
+from collections.abc import Callable
 from copy import deepcopy
 
 from pydantic import ValidationError
+from rich.highlighter import JSONHighlighter
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
@@ -154,22 +157,84 @@ class ModuleDraft:
         )
 
 
+def format_diff(diff: str) -> Text:
+    """Render JSON tokens over muted diff backgrounds, preserving unified diff markers."""
+    result = Text()
+    highlight = JSONHighlighter()
+    token_colors = {
+        "json.key": "#9cdcfe",
+        "json.str": "#ce9178",
+        "json.number": "#b5cea8",
+        "json.bool_true": "#569cd6",
+        "json.bool_false": "#569cd6",
+        "json.null": "#569cd6",
+    }
+    for line in diff.splitlines(keepends=True):
+        if line.startswith(("---", "+++")):
+            result.append(line, style="bold #d4d4d4")
+        elif line.startswith("@@"):
+            result.append(line, style="#569cd6")
+        elif line.startswith(("+", "-", " ")):
+            marker = line[0]
+            background = {"+": "#1b2d20", "-": "#351f22"}.get(marker, "#1e1e1e")
+            marker_style = {
+                "+": "bold #b5cea8 on #355c3b",
+                "-": "bold #f1aaaa on #783c3f",
+            }.get(marker, "#d4d4d4 on #1e1e1e")
+            result.append(marker, style=marker_style)
+            body = Text(line[1:], style=f"#d4d4d4 on {background}")
+            for span in highlight(line[1:]).spans:
+                color = token_colors.get(str(span.style))
+                if color:
+                    body.stylize(color, span.start, span.end)
+            result.append_text(body)
+        else:
+            result.append(line, style="#d4d4d4")
+    return result
+
+
 class DiffScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape", "dismiss", "Back"), Binding("q", "dismiss", "Back")]
+    BINDINGS = [
+        Binding("escape", "dismiss", "Back"),
+        Binding("q", "dismiss", "Back"),
+        Binding("r", "rollback", "Rollback"),
+    ]
     CSS = """
     DiffScreen { align: center middle; }
-    #diff-box { width: 95%; height: 90%; border: solid $accent; background: $surface; }
-    #diff-text { height: auto; padding: 1; }
+    #diff-box { width: 95%; height: 90%;
+                border: solid $accent; background: #1e1e1e; }
+    #diff-text { height: auto; padding: 1; background: #1e1e1e; }
     """
 
-    def __init__(self, diff: str) -> None:
+    def __init__(self, diff: str, rollback: Callable[[bool | None], None] | None = None) -> None:
         super().__init__()
         self.diff = diff
+        self.rollback = rollback
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="diff-box"):
-            yield Static(self.diff or "No session changes.", id="diff-text", markup=False)
+            yield Static(
+                format_diff(self.diff)
+                if self.diff
+                else "No session changes yet. Press Space on a module, or edit plugin settings.",
+                id="diff-text",
+                markup=False,
+            )
         yield Footer()
+
+    def action_rollback(self) -> None:
+        if not self.diff or self.rollback is None:
+            return
+        self.app.push_screen(DiscardScreen("Roll back session changes?"), self._after_rollback)
+
+    def _after_rollback(self, confirm: bool | None) -> None:
+        if not confirm or self.rollback is None:
+            return
+        self.rollback(True)
+        self.diff = ""
+        self.query_one("#diff-text", Static).update(
+            "Session changes rolled back. No files changed."
+        )
 
 
 class DiscardScreen(ModalScreen[bool]):
@@ -298,10 +363,24 @@ class ModulesScreen(Screen[None]):
     def __init__(self, manifest: Manifest, registry: PluginRegistry | None = None) -> None:
         super().__init__()
         self.draft = ModuleDraft(manifest, registry)
-        plugin_keys = {check.check_id for check in self.draft.registry.checks()}
-        plugin_keys.update(manifest.plugin_checks)
-        for profile in manifest.effective_profiles().values():
-            plugin_keys.update(key for key in profile if "/" in key)
+        # An aliased check is represented by its built-in row. Keep a separate row when a
+        # profile explicitly names the plugin ID: that is a distinct planner entry with its
+        # own mode, and must not be hidden behind the alias.
+        direct_keys = {
+            key
+            for profile in manifest.effective_profiles().values()
+            for key in profile
+            if "/" in key
+        }
+        plugin_keys = {
+            check.check_id
+            for check in self.draft.registry.checks()
+            if not check.check.aliases or check.check_id in direct_keys
+        }
+        plugin_keys.update(
+            key for key in manifest.plugin_checks if self.draft.registry.check(key) is None
+        )
+        plugin_keys.update(direct_keys)
         self.keys = (
             [spec.key for spec in MODULES]
             + sorted(plugin_keys)
@@ -337,7 +416,7 @@ class ModulesScreen(Screen[None]):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("Module", "Mode", "Source", "Network", "Plugin")
+        table.add_columns("Module", "Mode", "Source", "Network", "Provider / status")
         self.refresh_rows()
         table.focus()
 
@@ -345,7 +424,15 @@ class ModulesScreen(Screen[None]):
         table = self.query_one(DataTable)
         cursor = table.cursor_row
         query = self.query_one(Input).value.casefold().strip()
-        self.visible_keys = [key for key in self.keys if query in key.casefold()]
+        self.visible_keys = [
+            key
+            for key in self.keys
+            if query in key.casefold()
+            or (
+                (registered := self.draft.registered(key)) is not None
+                and query in registered.check_id.casefold()
+            )
+        ]
         table.clear()
         for key in self.visible_keys:
             mode, source = self.draft.mode(key)
@@ -374,7 +461,10 @@ class ModulesScreen(Screen[None]):
             )
             if registered and registered.available and registered.check.entrypoint is None:
                 availability = "no entrypoint"
-            table.add_row(key, mode, source, network, availability)
+            provider = (
+                f"{registered.plugin.plugin_id} ({availability})" if registered else availability
+            )
+            table.add_row(key, mode, source, network, provider)
         if self.visible_keys:
             table.move_cursor(row=min(cursor, len(self.visible_keys) - 1))
 
@@ -409,7 +499,9 @@ class ModulesScreen(Screen[None]):
             self.query_one("#module-status", Static).update(f"Invalid: {safe}")
         else:
             self.query_one("#module-status", Static).update(
-                "Draft is valid. Nothing has been saved."
+                "Draft is valid; session changes are not saved."
+                if self.draft.diff()
+                else "Configuration is valid. No session changes yet."
             )
 
     def action_inspect_plugin(self) -> None:
@@ -435,6 +527,9 @@ class ModulesScreen(Screen[None]):
             return
         current = self.draft.manifest().plugin_checks.get(key)
         if settings == (dict(current.settings) if current else {}):
+            self.query_one("#module-status", Static).update(
+                "Settings unchanged; no new draft changes."
+            )
             return
         try:
             self.draft.set_plugin_settings(key, settings)
@@ -447,7 +542,7 @@ class ModulesScreen(Screen[None]):
         )
 
     def action_diff(self) -> None:
-        self.app.push_screen(DiffScreen(self.draft.diff()))
+        self.app.push_screen(DiffScreen(self.draft.diff(), self._after_reset))
 
     def action_reset(self) -> None:
         if self.draft.diff():

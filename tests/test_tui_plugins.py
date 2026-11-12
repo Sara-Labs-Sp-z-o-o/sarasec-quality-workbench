@@ -44,7 +44,7 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
 
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
-    from sarasec.tui.modules import ModulesScreen, PluginSettingsScreen
+    from sarasec.tui.modules import DiffScreen, ModulesScreen, PluginSettingsScreen
 
     package = tmp_path / "quality"
     shutil.copytree(Path("src/sarasec/bundle/quality"), package)
@@ -64,8 +64,26 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
         screen = app.screen
         key = "org.sarasec.quality/coverage"
         table = screen.query_one(DataTable)
-        table.move_cursor(row=screen.visible_keys.index(key))
-        await pilot.press("enter")
+        assert key not in screen.visible_keys
+        assert "quality.coverage" in screen.visible_keys
+        table.move_cursor(row=screen.visible_keys.index("quality.coverage"))
+        row = table.get_row_at(screen.visible_keys.index("quality.coverage"))
+        assert "org.sarasec.quality" in row[-1]
+        await pilot.press("v")
+        assert "No session changes yet" in str(screen.query_one("#module-status", Static).render())
+        await pilot.press("d")
+        assert isinstance(app.screen, DiffScreen) and not app.screen.diff
+        await pilot.press("escape", "space", "d")
+        assert isinstance(app.screen, DiffScreen) and '"gate"' in app.screen.diff
+        await pilot.resize_terminal(292, 30)
+        await pilot.resize_terminal(80, 10)
+        assert isinstance(app.screen, DiffScreen)
+        await pilot.press("r", "n")
+        assert isinstance(app.screen, DiffScreen) and app.screen.diff
+        await pilot.press("r", "y")
+        assert isinstance(app.screen, DiffScreen) and not app.screen.diff
+        assert not screen.draft.diff()
+        await pilot.press("escape", "enter")
         assert isinstance(app.screen, PluginSettingsScreen)
         field = app.screen.query_one(Input)
         field.value = '{"min_line_percent": 101}'
@@ -83,8 +101,8 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
         await pilot.press("down", "enter", "m")
         assert isinstance(app.screen, ModulesScreen)
         screen = app.screen
-        row = screen.query_one(DataTable).get_row_at(screen.visible_keys.index(key))
-        assert row[-1] == "digest_mismatch"
+        row = screen.query_one(DataTable).get_row_at(screen.visible_keys.index("quality.coverage"))
+        assert "digest_mismatch" in row[-1]
 
 
 async def test_alias_mode_can_be_repaired_after_plugin_upgrade(tmp_path: Path) -> None:
@@ -139,3 +157,32 @@ async def test_alias_mode_can_be_repaired_after_plugin_upgrade(tmp_path: Path) -
         await pilot.press("space")
         assert screen.draft.mode("quality.coverage")[0] == "audit"
         assert path.read_bytes() == original
+
+
+def test_direct_profile_entry_remains_distinct_from_alias(tmp_path: Path) -> None:
+    from sarasec.tui.modules import ModulesScreen
+
+    package = Path("src/sarasec/bundle/quality").resolve()
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    registry = load_registry(store)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    data = manifest.model_dump(mode="json")
+    key = "org.sarasec.quality/coverage"
+    data["profiles"]["direct"] = [key]
+    screen = ModulesScreen(type(manifest).model_validate(data), registry)
+    assert "quality.coverage" in screen.keys
+    assert key in screen.keys
+    assert "org.sarasec.quality/ruff" not in screen.keys
+
+
+def test_diff_formatting_preserves_text_and_marks_changes() -> None:
+    from sarasec.tui.modules import format_diff
+
+    diff = '--- original\n+++ session draft\n@@ -1 +1 @@\n-  "mode": "off"\n+  "mode": "audit"\n'
+    styled = format_diff(diff)
+    assert styled.plain == diff
+    assert any(span.style == "bold #b5cea8 on #355c3b" for span in styled.spans)
+    assert any(span.style == "bold #f1aaaa on #783c3f" for span in styled.spans)
+    assert any(span.style == "#9cdcfe" for span in styled.spans)  # JSON keys
+    assert any(span.style == "#ce9178" for span in styled.spans)  # JSON strings
