@@ -1,0 +1,95 @@
+"""Open the TUI with an isolated, explicitly synthetic saved run for visual review."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from sarasec.config.loader import load_manifest
+from sarasec.core.store import Store
+from sarasec.findings.models import (
+    Confidence,
+    Coverage,
+    Finding,
+    ModuleResult,
+    ModuleStatus,
+    RunRecord,
+    RunStatus,
+    Severity,
+    Span,
+    VerificationStatus,
+)
+from sarasec.tui.app import WorkbenchApp
+from sarasec.tui.models import RegistryTargetSource
+
+
+def main() -> None:
+    manifest_path = Path(__file__).parent / "targets/demo/sarasec.yaml"
+    manifest_path = manifest_path.resolve()
+    loaded = load_manifest(manifest_path)
+    timestamp = "2026-01-01T12:00:00+00:00"
+    finding = Finding(
+        finding_id="synthetic-demo-finding",
+        fingerprint="0" * 64,
+        category="quality",
+        rule_id="DEMO-001",
+        engine="synthetic-demo",
+        engine_version="1.0",
+        severity=Severity.HIGH,
+        confidence=Confidence.MEDIUM,
+        path="sample/example.py",
+        span=Span(line_start=12),
+        symbol=None,
+        message="Synthetic example: review this authorization check.",
+        evidence_ref=None,
+        evidence_excerpt="Example evidence; no real source code was scanned.",
+        remediation_guidance="Verify the permission check and add a regression test.",
+        first_seen=timestamp,
+        last_seen=timestamp,
+        verification_status=VerificationStatus.UNVERIFIED,
+        provenance=(),
+    )
+    modules = (
+        ModuleResult(
+            key="quality.example",
+            status=ModuleStatus.FINDINGS,
+            mode="audit",
+            coverage=Coverage(analyzed=1, unit="synthetic file"),
+            findings=(finding,),
+        ),
+        ModuleResult(
+            key="security.example",
+            status=ModuleStatus.INCOMPLETE,
+            mode="gate",
+            reason="Synthetic example: scanner unavailable",
+        ),
+    )
+    record = RunRecord(
+        run_id="SYNTHETIC-DEMO",
+        target_id=loaded.manifest.target.id,
+        repository=loaded.manifest.target.repository,
+        head_sha=None,
+        base_sha=None,
+        context="local",
+        profile="standard",
+        status=RunStatus.INCOMPLETE,
+        plan_digest="synthetic",
+        manifest_digest=loaded.digest,
+        policy_digest=None,
+        ruleset_digest=None,
+        scanner_versions={},
+        started_at=timestamp,
+        finished_at=timestamp,
+        limits_used={},
+        modules=modules,
+        report_digest="synthetic",
+    )
+    with tempfile.TemporaryDirectory(prefix="sarasec-tui-demo-") as directory:
+        store = Store(Path(directory))
+        store.register_target(record.target_id, record.repository, manifest_path, loaded.digest)
+        store.save_run(record)
+        WorkbenchApp(RegistryTargetSource(store)).run()
+
+
+if __name__ == "__main__":
+    main()
