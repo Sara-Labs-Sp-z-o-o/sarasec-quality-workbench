@@ -43,17 +43,53 @@ class LineMap:
         return line + offset
 
 
+_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+
+
+def _unquote(raw: str) -> str | None:
+    """Decode a path git printed in C-style quotes (non-ASCII and special bytes), or None if it
+    is not a well-formed quoted string."""
+    if len(raw) < 2 or raw[0] != '"' or raw[-1] != '"':
+        return None
+    body, out, i = raw[1:-1], bytearray(), 0
+    while i < len(body):
+        ch = body[i]
+        if ch == '"':
+            return None
+        if ch != "\\":
+            out += ch.encode("utf-8")
+            i += 1
+        elif body[i + 1 : i + 2] in _ESCAPES:
+            out.append(_ESCAPES[body[i + 1]])
+            i += 2
+        elif re.fullmatch(r"[0-3][0-7]{2}", body[i + 1 : i + 4]):
+            out.append(int(body[i + 1 : i + 4], 8))
+            i += 4
+        else:
+            return None
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _name(raw: str) -> str | None:
+    """A path as git prints it: quoted when it has unusual characters, otherwise raw."""
+    return _unquote(raw) if raw.startswith('"') else raw
+
+
 def _path(raw: str, prefix: str) -> str | None:
     """A path from a ---/+++ line: drop the trailing tab git adds after names with spaces."""
-    raw = raw.split("\t", 1)[0]
-    if raw.startswith('"') or not raw.startswith(prefix):
+    name = _name(raw.rstrip("\t") if raw.startswith('"') else raw.split("\t", 1)[0])
+    if name is None or not name.startswith(prefix):
         return None
-    return normalize_path(raw[len(prefix) :])
+    return normalize_path(name[len(prefix) :])
 
 
 def parse_diff(text: str) -> LineMap:
-    """Parse `git diff -U0 -M` output. Anything it cannot read reliably, such as a path git
-    quoted, marks the map unreliable so the differ stays cautious instead of guessing."""
+    """Parse `git diff -U0 -M` output. Paths git quoted are decoded. Anything that still cannot
+    be read, such as a malformed quoted path or one outside the repository, marks the map
+    unreliable: a diff that is partly unreadable is not evidence about any file."""
     files: dict[str, list[Hunk]] = {}
     added: set[str] = set()
     renames: dict[str, str] = {}
@@ -64,15 +100,15 @@ def parse_diff(text: str) -> LineMap:
     for line in text.splitlines():
         if line.startswith("diff --git "):
             current, from_dev_null, rename_from = None, False, None
-            if '"' in line:
-                reliable = False
         elif line.startswith("rename from "):
-            rename_from = normalize_path(line[len("rename from ") :])
-            if rename_from is None or line[len("rename from ") :].startswith('"'):
+            raw_from = _name(line[len("rename from ") :])
+            rename_from = normalize_path(raw_from) if raw_from is not None else None
+            if rename_from is None:
                 reliable = False
         elif line.startswith("rename to "):
-            new = normalize_path(line[len("rename to ") :])
-            if new is None or rename_from is None or line[len("rename to ") :].startswith('"'):
+            raw_to = _name(line[len("rename to ") :])
+            new = normalize_path(raw_to) if raw_to is not None else None
+            if new is None or rename_from is None:
                 reliable = False
             else:
                 renames[new] = rename_from

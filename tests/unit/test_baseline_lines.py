@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -97,15 +98,44 @@ def test_paths_with_spaces_are_read_despite_the_tab_git_appends() -> None:
     assert lines.base_to_head("src/a b.py", 1) is None and lines.reliable
 
 
+def test_a_quoted_non_ascii_path_is_decoded_and_mapped() -> None:
+    text = (
+        'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n'
+        '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -5 +5 @@\n'
+    )
+    lines = parse_diff(text)
+    assert lines.reliable
+    assert [lines.base_to_head("caf\u00e9.py", n) for n in (4, 5, 6)] == [4, None, 6]
+
+
+def test_other_escapes_in_a_quoted_path_are_decoded() -> None:
+    text = '--- "a/a\\tb\\"c\\\\d.py"\n+++ "b/a\\tb\\"c\\\\d.py"\n@@ -1 +1 @@\n'
+    lines = parse_diff(text)
+    assert lines.reliable and lines.base_to_head('a\tb"c/d.py', 1) is None
+
+
+def test_a_quoted_rename_is_decoded() -> None:
+    lines = parse_diff('rename from "x\\303\\251.py"\nrename to y.py\n')
+    assert lines.reliable and lines.renames == {"y.py": "x\u00e9.py"}
+
+
+def test_an_unrelated_quoted_path_does_not_disturb_other_files() -> None:
+    quoted = '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -1 +1 @@\n'
+    lines = parse_diff(quoted + file_diff("src/a.py", "@@ -5 +5 @@"))
+    assert lines.reliable and lines.base_to_head("src/a.py", 5) is None
+
+
 @pytest.mark.parametrize(
     "text",
     [
-        'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n--- "a/caf\\303\\251.py"\n',
-        '--- a/ok.py\n+++ "b/caf\\303\\251.py"\n',
-        'rename from "x.py"\nrename to y.py\n',
+        '--- "a/caf\\303.py"\n+++ b/ok.py\n',  # not valid UTF-8
+        '--- "a/x\\qy.py"\n+++ b/ok.py\n',  # unknown escape
+        '--- "a/unterminated.py\n+++ b/ok.py\n',
+        '--- a/ok.py\n+++ "b/../escape.py"\n',
+        'rename from "x.py\nrename to y.py\n',
     ],
 )
-def test_a_path_git_quoted_makes_the_map_unreliable(text: str) -> None:
+def test_a_path_that_cannot_be_decoded_makes_the_map_unreliable(text: str) -> None:
     assert parse_diff(text).reliable is False
 
 
@@ -151,3 +181,34 @@ def test_it_agrees_with_what_real_git_prints(tmp_path: Path) -> None:
         if mapped is not None:
             assert new_text[mapped - 1] == f"line{old_no}", (old_no, mapped)
     assert lines.base_to_head("b.py", 5) is None
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+@pytest.mark.skipif(sys.platform == "win32", reason="quotes and non-ASCII names in file names")
+def test_it_reads_paths_real_git_quotes(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout
+
+    name = 'café "q".py'
+    git("init", "-q", "-b", "main")
+    (tmp_path / name).write_text("a\nb\nc\n")
+    (tmp_path / "plain.py").write_text("a\nb\nc\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD").strip()
+    (tmp_path / name).write_text("a\nB\nc\n")
+    (tmp_path / "plain.py").write_text("a\nb\nC\n")
+    git("commit", "-q", "-am", "head")
+    text = git("diff", "-U0", "-M", base, "HEAD")
+    assert '"' in text.splitlines()[0]  # git really quoted the name
+    lines = parse_diff(text)
+    assert lines.reliable
+    assert [lines.base_to_head(name, n) for n in (1, 2, 3)] == [1, None, 3]
+    assert [lines.base_to_head("plain.py", n) for n in (1, 2, 3)] == [1, 2, None]

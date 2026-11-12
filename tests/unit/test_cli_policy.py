@@ -389,5 +389,29 @@ class TestLineDiff:
         )
         assert invoke(manifest, repo, *self.args(base, "--diff", str(renamed))).exit_code == 0
 
+    def test_an_unrelated_quoted_path_does_not_disable_line_matching(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path
+    ) -> None:
+        base = self.base(scan, manifest, repo, tmp_path)
+        scan.line = 40
+        text = (
+            'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n'
+            '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -1 +1 @@\n'
+            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n"
+        )
+        diff = export(tmp_path, text, "changes.diff")
+        result = invoke(manifest, repo, *self.args(base, "--diff", str(diff)))
+        assert result.exit_code == 1
+        assert "not on an unchanged baseline line" in result.output
+
+    def test_a_diff_that_cannot_be_read_reliably_exits_3(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path
+    ) -> None:
+        base = self.base(scan, manifest, repo, tmp_path)
+        diff = export(tmp_path, '--- "a/bad\\qescape.py"\n+++ b/ok.py\n', "changes.diff")
+        result = invoke(manifest, repo, *self.args(base, "--diff", str(diff)))
+        assert result.exit_code == 3
+        assert "could not be read reliably" in result.output
+
     def test_a_missing_diff_file_exits_3(self, scan, manifest, repo) -> None:  # type: ignore[no-untyped-def]
         assert invoke(manifest, repo, "--diff", "missing.diff").exit_code == 3

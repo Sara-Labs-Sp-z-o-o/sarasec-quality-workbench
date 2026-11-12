@@ -315,9 +315,15 @@ def _load_diff(path: Path | None) -> LineMap | None:
     try:
         if path.stat().st_size > MAX_DIFF_BYTES:
             raise BaselineError(f"diff is larger than {MAX_DIFF_BYTES} bytes")
-        return parse_diff(path.read_text(encoding="utf-8", errors="replace"))
+        line_map = parse_diff(path.read_text(encoding="utf-8", errors="replace"))
     except OSError as exc:
         raise BaselineError(f"cannot read diff: {exc.strerror}: {path}") from exc
+    if not line_map.reliable:
+        raise BaselineError(
+            f"diff {path} could not be read reliably (a path git quoted or one outside the "
+            "repository); regenerate it with `git diff -U0 -M BASE HEAD`"
+        )
+    return line_map
 
 
 def _load_renames(path: Path | None) -> dict[str, str]:
