@@ -69,7 +69,7 @@ See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the correspon
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The CI configuration runs checks on Linux and Windows. Scanner commands run inside an OS sandbox that keeps the target read-only and blocks the network (`sandbox-exec` on macOS, bubblewrap on Linux); where none is available, including Windows for now, they are refused rather than run unconfined.
 
-**Available now** (validates configuration and prints a plan; runs no scanners and makes no network calls):
+**Available now:**
 
 ```bash
 uv sync
@@ -105,11 +105,11 @@ uv run sarasec plugins bundle add
 
 `examples/targets/demo/sarasec.yaml` is a synthetic target. Registered targets are stored in a local SQLite database under your user data directory (override with `SARASEC_HOME`).
 
-In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The TUI does not yet launch scans or display findings.
+In the TUI, use the arrow keys and Enter to select a registered target. Focus moves to the profile selector; press Enter to open it. The selected profile is a local preview and is not saved or run. Press `?` for help, `Ctrl+P` for the command palette, and `Q` to quit. The TUI can launch a local plan and show module results; detailed findings and live progress are not yet available.
 
 Press `M` after selecting a target to preview its modules, registered plugin checks and integrations. Use `/` to filter, Tab to return to the list, and Space to cycle the selected mode. The Provider / status column shows which plugin supplies a check and whether it is available. An aliased check appears under its built-in name; if a profile explicitly selects the plugin ID as a separate check, that entry also appears. Select a plugin-backed check and press Enter to inspect its descriptor and edit its settings as a JSON object. Settings use the shared plugin validator. `D` shows a colored diff, `V` validates the draft, and `R` rolls back all session changes after confirmation. You can also press `R` from the diff screen. These edits exist only in the current session: they are not saved, do not change CI policy, and are discarded when leaving the screen. The plan preview uses the saved manifest, not the draft. Module configuration persistence is not implemented yet.
 
-Press `P` to preview the plan for the selected profile in the local context. It uses the saved manifest, so session-only module drafts are not included. The preview separates planner decisions from adapter availability, shows the network settings, and runs no checks. Scroll to see the full plan and press Escape to return. The CLI `plan` command above provides the corresponding dry-run plan.
+Press `P` to preview the plan for the selected profile in the local context. It uses the saved manifest, so session-only module drafts are not included. The preview separates planner decisions from adapter availability, shows the network settings, and runs no checks. Scroll to see the full plan and press Escape to return. Press `R` from the plan to enter an explicit checkout directory and start the saved plan. The run uses the shared sandboxed runner and stores its report; Ctrl+X requests cancellation. This first launcher refuses plans with network-enabled checks and does not show live progress. The CLI `plan` command above provides the corresponding dry-run plan.
 
 **Planned, not yet executable:**
 
