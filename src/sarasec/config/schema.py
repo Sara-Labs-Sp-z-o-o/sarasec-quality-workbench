@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from enum import StrEnum
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
@@ -22,6 +23,7 @@ from sarasec.core.modules import (
     MODULES_BY_KEY,
     Mode,
 )
+from sarasec.findings.models import Confidence, Severity
 
 SCHEMA_VERSION = 1
 
@@ -33,6 +35,11 @@ PLUGIN_CHECK_ID = re.compile(
     r"^[a-z][a-z0-9-]{0,62}(\.[a-z0-9][a-z0-9-]{0,62}){1,7}/[a-z][a-z0-9_-]{0,63}$"
 )
 _PLUGIN_MODES = frozenset({"off", "audit", "gate", "advisory", "on"})
+_FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
+_GLOB_CHARS = "*?["
+DEFAULT_THRESHOLD_KEY = "default"
+MAX_WAIVER_DAYS = 180  # a waiver is a time-boxed acceptance, never a permanent ignore rule
+MAX_WAIVERS = 500
 
 Identifier = Annotated[str, StringConstraints(pattern=_ID.pattern)]
 
@@ -61,6 +68,10 @@ def check_safe_relative_path(value: str) -> str:
     if ".." in posix.parts:
         raise ValueError(f"path must not contain '..': {value!r}")
     return value
+
+
+def _known_module(key: str) -> bool:
+    return key in MODULES_BY_KEY or bool(PLUGIN_CHECK_ID.match(key))
 
 
 class Target(_Strict):
@@ -175,11 +186,73 @@ class Integrations(_Strict):
     github_feedback: IntegrationConfig = IntegrationConfig(mode="off")
 
 
+class Threshold(_Strict):
+    """Smallest severity and confidence at which a gate-mode finding can block."""
+
+    min_severity: Severity = Severity.LOW
+    min_confidence: Confidence = Confidence.MEDIUM
+
+
 class Policy(_Strict):
     strategy: Literal["baseline_aware"] = "baseline_aware"
     critical_legacy_policy: Literal["explicit_approval_required", "off"] = (
         "explicit_approval_required"
     )
+    thresholds: dict[str, Threshold] = Field(default_factory=dict)
+
+    def threshold_for(self, module_key: str) -> Threshold:
+        """The module's own threshold, else the `default` entry, else the built-in default."""
+        return (
+            self.thresholds.get(module_key)
+            or self.thresholds.get(DEFAULT_THRESHOLD_KEY)
+            or Threshold()
+        )
+
+
+class Waiver(_Strict):
+    """An accountable, scoped, expiring acceptance of one finding or one narrow rule/path set.
+
+    A waiver needs an approver, a reason and an expiry no more than ``MAX_WAIVER_DAYS`` after it
+    was created. It names either one finding fingerprint or a rule together with a path glob
+    that contains at least one literal path segment, so a blanket ignore cannot be written.
+    """
+
+    id: Identifier
+    module: str
+    fingerprint: str | None = None
+    rule_id: str | None = Field(default=None, min_length=1, max_length=128)
+    path: str | None = Field(default=None, max_length=512)
+    reason: str = Field(min_length=10, max_length=500)
+    approver: str = Field(min_length=1, max_length=100)
+    created: date
+    expires: date
+
+    @field_validator("reason", "approver", "rule_id")
+    @classmethod
+    def _printable(cls, v: str | None) -> str | None:
+        if v is not None and (not v.isprintable() or not v.strip()):
+            raise ValueError("must be printable text")
+        return v
+
+    @model_validator(mode="after")
+    def _scope_and_dates(self) -> Waiver:
+        by_fingerprint = self.fingerprint is not None
+        by_rule = self.rule_id is not None or self.path is not None
+        if by_fingerprint == by_rule:
+            raise ValueError("use either fingerprint, or rule_id together with path")
+        if self.fingerprint is not None and not _FINGERPRINT.match(self.fingerprint):
+            raise ValueError("fingerprint must be 64 lowercase hex characters")
+        if by_rule:
+            if self.rule_id is None or self.path is None:
+                raise ValueError("a rule waiver needs both rule_id and path")
+            check_safe_relative_path(self.path)
+            if all(any(c in part for c in _GLOB_CHARS) for part in PurePosixPath(self.path).parts):
+                raise ValueError("path must contain at least one literal segment, not only globs")
+        if self.expires <= self.created:
+            raise ValueError("expires must be after created")
+        if (self.expires - self.created).days > MAX_WAIVER_DAYS:
+            raise ValueError(f"a waiver may last at most {MAX_WAIVER_DAYS} days")
+        return self
 
 
 class NetworkTests(_Strict):
@@ -207,6 +280,7 @@ class Manifest(_Strict):
     plugin_checks: dict[str, PluginCheckConfig] = Field(default_factory=dict)
     integrations: Integrations = Field(default_factory=Integrations)
     policy: Policy = Field(default_factory=Policy)
+    waivers: tuple[Waiver, ...] = Field(default=(), max_length=MAX_WAIVERS)
     network_tests: NetworkTests = Field(default_factory=NetworkTests)
 
     @model_validator(mode="after")
@@ -229,6 +303,16 @@ class Manifest(_Strict):
         for check_id in self.plugin_checks:
             if not PLUGIN_CHECK_ID.match(check_id):
                 raise ValueError(f"plugin_checks: {check_id!r} is not <plugin-id>/<check-id>")
+        for key in self.policy.thresholds:
+            if key != DEFAULT_THRESHOLD_KEY and not _known_module(key):
+                raise ValueError(f"policy.thresholds: unknown module {key!r}")
+        seen_waivers: set[str] = set()
+        for waiver in self.waivers:
+            if waiver.id in seen_waivers:
+                raise ValueError(f"duplicate waiver id {waiver.id!r}")
+            seen_waivers.add(waiver.id)
+            if not _known_module(waiver.module):
+                raise ValueError(f"waiver {waiver.id}: unknown module {waiver.module!r}")
         for pname, members in self.profiles.items():
             if len(set(members)) != len(members):
                 raise ValueError(f"profile {pname}: duplicate modules")
