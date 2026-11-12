@@ -186,3 +186,49 @@ def test_diff_formatting_preserves_text_and_marks_changes() -> None:
     assert any(span.style == "bold #f1aaaa on #783c3f" for span in styled.spans)
     assert any(span.style == "#9cdcfe" for span in styled.spans)  # JSON keys
     assert any(span.style == "#ce9178" for span in styled.spans)  # JSON strings
+
+
+async def test_plugin_details_keep_settings_visible_while_browsing(tmp_path: Path) -> None:
+    from textual.containers import VerticalScroll
+    from textual.widgets import DataTable, Input, Static
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen, PluginSettingsScreen
+
+    store = Store(tmp_path / "state")
+    package = Path("src/sarasec/bundle/quality").resolve()
+    register_package(store, package, package_digest(package))
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "m")
+        assert isinstance(app.screen, ModulesScreen)
+        screen = app.screen
+        screen.query_one(DataTable).move_cursor(row=screen.visible_keys.index("quality.coverage"))
+        await pilot.press("enter")
+        assert isinstance(app.screen, PluginSettingsScreen)
+        modal = app.screen
+        field = modal.query_one(Input)
+        heading = modal.query_one("#plugin-heading", Static)
+        details = modal.query_one("#plugin-scroll", VerticalScroll)
+        assert field.has_focus and modal.region.contains_region(field.region)
+        assert modal.region.contains_region(heading.region)
+        await pilot.press("tab")
+        assert details.has_focus
+        await pilot.press("end")
+        await pilot.pause(0.5)
+        assert modal.region.contains_region(field.region)
+        assert modal.region.contains_region(heading.region)
+        await pilot.press("shift+tab")
+        assert field.has_focus
+        field.value = '{"min_line_percent": 80}'
+        await pilot.press("enter")
+        assert isinstance(app.screen, ModulesScreen)
+        assert screen.draft.manifest().plugin_checks["org.sarasec.quality/coverage"].settings == {
+            "min_line_percent": 80
+        }
