@@ -36,3 +36,7 @@ Every guide should use copy-pasteable tested commands, a clear applicability/ver
 - Do not publish private security findings or real customer data as examples.
 
 **Private material:** target-specific engineering plans and security audit details are maintained outside this repository. Do not commit them, or unresolved vulnerabilities, here.
+
+## Before a public presentation
+
+When the product is ready to share, revisit the README and repository presentation: verify the demo and setup on supported platforms, capture and review current screenshots with synthetic data, update the feature status and architecture, and prepare release notes. Follow the [screenshot and privacy checklist](SCREENSHOTS.md). Keep the repository private until the team decides it is ready for publication.
