@@ -90,7 +90,7 @@ Every module result records the plugin ID, version, package digest, check ID, ef
 
 ## Safety and data flow
 
-Checks run through the host's bounded runner: the target checkout is the working directory and is not writable, the network is denied, the environment is scrubbed and time and output limits apply. They are written against the standard library only, so the bundle adds no dependencies. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check and truncation is stated.
+Checks run through the host's bounded runner: the target checkout is the working directory and is not writable, the network is denied, the environment is scrubbed and time and output limits apply. They are written against the standard library only, so the bundle adds no dependencies. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
 
 The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11) apply unchanged. In particular a plugin is not confined to reading the target, and Windows is refused because no sandbox exists there.
 

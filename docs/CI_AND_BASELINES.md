@@ -44,6 +44,7 @@ sarasec run --manifest base/sarasec.yaml --repo head \
 | Check | Failure |
 |---|---|
 | The file is a run report whose content matches its own report digest | exit `3` (corrupt or edited) |
+| Its integrity seal (v1) is present and matches: target, repository, revisions, context, profile, plan and manifest digests | exit `3` (identity edited, or a report from before sealing, which must be regenerated) |
 | It is for the same target and repository | exit `3` |
 | It records the revision it scanned, and that revision equals `--base` | the baseline is *unusable*: nothing is classified, gate findings make the run `incomplete` |
 
@@ -55,7 +56,7 @@ Each module is compared on its own. Its base result must have completed with ana
 
 ### Matching
 
-Findings are matched by fingerprint, which does not include line numbers, so moving code within a file keeps its identity. A finding whose severity is higher than the baseline's is `regressed`. With `--renames`, a finding in a renamed file is matched to the base finding in the old path with the same rule, symbol and message; each base finding is claimed at most once. Paths git quotes because of unusual characters are ignored, which can only make a verdict stricter.
+Findings are matched by fingerprint, which does not include line numbers, so moving code within a file keeps its identity. A finding whose severity is higher than the baseline's is `regressed`. So is a finding with more occurrences than in the baseline: the normalizer merges findings with the same engine, rule, path and message into one fingerprint and keeps each location, so a second occurrence of a known finding in the same file is counted, and the verdict says "occurrences rose from 1 to 2". Moving occurrences within a file does not change the count. With `--renames`, a finding in a renamed file is matched to the base finding in the old path with the same rule, symbol and message; each base finding is claimed at most once. Paths git quotes because of unusual characters are ignored, which can only make a verdict stricter.
 
 ## Policy
 
@@ -130,6 +131,6 @@ Exports decide nothing; they read the stored verdict. Text that originates in fi
 - The baseline is a report produced by a job you control. SaraSec verifies it is intact and describes the base revision, not who made it.
 - A baseline must come from compatible tools. After upgrading a scanner, a plugin or a plugin's settings, the first run against an older baseline is `incomplete` until the baseline is regenerated.
 - Rename mapping needs the git rename list; without it a moved file's findings are `new`.
-- A check that reached its findings cap (the bundle reports at most 1000 per check and says so) gives an incomplete baseline: findings beyond the cap look `new` in a later run. Reduce the findings at the source.
+- A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
 - Policy does not yet consume branch coverage, changed-line coverage or flaky-test history.
 - No GitHub check runs or inline annotations are published, and `findings list` is not implemented.
