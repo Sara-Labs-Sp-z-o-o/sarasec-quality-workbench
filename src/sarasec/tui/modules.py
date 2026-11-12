@@ -16,12 +16,15 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 from sarasec.config.schema import Manifest
 from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
 from sarasec.core.planner import effective_module
+from sarasec.plugins.config import CheckConfigError, effective_check_config
+from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
 
 class ModuleDraft:
     """Validated, in-memory changes; no manifest or CI policy is written."""
 
-    def __init__(self, manifest: Manifest) -> None:
+    def __init__(self, manifest: Manifest, registry: PluginRegistry | None = None) -> None:
+        self.registry = registry or PluginRegistry()
         self.original = manifest.model_dump(mode="json")
         self.data = deepcopy(self.original)
         self.explicit_integrations = frozenset(manifest.integrations.model_fields_set)
@@ -37,8 +40,21 @@ class ModuleDraft:
             changed = self.data["integrations"][name] != self.original["integrations"][name]
             source = "manifest" if name in self.explicit_integrations else "default"
             return mode, "draft" if changed else source
+        if "/" in key:
+            check = self.registry.check(key)
+            config = manifest.plugin_checks.get(key)
+            mode = config.mode if config else (check.check.default_mode.value if check else "off")
+            changed = self.data["plugin_checks"].get(key) != self.original["plugin_checks"].get(key)
+            return mode, "draft" if changed else "manifest" if config else "default"
         spec = MODULES_BY_KEY[key]
         mode, source, _, _ = effective_module(manifest, spec)
+        owner = self.registry.alias_owner(key)
+        config = manifest.plugin_checks.get(owner) if owner else None
+        if config and key.split(".", 1)[1] not in manifest.checks.get(spec.group, {}):
+            changed = self.data["plugin_checks"].get(owner) != self.original["plugin_checks"].get(
+                owner
+            )
+            return config.mode, "draft" if changed else "manifest"
         original_checks = self.original["checks"].get(spec.group, {})
         current_checks = self.data["checks"].get(spec.group, {})
         if current_checks.get(spec.name) != original_checks.get(spec.name):
@@ -51,14 +67,60 @@ class ModuleDraft:
         if key.startswith("integrations."):
             name = key.split(".", 1)[1]
             proposed["integrations"][name]["mode"] = "off" if current == "on" else "on"
+        elif "/" in key:
+            registered = self.registry.check(key)
+            if registered is None:
+                raise ValueError("Plugin descriptor is unavailable")
+            allowed = [mode.value for mode in registered.check.modes]
+            if current not in allowed:
+                raise ValueError("Current mode is not allowed by the plugin")
+            config = proposed["plugin_checks"].setdefault(key, {"mode": current, "settings": {}})
+            config["mode"] = allowed[(allowed.index(current) + 1) % len(allowed)]
         else:
             spec = MODULES_BY_KEY[key]
             allowed = [mode.value for mode in spec.allowed_modes]
+            registered = self.registry.check(key)
+            if registered is not None:
+                allowed = [
+                    mode for mode in allowed if mode in {m.value for m in registered.check.modes}
+                ]
+            if current not in allowed:
+                raise ValueError("Current mode is not allowed by the plugin")
             new_mode = allowed[(allowed.index(current) + 1) % len(allowed)]
             group = proposed["checks"].setdefault(spec.group, {})
             config = group.setdefault(spec.name, {"mode": current})
             config["mode"] = new_mode
         self.data = Manifest.model_validate(proposed).model_dump(mode="json")
+
+    def registered(self, key: str) -> RegisteredCheck | None:
+        return self.registry.check(key)
+
+    def set_plugin_settings(self, key: str, settings: dict[str, object]) -> None:
+        registered = self.registered(key)
+        if registered is None:
+            raise ValueError("Plugin descriptor is unavailable")
+        if not registered.available:
+            raise ValueError("Plugin package is unavailable; settings cannot be validated")
+        effective_check_config(registered.check_id, registered.check, settings)
+        proposed = deepcopy(self.data)
+        config = proposed["plugin_checks"].setdefault(
+            registered.check_id, {"mode": registered.check.default_mode.value, "settings": {}}
+        )
+        config["settings"] = settings
+        self.data = Manifest.model_validate(proposed).model_dump(mode="json")
+
+    def validate(self) -> None:
+        manifest = self.manifest()
+        for key, config in manifest.plugin_checks.items():
+            registered = self.registry.check(key)
+            if registered is None or not registered.available:
+                raise ValueError(f"{key}: plugin is unavailable")
+            if config.mode not in {mode.value for mode in registered.check.modes}:
+                raise ValueError(f"{key}: mode {config.mode!r} is not allowed")
+            try:
+                effective_check_config(key, registered.check, config.settings)
+            except CheckConfigError as exc:
+                raise ValueError("; ".join((str(exc), *exc.problems))) from exc
 
     def reset(self) -> None:
         self.data = deepcopy(self.original)
