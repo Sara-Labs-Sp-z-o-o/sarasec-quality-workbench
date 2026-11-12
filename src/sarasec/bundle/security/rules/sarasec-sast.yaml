@@ -1,0 +1,105 @@
+# SaraSec SAST rule pack, version 1. Pinned with the plugin: it is part of the package digest, so
+# changing a rule is a new plugin build and a new baseline, never a silent ruleset change.
+# Every rule is narrow on purpose and has a positive and a negative fixture under
+# tests/fixtures/sast; `semgrep --test` must pass before a rule changes.
+rules:
+  - id: sarasec-python-subprocess-shell
+    message: A shell is started for a subprocess call (shell=True); a value that reaches the command can inject commands.
+    languages: [python]
+    severity: ERROR
+    metadata: {category: injection, confidence: HIGH, cwe: CWE-78}
+    patterns:
+      - pattern: subprocess.$FUNC(..., shell=True, ...)
+      - pattern-not: subprocess.$FUNC("...", ..., shell=True, ...)
+
+  - id: sarasec-python-os-system-dynamic
+    message: os.system runs its argument in a shell; a non-literal argument can inject commands.
+    languages: [python]
+    severity: ERROR
+    metadata: {category: injection, confidence: HIGH, cwe: CWE-78}
+    patterns:
+      - pattern: os.system($CMD)
+      - pattern-not: os.system("...")
+
+  - id: sarasec-python-eval-dynamic
+    message: eval or exec of a non-literal value executes data as code.
+    languages: [python]
+    severity: ERROR
+    metadata: {category: injection, confidence: HIGH, cwe: CWE-95}
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: exec($X)
+      - pattern-not: eval("...")
+      - pattern-not: exec("...")
+
+  - id: sarasec-python-sql-string-building
+    message: A SQL statement is built from a string and passed to execute; use bound parameters.
+    languages: [python]
+    severity: ERROR
+    metadata: {category: injection, confidence: MEDIUM, cwe: CWE-89}
+    pattern-either:
+      - pattern: $CUR.execute(f"...{...}...", ...)
+      - pattern: $CUR.execute("..." + $X, ...)
+      - pattern: $CUR.execute(("..." + $X) + $Y, ...)
+      - pattern: $CUR.execute("...".format(...), ...)
+      - pattern: $CUR.execute("..." % $X, ...)
+
+  - id: sarasec-python-jwt-no-verify
+    message: A JWT is decoded without verifying its signature, so any caller can forge claims.
+    languages: [python]
+    severity: ERROR
+    metadata: {category: authentication, confidence: HIGH, cwe: CWE-347}
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+
+  - id: sarasec-python-tls-verify-disabled
+    message: TLS certificate verification is disabled for an outgoing request.
+    languages: [python]
+    severity: WARNING
+    metadata: {category: transport, confidence: HIGH, cwe: CWE-295}
+    pattern: requests.$FUNC(..., verify=False, ...)
+
+  - id: sarasec-python-secret-logging
+    message: A value named like a credential is passed to a logging call.
+    languages: [python]
+    severity: WARNING
+    metadata: {category: secret-exposure, confidence: MEDIUM, cwe: CWE-532}
+    patterns:
+      - pattern-either:
+          - pattern: logging.$LEVEL(..., $ARG, ...)
+          - pattern: logger.$LEVEL(..., $ARG, ...)
+      - metavariable-regex:
+          metavariable: $ARG
+          regex: (?i)^[a-z_.]*(password|passwd|secret|token|api_?key|credential)s?[a-z_]*$
+
+  - id: sarasec-js-eval-dynamic
+    message: eval of a non-literal value executes data as code.
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: {category: injection, confidence: HIGH, cwe: CWE-95}
+    patterns:
+      - pattern: eval($X)
+      - pattern-not: eval("...")
+
+  - id: sarasec-js-child-process-exec-dynamic
+    message: child_process.exec runs its argument in a shell; a non-literal command can inject commands.
+    languages: [javascript, typescript]
+    severity: ERROR
+    metadata: {category: injection, confidence: HIGH, cwe: CWE-78}
+    patterns:
+      - pattern-either:
+          - pattern: child_process.exec($CMD, ...)
+          - pattern: exec($CMD, ...)
+      - pattern-not: child_process.exec("...", ...)
+      - pattern-not: exec("...", ...)
+
+  - id: sarasec-js-inner-html-dynamic
+    message: A non-literal value is assigned to innerHTML, which can inject markup and script.
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata: {category: injection, confidence: MEDIUM, cwe: CWE-79}
+    patterns:
+      - pattern: $EL.innerHTML = $X
+      - pattern-not: $EL.innerHTML = "..."
