@@ -1,6 +1,6 @@
 # Architecture overview
 
-> **Stage:** planned contracts, not yet a claim of a working implementation. This document should evolve alongside tested code.
+> **Stage:** the planner, runner, plugin bundles, baseline comparison, policy evaluation, exports and CLI are implemented; the TUI and integrations continue to evolve. See the [known limitations](../CONTRIBUTING.md#known-limitations-and-test-gaps) for current boundaries.
 
 SaraSec Quality Workbench is a **local-first, mostly deterministic, read-only verification platform**. Its core provides a CLI, Textual shell and independently launched CI runs; plugins contribute language and domain checks. Python and TypeScript quality checks and the secret, dependency and SAST checks ship in a default plugin bundle, while independently distributed packs add other stacks.
 
@@ -26,7 +26,7 @@ flowchart LR
 |---|---|---|
 | Target registry/configuration | Typed target manifests, profiles, allowed contexts, module modes | Local UI overrides cannot silently alter approved CI policy |
 | Planner | Computes exact check plan and permissions | No implicit production network access |
-| Runner | Controls subprocesses, timeouts, concurrency and cancellation | Scanners cannot modify target source; artifacts are isolated |
+| Runner | Controls subprocesses, timeouts and cancellation; checks currently run sequentially | Scanners cannot modify target source; artifacts are isolated |
 | Plugin registry / default bundle | Registers bundled and optional independent check descriptors | The same host contract, permissions and policy apply to all plugins |
 | Quality plugins | Reuse target lint, type, test and coverage checks (Ruff, mypy and report ingestion for TypeScript, ESLint, tests and coverage are implemented); architecture/test-integrity checks are planned | Don't claim ESLint ran if the target's script only runs TypeScript |
 | Security plugins | Secrets (TruffleHog, offline and unverified, values never stored), dependencies (OSV-Scanner report ingestion) and SAST (Semgrep, pinned rule pack) are implemented; container/IaC and authorized API/DAST checks are planned | Active probes require synthetic targets and explicit scopes; a report that lists no packages is not a clean dependency result |
