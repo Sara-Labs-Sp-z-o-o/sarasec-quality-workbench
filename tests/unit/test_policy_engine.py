@@ -345,3 +345,42 @@ def test_a_severity_regression_names_the_severities() -> None:
         baseline_of(finding("x", severity=Severity.LOW)),
     )
     assert out.verdict and "severity rose from low to high" in out.verdict.blocking[0].reason
+
+
+class TestWaiversAndOccurrences:
+    """A waiver approves what was reviewed: more occurrences need a new approval."""
+
+    def waived_manifest(self, **over: Any) -> Manifest:
+        return manifest(waivers=[waiver(fingerprint=fp_of("x"), **over)])
+
+    def test_a_second_occurrence_of_a_waived_finding_blocks(self) -> None:
+        m = self.waived_manifest()
+        base = baseline_of(finding("x", occurrences=1))
+        assert run(head_of(finding("x", occurrences=1)), base, m).status is RunStatus.PASSED
+        out = run(head_of(finding("x", occurrences=2)), base, m)
+        assert out.status is RunStatus.POLICY_FAILED and out.verdict
+        assert "occurrences rose from 1 to 2" in out.verdict.blocking[0].reason
+        assert [w.state for w in out.verdict.waivers] == ["exceeded"]
+        assert out.verdict.waived == ()
+
+    def test_raising_the_approved_count_approves_them(self) -> None:
+        m = self.waived_manifest(occurrences=2)
+        out = run(head_of(finding("x", occurrences=2)), baseline_of(finding("x")), m)
+        assert out.status is RunStatus.PASSED and out.verdict
+        assert [w.state for w in out.verdict.waivers] == ["applied"]
+
+    def test_a_waived_finding_that_grew_past_the_bound_is_incomplete_without_a_baseline(
+        self,
+    ) -> None:
+        out = evaluate(head_of(finding("x", occurrences=2)), self.waived_manifest(), today=TODAY)
+        assert out.status is RunStatus.INCOMPLETE
+
+    def test_a_rule_and_path_waiver_still_covers_the_whole_class(self) -> None:
+        w = waiver(rule_id="E501", path="src/**")
+        w.pop("fingerprint")
+        out = run(
+            head_of(finding("x", occurrences=3)),
+            baseline_of(finding("x", occurrences=1)),
+            manifest(waivers=[w]),
+        )
+        assert out.status is RunStatus.PASSED

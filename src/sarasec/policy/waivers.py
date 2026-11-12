@@ -38,7 +38,8 @@ def path_matches(pattern: str, path: str) -> bool:
     return _glob(pattern).match(path) is not None
 
 
-def matches(waiver: Waiver, module_key: str, finding: Finding) -> bool:
+def names(waiver: Waiver, module_key: str, finding: Finding) -> bool:
+    """Whether the waiver's scope selects this finding, before its occurrence bound is applied."""
     if waiver.module != module_key:
         return False
     if waiver.fingerprint is not None:
@@ -48,6 +49,21 @@ def matches(waiver: Waiver, module_key: str, finding: Finding) -> bool:
         and waiver.path is not None
         and path_matches(waiver.path, finding.path)
     )
+
+
+def exceeds(waiver: Waiver, module_key: str, finding: Finding) -> bool:
+    """A fingerprint waiver selects the finding but it now has more occurrences than approved."""
+    return (
+        waiver.fingerprint is not None
+        and names(waiver, module_key, finding)
+        and finding.occurrence_count > waiver.occurrences
+    )
+
+
+def matches(waiver: Waiver, module_key: str, finding: Finding) -> bool:
+    """Whether the waiver covers the finding. Rule and path waivers cover a whole class of
+    findings; a fingerprint waiver covers only the occurrences it approved."""
+    return names(waiver, module_key, finding) and not exceeds(waiver, module_key, finding)
 
 
 def state(waiver: Waiver, today: date) -> str:

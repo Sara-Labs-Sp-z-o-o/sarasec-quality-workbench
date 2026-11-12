@@ -131,3 +131,24 @@ def test_waivers_change_the_manifest_digest(tmp_path: Path) -> None:
     plain = load_manifest(manifest(tmp_path)).digest
     waived = load_manifest(manifest(tmp_path, waivers=[waiver()])).digest
     assert plain != waived
+
+
+def test_a_fingerprint_waiver_approves_one_occurrence_unless_told_otherwise(
+    tmp_path: Path,
+) -> None:
+    loaded = load_manifest(manifest(tmp_path, waivers=[waiver(), waiver(id="w2", occurrences=3)]))
+    assert [w.occurrences for w in loaded.manifest.waivers] == [1, 3]
+
+
+@pytest.mark.parametrize("count", [0, -1, 1001])
+def test_the_occurrence_bound_must_be_sane(tmp_path: Path, count: int) -> None:
+    with pytest.raises(ConfigError):
+        load_manifest(manifest(tmp_path, waivers=[waiver(occurrences=count)]))
+
+
+def test_occurrences_belong_to_fingerprint_waivers_only(tmp_path: Path) -> None:
+    body = waiver(rule_id="E501", path="src/legacy/**", occurrences=2)
+    body.pop("fingerprint")
+    with pytest.raises(ConfigError) as caught:
+        load_manifest(manifest(tmp_path, waivers=[body]))
+    assert "fingerprint waivers only" in " ".join(caught.value.problems)

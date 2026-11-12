@@ -111,6 +111,7 @@ def _evaluate_gate(
     manifest: Manifest,
     active: tuple[Waiver, ...],
     uses: Counter[str],
+    exceeded: Counter[str],
     uncompared: Mapping[str, str],
     regressions: Mapping[tuple[str, str], str],
 ) -> tuple[list[Violation], list[WaivedFinding], list[FindingRef], list[str]]:
@@ -121,6 +122,9 @@ def _evaluate_gate(
     review: list[FindingRef] = []
     unclassified = 0
     for f in module.findings:
+        for w in active:
+            if waiver_rules.exceeds(w, module.key, f):
+                exceeded[w.id] += 1
         cover = next((w for w in active if waiver_rules.matches(w, module.key, f)), None)
         if cover is not None:
             uses[cover.id] += 1
@@ -156,6 +160,12 @@ def _evaluate_gate(
     return blocking, waived, review, reasons
 
 
+def _waiver_state(window: str, used: int, exceeded: int) -> str:
+    if window != "applied" or used:
+        return window
+    return "exceeded" if exceeded else "unused"
+
+
 def evaluate(
     record: RunRecord,
     manifest: Manifest,
@@ -178,6 +188,7 @@ def evaluate(
     states = {w.id: waiver_rules.state(w, today) for w in manifest.waivers}
     active = tuple(w for w in manifest.waivers if states[w.id] == "applied")
     uses: Counter[str] = Counter()
+    exceeded: Counter[str] = Counter()
     blocking: list[Violation] = []
     waived: list[WaivedFinding] = []
     review: list[FindingRef] = []
@@ -191,7 +202,7 @@ def evaluate(
         if module.mode != Mode.GATE.value or module.status is not ModuleStatus.FINDINGS:
             continue
         b, w, r, why = _evaluate_gate(
-            module, manifest, active, uses, uncompared, comparison.regressions
+            module, manifest, active, uses, exceeded, uncompared, comparison.regressions
         )
         blocking += b
         waived += w
@@ -215,7 +226,7 @@ def evaluate(
         WaiverUse(
             id=w.id,
             module=w.module,
-            state="unused" if states[w.id] == "applied" and not uses[w.id] else states[w.id],
+            state=_waiver_state(states[w.id], uses[w.id], exceeded[w.id]),
             matched=uses[w.id],
             approver=w.approver,
             expires=w.expires.isoformat(),

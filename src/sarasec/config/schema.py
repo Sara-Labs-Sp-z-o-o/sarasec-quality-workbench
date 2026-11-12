@@ -226,6 +226,9 @@ class Waiver(_Strict):
     approver: str = Field(min_length=1, max_length=100)
     created: date
     expires: date
+    # A fingerprint waiver approves a finding as it was: this many occurrences. A head with
+    # more needs a new approval (raise this number in a reviewed change to the manifest).
+    occurrences: int = Field(default=1, ge=1, le=1000)
 
     @field_validator("reason", "approver", "rule_id")
     @classmethod
@@ -240,6 +243,8 @@ class Waiver(_Strict):
         by_rule = self.rule_id is not None or self.path is not None
         if by_fingerprint == by_rule:
             raise ValueError("use either fingerprint, or rule_id together with path")
+        if by_rule and "occurrences" in self.model_fields_set:
+            raise ValueError("occurrences applies to fingerprint waivers only")
         if self.fingerprint is not None and not _FINGERPRINT.match(self.fingerprint):
             raise ValueError("fingerprint must be 64 lowercase hex characters")
         if by_rule:

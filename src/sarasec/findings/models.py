@@ -114,6 +114,13 @@ class Finding(_Model):
     status: str = "open"
     provenance: tuple[dict[str, Any], ...]
 
+    @property
+    def occurrence_count(self) -> int:
+        """How many places the tool reported this finding. Normalization merges findings with
+        the same engine, rule, path and message into one fingerprint and keeps each place as a
+        provenance entry."""
+        return max(1, len(self.provenance))
+
 
 class Coverage(_Model):
     analyzed: int = Field(ge=0)
