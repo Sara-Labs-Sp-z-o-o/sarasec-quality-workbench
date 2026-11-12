@@ -254,3 +254,80 @@ def test_cli_tui_and_ci_runs_agree(bench: Bench, subject: Subject) -> None:
     assert cli_code == 0 and cli_record.status is tui_record.status is RunStatus.PASSED
 
 
+# ---- baseline and policy ---------------------------------------------------------------
+
+
+@each
+def test_existing_debt_passes_and_a_new_finding_blocks(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    manifest = bench.manifest(subject, mode="gate")
+    bench.tool(subject, files=2, findings=DEBT)
+    base = bench.baseline(manifest)
+
+    code, record = bench.head(manifest, base)
+    assert (code, record.status) == (0, RunStatus.PASSED), "known debt is tracked, not blocking"
+
+    bench.tool(subject, files=2, findings=WORSE)
+    code, record = bench.head(manifest, base)
+    assert (code, record.status) == (1, RunStatus.POLICY_FAILED)
+    assert record.verdict is not None
+    (blocked,) = record.verdict.blocking
+    assert (blocked.module, blocked.rule_id, blocked.path) == (subject.alias, "E501", "b.py")
+
+
+@each
+def test_gate_findings_without_a_baseline_are_incomplete(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    bench.tool(subject, files=2, findings=DEBT)
+    code, record = bench.run(bench.manifest(subject, mode="gate"))
+    assert (code, record.status) == (2, RunStatus.INCOMPLETE)
+
+
+@each
+def test_audit_findings_never_block(bench: Bench, subject: Subject) -> None:
+    bench.install(subject)
+    manifest = bench.manifest(subject, mode="audit")
+    bench.tool(subject, files=2, findings=DEBT)
+    base = bench.baseline(manifest)
+    bench.tool(subject, files=2, findings=WORSE)
+    code, record = bench.head(manifest, base)
+    assert (code, record.status) == (0, RunStatus.PASSED)
+    assert len(only(record).findings) == 2
+
+
+# ---- baseline drift ----------------------------------------------------------------------
+
+
+def drifted(bench: Bench, subject: Subject, change: str) -> tuple[int, RunRecord]:
+    """Produce the base report, change one provenance input, then run the head against it."""
+    bench.install(subject)
+    manifest = bench.manifest(subject, mode="gate")
+    bench.tool(subject, files=2, findings=DEBT)
+    base = bench.baseline(manifest)
+    if change == "plugin":
+        bench.install(subject, version="1.0.1")
+    elif change == "config":
+        manifest = bench.manifest(subject, mode="gate", settings={"paths": ["a.py"]})
+    elif change == "tool":
+        bench.tool(subject, files=2, findings=DEBT, version="9.9.9")
+    return bench.head(manifest, base)
+
+
+@each
+@pytest.mark.parametrize("change", ["plugin", "config", "tool"])
+def test_drift_leaves_debt_unclassified_and_the_run_incomplete(
+    bench: Bench, subject: Subject, change: str
+) -> None:
+    code, record = drifted(bench, subject, change)
+    assert (code, record.status) == (2, RunStatus.INCOMPLETE), "drift is not a regression"
+    assert record.verdict is not None and not record.verdict.blocking
+    assert subject.alias in record.verdict.baseline.uncompared
+
+
+@each
+def test_no_drift_is_the_control(bench: Bench, subject: Subject) -> None:
+    code, record = drifted(bench, subject, "none")
+    assert (code, record.status) == (0, RunStatus.PASSED)
+    assert not record.verdict.baseline.uncompared  # type: ignore[union-attr]
+
+
