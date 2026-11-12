@@ -274,6 +274,12 @@ async def test_plugin_settings_editor_works_in_short_terminal(tmp_path: Path) ->
         await pilot.press("enter")
         assert isinstance(app.screen, PluginSettingsScreen)
         field = app.screen.query_one(Input)
+        # Textual scrolls the focused field into view with an animation, which may still
+        # be in progress on slower CI runners when the key press has returned.
+        for _ in range(30):
+            if app.screen.region.contains_region(field.region):
+                break
+            await pilot.pause(0.1)
         assert field.has_focus and app.screen.region.contains_region(field.region)
         field.value = '{"min_line_percent": 80}'
         await pilot.press("escape")
