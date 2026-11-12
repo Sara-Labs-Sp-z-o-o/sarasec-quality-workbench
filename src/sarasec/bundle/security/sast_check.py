@@ -6,7 +6,9 @@ registry rules are fetched, metrics are off and the version check is disabled. E
 positive and a negative synthetic fixture in the project's tests.
 
 Coverage is the number of files Semgrep reports as scanned. A scan error of level ``error`` means
-the scan cannot be trusted and is reported as an error; skipped-file warnings are only noted. The
+the scan cannot be trusted and is reported as an error. A warning (a syntax error, a timeout, a
+partially parsed file) means some file or rule was not fully examined, so the module is
+``incomplete`` with its findings kept. The
 matched source lines are never copied into a finding: they can contain the very secret a rule
 flags. Findings carry the rule's message, location and rule metadata instead. The supported
 major version is pinned: another major version is ``incomplete``.
@@ -31,8 +33,8 @@ _CONFIDENCE = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 
 
-def parse_report(stdout: bytes, root: str) -> tuple[list[dict[str, Any]], int, int]:
-    """Return findings, files scanned and the number of non-fatal scan warnings."""
+def parse_report(stdout: bytes, root: str) -> tuple[list[dict[str, Any]], int, list[str]]:
+    """Return findings, files scanned and the kinds of warning that left analysis incomplete."""
     try:
         data = json.loads(stdout.decode("utf-8"))
         results, errors = data["results"], data["errors"]
@@ -41,10 +43,12 @@ def parse_report(stdout: bytes, root: str) -> tuple[list[dict[str, Any]], int, i
         raise CheckError("semgrep output has an unexpected shape") from exc
     if not all(isinstance(x, list) for x in (results, errors, scanned)):
         raise CheckError("semgrep output has an unexpected shape")
-    warnings = 0
+    warnings: list[str] = []
     for error in errors:
         if isinstance(error, dict) and error.get("level") == "warn":
-            warnings += 1
+            kind = error.get("type")
+            kind = kind[0] if isinstance(kind, list) and kind else kind
+            warnings.append(_bundle.clean(kind if isinstance(kind, str) else "warning", 40))
         else:
             kind = error.get("type", "error") if isinstance(error, dict) else "error"
             raise CheckError(f"semgrep reported a scan error: {_bundle.clean(kind, 80)}")
@@ -114,9 +118,16 @@ def run(config: dict[str, Any]) -> Result:
     if proc.returncode != 0:
         raise CheckError(f"semgrep failed (exit {proc.returncode}): " + _bundle.tail(proc.stderr))
     findings, scanned, warnings = parse_report(proc.stdout, os.getcwd())
-    parts = [f"{scanned} files scanned with the SaraSec rule pack"]
     if warnings:
-        parts.append(f"{warnings} scan warning(s)")
+        kinds = ", ".join(sorted(set(warnings))[:3])
+        return Result(  # no coverage claimed: part of the scan was not fully examined
+            findings=findings,
+            detail=f"{len(warnings)} scan warning(s) ({kinds}) left some files or rules not fully "
+            "examined",
+            tool_version=version,
+            versions=versions,
+        )
+    parts = [f"{scanned} files scanned with the SaraSec rule pack"]
     return Result(
         findings=findings,
         analyzed=scanned,

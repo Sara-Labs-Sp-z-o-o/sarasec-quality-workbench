@@ -60,7 +60,7 @@ def test_a_result_keeps_rule_location_severity_and_cwe_but_not_the_source_line(
     tmp_path: Path,
 ) -> None:
     findings, scanned, warnings = sast_check.parse_report(output([result()]), str(tmp_path))
-    assert (scanned, warnings) == (2, 0)
+    assert (scanned, warnings) == (2, [])
     (found,) = findings
     assert found["rule_id"] == "sarasec-python-subprocess-shell" and found["path"] == "a.py"
     assert found["span"] == {"line_start": 14, "line_end": 15}
@@ -94,9 +94,15 @@ def test_severity_and_confidence_mapping(
     assert (found["severity"], found["confidence"]) == (severity, expected_confidence)
 
 
-def test_a_skipped_file_warning_is_counted_not_fatal() -> None:
-    warn = {"level": "warn", "type": "Syntax error", "message": "x"}
-    assert sast_check.parse_report(output(errors=[warn]), "/nowhere")[2] == 1
+def test_warnings_are_returned_by_kind_and_keep_the_findings() -> None:
+    warnings: list[dict[str, Any]] = [
+        {"level": "warn", "type": "Timeout", "message": "x"},
+        {"level": "warn", "type": ["PartialParsing", [{"line": 1}]], "message": "y"},
+    ]
+    findings, scanned, kinds = sast_check.parse_report(
+        output([result()], errors=warnings), "/nowhere"
+    )
+    assert (len(findings), scanned, kinds) == (1, 2, ["Timeout", "PartialParsing"])
 
 
 def test_a_scan_error_makes_the_scan_untrustworthy() -> None:
@@ -178,6 +184,23 @@ def test_an_unsupported_major_version_is_incomplete(tmp_path: Path, repo: Path) 
     fake_tool(tmp_path / "bin", "semgrep", fake(version="2.0.0", results=[result()]))
     module = module_of(run_key(tmp_path, repo, "security.sast", bin_dir=tmp_path / "bin"))
     assert module.status is ModuleStatus.INCOMPLETE and not module.findings
+
+
+@POSIX
+@pytest.mark.parametrize("kind", ["Timeout", "Syntax error", "OutOfMemory"])
+def test_a_warning_that_left_analysis_incomplete_is_not_a_pass(
+    kind: str, tmp_path: Path, repo: Path
+) -> None:
+    warning = {"level": "warn", "type": kind, "message": "could not analyze a.py"}
+    fake_tool(
+        tmp_path / "bin", "semgrep", fake(results=[result()], errors=[warning], scanned=["a.py"])
+    )
+    record = run_key(tmp_path, repo, "security.sast", bin_dir=tmp_path / "bin")
+    module = module_of(record)
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert module.reason is not None and kind in module.reason
+    assert len(module.findings) == 1, "what was found is still reported"
+    assert record.status is RunStatus.INCOMPLETE
 
 
 @POSIX
