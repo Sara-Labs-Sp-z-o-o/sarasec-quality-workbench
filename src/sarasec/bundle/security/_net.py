@@ -46,7 +46,15 @@ REQUEST_TIMEOUT_S = 10.0
 BREAKER_THRESHOLD = 3
 MAX_NOTES = 5
 _DEFAULT_PORT = {"http": 80, "https": 443}
-_METADATA = ipaddress.ip_address("fd00:ec2::254")
+_CONTROL_PLANE = frozenset(
+    ipaddress.ip_address(a)
+    for a in (
+        "fd00:ec2::254",  # AWS metadata over IPv6
+        "168.63.129.16",  # Azure wireserver
+        "100.100.100.200",  # Alibaba Cloud metadata
+        "192.0.0.192",  # Oracle Cloud metadata
+    )
+)
 _HOP_BY_HOP = frozenset(
     {
         "connection",
@@ -62,7 +70,7 @@ _HOP_BY_HOP = frozenset(
         "content-length",
     }
 )
-_PATH = re.compile(r"^/[^\s#]*$")
+_PATH = re.compile(r"/[^\s#]*")
 
 
 class Refused(CheckError):
@@ -137,9 +145,13 @@ def parse_endpoint(url: str) -> Endpoint:
     if parts.query or parts.fragment:
         raise Refused("base_url must not carry a query or fragment")
     prefix = parts.path.rstrip("/")
-    if prefix and not _PATH.match(prefix):
+    if prefix and not _PATH.fullmatch(prefix):
         raise Refused("base_url has an unsafe path")
-    return Endpoint(parts.scheme, host.lower(), port or _DEFAULT_PORT[parts.scheme], prefix)
+    if port == 0:
+        raise Refused("base_url names port 0")
+    return Endpoint(
+        parts.scheme, host.lower(), _DEFAULT_PORT[parts.scheme] if port is None else port, prefix
+    )
 
 
 def is_listed(endpoint: Endpoint, grant: Grant) -> bool:
@@ -161,14 +173,18 @@ def refusal(address: str, environment: str) -> str | None:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return "is not an IP address"
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.teredo is not None:
+            return "is a Teredo tunnel address"
+        embedded = ip.ipv4_mapped or ip.sixtofour
+        if embedded is not None:  # judged as the IPv4 address it carries
+            ip = embedded
     if (
         ip.is_unspecified
         or ip.is_multicast
         or ip.is_link_local
         or (ip.is_reserved and not ip.is_loopback)  # ::1 sits in a reserved IPv6 block
-        or ip == _METADATA
+        or ip in _CONTROL_PLANE
     ):
         return "is a control-plane or non-routable address"
     if environment == "isolated_test":
@@ -251,6 +267,7 @@ class Guard:
         self.strays = 0
         self.refused_methods = 0
         self._failures = 0
+        self._resolved = False
         self._lock = threading.Lock()
         self._gate = threading.BoundedSemaphore(grant.max_concurrency)
         self.deadline = clock() + grant.max_duration_seconds
@@ -301,22 +318,25 @@ class Guard:
         if method not in self.methods:
             self.refused_methods += 1
             raise Refused(f"method {_bundle.clean(method, 20)} is not allowed for this check")
-        if not _PATH.match(path):
+        if not _PATH.fullmatch(path):
             raise Refused("request path must start with / and contain no whitespace or #")
         if len(body) > MAX_REQUEST_BODY:
             raise Refused(f"request body exceeds {MAX_REQUEST_BODY} bytes")
         self.admit()
         with self._gate:
             try:
-                address = resolve(self.endpoint.host, self.endpoint.port, self.environment)[0]
+                addresses = resolve(self.endpoint.host, self.endpoint.port, self.environment)
             except Unreachable:
                 self._failed()
                 raise
-            connection: http.client.HTTPConnection = (
-                _PinnedTLS(self.endpoint.host, self.endpoint.port, address)
-                if self.endpoint.scheme == "https"
-                else _Pinned(self.endpoint.host, self.endpoint.port, address)
-            )
+            except Refused as exc:
+                if not self._resolved:
+                    raise  # the configured target was never acceptable: a configuration error
+                # It was acceptable and no longer is (a changed DNS answer): stop, keep what ran.
+                self.stop(f"the target's address changed and was refused: {exc}")
+                raise Stopped(self.stopped) from exc
+            self._resolved = True
+            connection = self._connect(addresses)
             sent = {k: v for k, v in headers.items() if k.lower() not in _HOP_BY_HOP}
             sent["Connection"] = "close"
             try:
@@ -338,6 +358,23 @@ class Guard:
                 connection.close()
         self._succeeded()
         return reply
+
+    def _connect(self, addresses: list[str]) -> http.client.HTTPConnection:
+        """Connect to the first of the already-checked addresses that accepts, in resolver order."""
+        for address in addresses:
+            connection: http.client.HTTPConnection = (
+                _PinnedTLS(self.endpoint.host, self.endpoint.port, address)
+                if self.endpoint.scheme == "https"
+                else _Pinned(self.endpoint.host, self.endpoint.port, address)
+            )
+            try:
+                connection.connect()
+            except OSError:
+                connection.close()
+                continue
+            return connection
+        self._failed()
+        raise Unreachable("cannot connect to any address of the target")
 
     def gaps(self) -> list[str]:
         out = []

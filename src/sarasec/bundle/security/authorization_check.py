@@ -32,8 +32,8 @@ MAX_PERSONAS = 8
 ANONYMOUS = "anonymous"
 ALLOW_STATUS = frozenset(range(200, 300))
 DENY_STATUS = frozenset({401, 403, 404})
-_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-_HEADER = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_HEADER = re.compile(r"[A-Za-z0-9-]{1,64}")
 _FORBIDDEN_HEADERS = frozenset(
     {"host", "content-length", "connection", "transfer-encoding", "proxy-authorization"}
 )
@@ -98,14 +98,14 @@ def _personas(raw: Any) -> dict[str, dict[str, str]]:
         raise CheckError(f"the matrix declares more than {MAX_PERSONAS} personas")
     personas: dict[str, dict[str, str]] = {ANONYMOUS: {}}
     for name, spec in raw.items():
-        if not _ID.match(name):
+        if not _ID.fullmatch(name):
             raise CheckError("persona names use letters, digits, '_', '.' and '-'")
         headers = _object(spec, f"persona {name}", {"headers"}).get("headers", {})
         if not isinstance(headers, dict):
             raise CheckError(f"persona {name} headers must be an object")
         clean_headers: dict[str, str] = {}
         for header, value in headers.items():
-            if not _HEADER.match(header) or header.lower() in _FORBIDDEN_HEADERS:
+            if not _HEADER.fullmatch(header) or header.lower() in _FORBIDDEN_HEADERS:
                 raise CheckError(f"persona {name} sets a header that is not allowed")
             value = _text(value, f"persona {name} header value", 512)
             if any(ord(c) < 32 or ord(c) == 127 for c in value):
@@ -129,7 +129,7 @@ def _step(
             + ("" if unsafe else " (set allow_unsafe_methods for the others)")
         )
     path = _text(raw.get("path"), f"{what} path", 512)
-    if not _net._PATH.match(path):
+    if not _net._PATH.fullmatch(path):
         raise CheckError(f"{what} path must start with / and contain no whitespace or #")
     body = b""
     if "body" in raw:
@@ -137,6 +137,18 @@ def _step(
         if len(body) > _net.MAX_REQUEST_BODY:
             raise CheckError(f"{what} body is larger than {_net.MAX_REQUEST_BODY} bytes")
     return Step(persona, method, path, body)
+
+
+def without_positive_control(personas: dict[str, dict[str, str]], cases: list[Case]) -> list[str]:
+    """Personas that carry credentials, appear in a deny case and are never shown to be allowed.
+
+    A deny case passes on 401, 403 and 404 alike, so an expired token or a mistyped route would
+    look like a correctly enforced boundary. One allowed case per persona shows the credential
+    works and the route exists.
+    """
+    denied = {c.step.persona for c in cases if c.expect == "deny" and personas[c.step.persona]}
+    allowed = {c.step.persona for c in cases if c.expect == "allow"}
+    return sorted(denied - allowed)
 
 
 def parse_matrix(data: bytes, unsafe: bool) -> tuple[dict[str, dict[str, str]], list[Case]]:
@@ -159,13 +171,15 @@ def parse_matrix(data: bytes, unsafe: bool) -> tuple[dict[str, dict[str, str]], 
     for index, raw in enumerate(raw_cases):
         entry = _object(raw, f"case {index + 1}", fields)
         case_id = _text(entry.get("id"), f"case {index + 1} id", 64)
-        if not _ID.match(case_id) or case_id in seen:
+        if not _ID.fullmatch(case_id) or case_id in seen:
             raise CheckError(f"case id {_bundle.clean(case_id, 40)!r} is invalid or repeated")
         seen.add(case_id)
         expect = entry.get("expect")
         if expect not in ("allow", "deny"):
             raise CheckError(f"case {case_id} must expect 'allow' or 'deny'")
-        kind = entry.get("kind", "ownership")
+        step = _step(entry, personas, f"case {case_id}", unsafe)
+        # A case with no credential at all can only be about authentication.
+        kind = entry.get("kind", "ownership" if personas[step.persona] else "authentication")
         if kind not in _KINDS:
             raise CheckError(f"case {case_id} has an unknown kind")
         statuses = ALLOW_STATUS if expect == "allow" else DENY_STATUS
@@ -191,7 +205,7 @@ def parse_matrix(data: bytes, unsafe: bool) -> tuple[dict[str, dict[str, str]], 
         cases.append(
             Case(
                 case_id,
-                _step(entry, personas, f"case {case_id}", unsafe),
+                step,
                 expect,
                 frozenset(statuses),
                 kind,
@@ -298,6 +312,11 @@ def run(config: dict[str, Any]) -> Result:
                     cleanup_failed.append(case.id)
     skipped = len(cases) - evaluated - len(unevaluated)
     gaps = list(guard.gaps())
+    for name in without_positive_control(personas, cases):
+        gaps.append(
+            f"persona {name} is denied somewhere but never shown to be allowed "
+            "(no case expects it to succeed), so a denial may only mean a bad credential or route"
+        )
     if skipped:
         gaps.append(f"{skipped} case(s) not run")
     if unevaluated:

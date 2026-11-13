@@ -33,19 +33,34 @@ from _bundle import CheckError, Result
 SUPPORTED_MAJOR = 4
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 MAX_HEADERS = 8
+MAX_SCHEMA_BYTES = 8 * 1024 * 1024
 SEED = 20260101  # fixed, so the generated requests (and so the findings) are reproducible
 _VERSION = re.compile(r"version\s+(\d+)\.(\d+)\.(\d+)")
-_HEADER = re.compile(r"^([A-Za-z0-9-]{1,64})\s*:\s*(.{1,512})$")
+_HEADER = re.compile(r"([A-Za-z0-9-]{1,64})\s*:\s*(.{1,512})")
 _FORBIDDEN_HEADERS = frozenset(
     {"host", "content-length", "connection", "transfer-encoding", "proxy-authorization"}
 )
 _SEVERITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low"}
+_REFERENCE_KEYS = ("$ref", "$id", "$dynamicRef", "operationRef", "externalValue")
+_TEXT_REFERENCE = re.compile(
+    r"""["']?(\$ref|\$id|\$dynamicRef|operationRef|externalValue)["']?\s*:\s*["']?([^"'\s,}\]]*)"""
+)
+_PROXY_VARIABLES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
 _GAP_WARNINGS = {
     "missing_auth": "answered only 401/403, so nothing behind authentication was tested",
     "not_served": "was not served by the API",
     "base_url_mismatch": "has a base URL that does not match the contract",
     "unresolvable_reference": "has a reference the contract does not resolve",
     "rate_limited": "was rate limited",
+    "missing_deserializer": "answered in a format whose body could not be checked",
+    "method_not_allowed": "answered 405 for a method the contract declares",
 }
 
 
@@ -57,13 +72,53 @@ def headers_from(config: dict[str, Any]) -> list[tuple[str, str]]:
         raise CheckError(f"setting headers allows at most {MAX_HEADERS} entries")
     out = []
     for item in raw:
-        match = _HEADER.match(item)
+        match = _HEADER.fullmatch(item)
         if match is None or match.group(1).lower() in _FORBIDDEN_HEADERS:
             raise CheckError("a header entry is malformed or not allowed")
         if any(ord(c) < 32 or ord(c) == 127 for c in match.group(2)):
             raise CheckError("a header value has control characters")
         out.append((match.group(1), match.group(2)))
     return out
+
+
+def _walk(node: Any, found: list[str]) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _REFERENCE_KEYS and isinstance(value, str):
+                found.append(value)
+            _walk(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _walk(item, found)
+
+
+def external_references(schema_file: Path) -> list[str]:
+    """References that point anywhere but inside the OpenAPI file itself.
+
+    Schemathesis fetches a remote ``$ref`` itself, outside the guarded proxy, so a schema that
+    names one could make the check contact any host. Only ``#/...`` references are accepted.
+    JSON is read structurally; YAML (no parser in the standard library) is scanned as text, and
+    the tool is additionally pointed at the proxy for any fetch it still makes.
+    """
+    if schema_file.stat().st_size > MAX_SCHEMA_BYTES:
+        raise CheckError("the OpenAPI file is larger than allowed")
+    text = schema_file.read_text(encoding="utf-8", errors="replace")
+    found: list[str] = []
+    if schema_file.suffix.lower() == ".json":
+        try:
+            _walk(json.loads(text), found)
+        except ValueError as exc:
+            raise CheckError("the OpenAPI file is not valid JSON") from exc
+    else:
+        found = [match.group(2) for match in _TEXT_REFERENCE.finditer(text)]
+    return sorted({ref for ref in found if not ref.startswith("#")})
+
+
+def _scrub(text: str, headers: list[tuple[str, str]]) -> str:
+    for _, value in headers:
+        if value:
+            text = text.replace(value, "[redacted]")
+    return text
 
 
 def parse_report(data: bytes, schema_path: str) -> tuple[list[dict[str, Any]], int, int, list[str]]:
@@ -141,6 +196,13 @@ def run(config: dict[str, Any]) -> Result:
         raise CheckError("setting max_examples must be an integer from 1 to 100")
     unsafe = config.get("allow_unsafe_methods") is True
     headers = headers_from(config)
+    outside = external_references(schema_file)
+    if outside:
+        raise CheckError(
+            f"the OpenAPI file refers outside itself ({_bundle.clean(outside[0], 80)}"
+            + (f" and {len(outside) - 1} more" if len(outside) > 1 else "")
+            + "); only '#/...' references are accepted, so inline them"
+        )
 
     probe = _bundle.run_tool(["schemathesis", "--version"], timeout=60)
     match = _VERSION.search(probe.stdout.decode("utf-8", "replace"))
@@ -193,25 +255,35 @@ def run(config: dict[str, Any]) -> Result:
         ]
         for method in methods:
             argv += ["--include-method", method]
-        for name, value in headers:
-            argv += ["--header", f"{name}: {value}"]
         # The coverage phase would also send methods the contract does not declare (TRACE and
         # friends); that is switched off here, and the proxy would refuse them in any case.
+        # Credentials go through the configuration file, not the command line, where `ps` and
+        # error messages would show them.
+        lines = ["[phases.coverage]", "unexpected-methods = []", ""]
+        if headers:
+            lines.append("[headers]")
+            lines += [f"{json.dumps(name)} = {json.dumps(value)}" for name, value in headers]
         (Path(report_dir) / "schemathesis.toml").write_text(
-            "[phases.coverage]\nunexpected-methods = []\n", encoding="utf-8"
+            "\n".join(lines) + "\n", encoding="utf-8"
         )
         with _net.Proxy(guard) as proxy:
             argv += ["--proxy", proxy.url]
             # Schemathesis keeps caches in its working directory; the checkout is read-only, so it
             # works in the private temporary directory instead.
-            proc = _bundle.run_tool(argv, timeout=grant.max_duration_seconds + 120, cwd=report_dir)
+            # Anything the tool fetches on its own (it should fetch nothing) also goes to the proxy,
+            # which refuses what is not the target.
+            env = {k: v for k, v in os.environ.items() if k.upper() != "NO_PROXY"}
+            env.update({name: proxy.url for name in _PROXY_VARIABLES})
+            proc = _bundle.run_tool(
+                argv, timeout=grant.max_duration_seconds + 120, cwd=report_dir, env=env
+            )
         reports = sorted(Path(report_dir).glob("json-*.json"))
         if not reports:
             # Schemathesis exits non-zero for failures but still writes its report; no report
             # means it did not get as far as testing.
             raise CheckError(
                 f"schemathesis produced no report (exit {proc.returncode}): "
-                + _bundle.tail(proc.stderr + proc.stdout)
+                + _scrub(_bundle.tail(proc.stderr + proc.stdout), headers)
             )
         data = reports[0].read_bytes()
     findings, tested, selected, gaps = parse_report(data, schema)

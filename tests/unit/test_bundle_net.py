@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 from typing import Any
 
 import _net
@@ -54,6 +55,11 @@ def guard(api: Any, **over: Any) -> _net.Guard:
         ("10.0.0.1", "staging", True),
         ("8.8.8.8", "staging", False),
         ("not-an-ip", "staging", True),
+        ("2002:a9fe:a9fe::", "isolated_test", True),
+        ("2002:7f00:1::", "isolated_test", False),
+        ("2001:0:4136:e378:8000:63bf:3fff:fdd2", "isolated_test", True),
+        ("168.63.129.16", "staging", True),
+        ("100.100.100.200", "staging", True),
     ],
 )
 def test_addresses_are_checked_against_the_environment(
@@ -72,6 +78,7 @@ def test_addresses_are_checked_against_the_environment(
         "http:///nohost",
         "x.test",
         "http://x.test:99999/",
+        "http://x.test:0/",
     ],
 )
 def test_a_base_url_must_be_plain(url: str) -> None:
@@ -134,6 +141,7 @@ def test_a_request_is_bounded_by_method_path_and_body() -> None:
             ("GET", "orders", b""),
             ("GET", "/a b", b""),
             ("GET", "/x#y", b""),
+            ("GET", "/health\n", b""),
         ]:
             with pytest.raises(_net.Refused):
                 g.exchange(method, path, {}, body)
@@ -237,3 +245,46 @@ def test_the_proxy_never_invents_a_reply_when_the_target_is_down() -> None:
         proxied = guard(api)
     with _net.Proxy(proxied) as proxy:  # the API is gone; nothing answers
         assert proxy_request(proxy, "GET", f"{api.url}/health") == "dropped"
+
+
+def test_the_next_checked_address_is_tried_when_the_first_does_not_accept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with serve() as api:
+        g = guard(api)
+        real = _net.resolve
+        monkeypatch.setattr(
+            _net, "resolve", lambda host, port, env: ["127.0.0.2", *real(host, port, env)]
+        )
+        assert g.exchange("GET", "/health", {}).status == 200
+
+
+def test_a_target_that_later_resolves_somewhere_forbidden_stops_the_run_and_keeps_findings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with serve() as api:
+        g = guard(api)
+        assert g.exchange("GET", "/health", {}).status == 200
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *a, **k: [(2, 1, 6, "", ("169.254.169.254", 80))],
+        )
+        with pytest.raises(_net.Stopped):
+            g.exchange("GET", "/health", {})
+        assert g.stopped is not None and "changed" in g.stopped
+        assert len(api.seen) == 1
+
+
+def test_a_target_that_is_never_acceptable_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with serve() as api:
+        g = guard(api)
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *a, **k: [(2, 1, 6, "", ("169.254.169.254", 80))],
+        )
+        with pytest.raises(_net.Refused):
+            g.exchange("GET", "/health", {})

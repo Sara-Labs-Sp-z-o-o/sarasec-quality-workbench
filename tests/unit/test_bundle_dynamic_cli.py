@@ -28,6 +28,7 @@ MATRIX = {
     },
     "cases": [
         {"id": "own", "persona": "alice", "method": "GET", "path": "/orders/1", "expect": "allow"},
+        {"id": "bobs", "persona": "bob", "method": "GET", "path": "/orders/2", "expect": "allow"},
         {"id": "other", "persona": "bob", "method": "GET", "path": "/orders/1", "expect": "deny"},
     ],
 }

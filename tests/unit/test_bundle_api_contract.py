@@ -295,6 +295,8 @@ def test_failures_become_one_finding_per_operation() -> None:
         ({"warnings": {"missing_auth": ["GET /a"]}}, "401/403"),
         ({"warnings": {"not_served": ["GET /a"]}}, "not served"),
         ({"warnings": {"rate_limited": ["GET /a"]}}, "rate limited"),
+        ({"warnings": {"missing_deserializer": ["GET /a"]}}, "could not be checked"),
+        ({"warnings": {"method_not_allowed": ["GET /a"]}}, "405"),
     ],
 )
 def test_anything_that_stopped_an_operation_is_a_gap(over: dict[str, Any], expected: str) -> None:
@@ -316,3 +318,43 @@ def test_header_settings_are_validated() -> None:
     for bad in (["Host: evil"], ["no colon"], ["X: a\nb"], ["A: 1"] * 9, "X: 1", [1]):
         with pytest.raises(CheckError):
             api_contract_check.headers_from({"headers": bad})
+
+
+def test_only_references_inside_the_file_are_accepted(tmp_path: Path) -> None:
+    local = tmp_path / "a.json"
+    local.write_text(json.dumps({"x": {"$ref": "#/components/schemas/A"}}), encoding="utf-8")
+    assert api_contract_check.external_references(local) == []
+    remote = tmp_path / "b.json"
+    remote.write_text(
+        json.dumps({"a": [{"schema": {"$ref": "http://169.254.169.254/x"}}], "$id": "//h/s"}),
+        encoding="utf-8",
+    )
+    assert api_contract_check.external_references(remote) == ["//h/s", "http://169.254.169.254/x"]
+    # JSON escapes cannot hide a reference from a structural read.
+    escaped = tmp_path / "c.json"
+    escaped.write_text('{"\\u0024ref": "https://evil.test/s"}', encoding="utf-8")
+    assert api_contract_check.external_references(escaped) == ["https://evil.test/s"]
+    text = tmp_path / "d.yaml"
+    text.write_text("a:\n  $ref: ./other.yaml#/x\n  b: {'$ref': '#/ok'}\n", encoding="utf-8")
+    assert api_contract_check.external_references(text) == ["./other.yaml#/x"]
+
+
+@POSIX
+def test_a_remote_reference_in_the_contract_never_reaches_the_network(
+    tmp_path: Path, repo: Path
+) -> None:
+    with serve() as api, serve() as elsewhere:
+        spec = {**SPEC, "x-ref": {"$ref": f"{elsewhere.url}/leak.json"}}
+        (repo / "openapi.json").write_text(json.dumps(spec), encoding="utf-8")
+        record = run(tmp_path, repo, api)
+    module = module_of(record)
+    assert module.status is ModuleStatus.ERROR
+    assert "refers outside itself" in (module.reason or "")
+    assert api.seen == [] and elsewhere.seen == []
+
+
+def test_header_values_are_scrubbed_from_diagnostics() -> None:
+    text = api_contract_check._scrub(
+        "bad header Bearer s3cret here", [("Authorization", "Bearer s3cret")]
+    )
+    assert "s3cret" not in text

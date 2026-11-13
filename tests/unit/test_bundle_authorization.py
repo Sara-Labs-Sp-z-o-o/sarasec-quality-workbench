@@ -36,6 +36,13 @@ CASES: list[dict[str, Any]] = [
         "expect": "allow",
     },
     {
+        "id": "bob-reads-own",
+        "persona": "bob",
+        "method": "GET",
+        "path": "/orders/2",
+        "expect": "allow",
+    },
+    {
         "id": "bob-reads-alices",
         "persona": "bob",
         "method": "GET",
@@ -97,9 +104,9 @@ def test_a_secure_api_passes_with_every_case_counted(tmp_path: Path, repo: Path)
     module = module_of(record)
     assert module.status is ModuleStatus.PASSED and not module.findings
     assert module.coverage is not None
-    assert (module.coverage.analyzed, module.coverage.unit) == (4, "cases")
+    assert (module.coverage.analyzed, module.coverage.unit) == (5, "cases")
     assert module.plugin is not None and module.plugin.plugin_id == SECURITY_ID
-    assert len(api.seen) == 4
+    assert len(api.seen) == 5
     assert "authorization-matrix" in record.scanner_versions
 
 
@@ -239,11 +246,11 @@ def test_pull_requests_never_get_network(tmp_path: Path, repo: Path) -> None:
 @POSIX
 def test_the_request_budget_stops_the_run_and_is_incomplete(tmp_path: Path, repo: Path) -> None:
     with serve(vulnerable=True) as api:
-        record = run(tmp_path, repo, api, max_requests=2)
+        record = run(tmp_path, repo, api, max_requests=3)
     module = module_of(record)
     assert module.status is ModuleStatus.INCOMPLETE
-    assert len(api.seen) == 2
-    assert "request budget of 2 reached" in (module.reason or "")
+    assert len(api.seen) == 3
+    assert "request budget of 3 reached" in (module.reason or "")
     assert module.findings, "what was found before the budget ran out is kept"
 
 
@@ -285,7 +292,8 @@ def test_unsafe_methods_need_an_explicit_opt_in(tmp_path: Path, repo: Path) -> N
         "path": "/orders/1",
         "expect": "deny",
     }
-    write_matrix(repo, [delete])
+    own = {**CASES[1], "id": "bob-reads-own"}
+    write_matrix(repo, [own, delete])
     with serve() as api:
         refused = run(tmp_path, repo, api)
         assert module_of(refused).status is ModuleStatus.ERROR and api.seen == []
@@ -364,3 +372,25 @@ def test_the_matrix_must_be_utf8_json_and_small() -> None:
     for data in (b"\xff", b"[1]", b"{", b" " * (authorization_check.MAX_MATRIX_BYTES + 1)):
         with pytest.raises(CheckError):
             authorization_check.parse_matrix(data, unsafe=False)
+
+
+@POSIX
+def test_a_persona_that_is_only_ever_denied_leaves_the_run_incomplete(
+    tmp_path: Path, repo: Path
+) -> None:
+    only_denied = {**CASES[2], "path": "/orders/9999"}  # bob, denied; nothing shows he can log in
+    write_matrix(repo, [only_denied])
+    with serve() as api:
+        record = run(tmp_path, repo, api)
+    module = module_of(record)
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert "persona bob" in (module.reason or "")
+
+
+def test_a_case_without_credentials_is_about_authentication_unless_stated() -> None:
+    anonymous = {"id": "a", "method": "GET", "path": "/x", "expect": "deny"}
+    bob = {**anonymous, "id": "b", "persona": "bob"}
+    _, cases = authorization_check.parse_matrix(
+        json.dumps({"version": 1, "personas": PERSONAS, "cases": [anonymous, bob]}).encode(), False
+    )
+    assert [c.kind for c in cases] == ["authentication", "ownership"]
