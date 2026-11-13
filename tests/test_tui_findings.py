@@ -118,7 +118,12 @@ async def test_stored_policy_verdict_is_shown_separately(tmp_path: Path) -> None
         exit_code=1,
         policy_digest="policy",
         evaluated_on="2026-01-01",
-        baseline=BaselineSummary(state="used"),
+        baseline=BaselineSummary(
+            state="unusable",
+            reason="baseline mismatch\x1b[2J",
+            uncompared={"security.sast": "scanner changed"},
+        ),
+        incomplete=("security.sast: no comparable baseline",),
         verdict_digest="verdict",
     )
     result = record(module(), status=RunStatus.POLICY_FAILED, target="demo-app").model_copy(
@@ -131,6 +136,12 @@ async def test_stored_policy_verdict_is_shown_separately(tmp_path: Path) -> None
         summary = str(app.screen.query_one("#results-summary", Static).render())
         assert "Policy: policy_failed (exit 1)" in summary
         assert "not evaluated" not in summary
+        context = str(app.screen.query_one("#policy-context", Static).render())
+        assert "Baseline: unusable" in context and "baseline mismatch" in context
+        assert "security.sast: scanner changed" in context
+        assert "Policy incomplete reasons:" in context
+        assert "security.sast: no comparable baseline" in context
+        assert "\x1b" not in context
 
 
 async def test_findings_list_resizes_with_terminal(tmp_path: Path) -> None:

@@ -226,7 +226,7 @@ class ResultsScreen(Screen[None]):
     ]
     CSS = """
     #results-content { height: 1fr; padding: 0 1; }
-    #results-summary, #results-modules, #findings-heading { height: auto; }
+    #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
     #findings-list { height: 1fr; min-height: 5; border: solid $primary; }
     """
 
@@ -266,6 +266,28 @@ class ResultsScreen(Screen[None]):
             )
 
             yield Static(summary, id="results-summary", markup=False)
+            if verdict is not None:
+                details = Text()
+                details.append("\nPOLICY CONTEXT\n", style="bold cyan")
+                details.append(f"Baseline: {clean(verdict.baseline.state)}")
+                if verdict.baseline.reason:
+                    details.append(f" — {clean(verdict.baseline.reason)}", style="yellow")
+                details.append("\n")
+                if verdict.baseline.source:
+                    details.append(f"Source: {clean(verdict.baseline.source)}\n", style="dim")
+                if verdict.baseline.base_sha:
+                    details.append(
+                        f"Base revision: {clean(verdict.baseline.base_sha)}\n", style="dim"
+                    )
+                if verdict.baseline.uncompared:
+                    details.append("Not compared:\n", style="yellow")
+                    for key, reason in verdict.baseline.uncompared.items():
+                        details.append(f"  {clean(key)}: {clean(reason)}\n")
+                if verdict.incomplete:
+                    details.append("Policy incomplete reasons:\n", style="yellow")
+                    for reason in verdict.incomplete:
+                        details.append(f"  • {clean(reason)}\n")
+                yield Static(details, id="policy-context", markup=False)
             yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
             yield Static(
                 (
