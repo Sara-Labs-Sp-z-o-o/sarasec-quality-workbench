@@ -55,7 +55,19 @@ def main() -> None:
             status=ModuleStatus.FINDINGS,
             mode="audit",
             coverage=Coverage(analyzed=1, unit="synthetic file"),
-            findings=(finding,),
+            findings=(
+                finding,
+                finding.model_copy(
+                    update={
+                        "finding_id": "synthetic-demo-finding-2",
+                        "fingerprint": "1" * 64,
+                        "severity": Severity.MEDIUM,
+                        "rule_id": "DEMO-002",
+                        "path": "sample/config.py",
+                        "message": "Synthetic example: validate this configuration value.",
+                    }
+                ),
+            ),
         ),
         ModuleResult(
             key="security.example",
