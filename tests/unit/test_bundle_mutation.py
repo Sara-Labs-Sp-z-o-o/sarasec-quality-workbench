@@ -349,6 +349,91 @@ def test_the_time_budget_stops_the_run_and_says_what_was_not_reached(
 
 
 @POSIX
+@NEEDS_PYTHON3
+def test_a_baseline_slower_than_the_mutant_timeout_is_incomplete_not_a_mass_kill(
+    tmp_path: Path, repo: Path
+) -> None:
+    (repo / "tests" / "test_slow.py").write_text(
+        "import time, unittest\n\n\nclass T(unittest.TestCase):\n"
+        "    def test_slow(self):\n        time.sleep(2.5)\n"
+    )
+    result = mutation(tmp_path, repo, settings(mutant_timeout_s=1))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert result.reason is not None and "mutant_timeout_s (1s)" in result.reason
+    assert not result.findings
+
+
+def test_the_budget_is_checked_before_each_mutant_and_the_rest_is_reported(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [0.0]
+    calls: list[float] = []
+
+    def fake_tests(command: list[str], cwd: Path, timeout: float, env: Any = None) -> int | None:
+        calls.append(timeout)
+        now[0] += 5.0
+        return 1 if len(calls) > 1 else 0
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(mc, "clock", lambda: now[0])
+    monkeypatch.setattr(mc, "run_tests", fake_tests)
+    result = mc.run(settings(time_budget_s=30, mutant_timeout_s=20))
+    # baseline 5s, so the mutant timeout is 15s; a mutant starts while elapsed + 15 <= 30
+    assert result.analyzed == 3
+    assert result.detail is not None and result.detail.startswith("3 of 3 mutants killed (100%)")
+    assert "5 selected not run (time budget)" in result.detail
+    assert calls[1:] == [15.0, 15.0, 15.0]
+
+
+def test_a_timed_out_mutant_is_named_in_the_detail(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcomes = iter([0] + [None] * 8)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(mc, "run_tests", lambda *a, **k: next(outcomes))
+    result = mc.run(settings())
+    assert result.detail is not None
+    assert result.detail == "8 of 8 mutants killed (100%), 8 of them by timeout"
+
+
+@POSIX
+def test_a_target_below_a_symbolic_link_is_refused(tmp_path: Path, repo: Path) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "calc.py").write_text(CALC)
+    (repo / "pkg").symlink_to(outside, target_is_directory=True)
+    result = mutation(tmp_path, repo, settings(targets=["pkg/calc.py"]))
+    assert result.status is ModuleStatus.ERROR
+    assert result.reason is not None and "symbolic link" in result.reason
+
+
+def test_the_enclosing_name_finds_definitions_inside_blocks() -> None:
+    source = src(
+        """
+        import sys
+        if sys.platform == "x":
+            def a():
+                return 1
+        else:
+            class B:
+                def m(self):
+                    return 2
+        try:
+            def c():
+                return 3
+        except ImportError:
+            pass
+        """
+    )
+    assert mc.enclosing(source, 4) == "a"
+    assert mc.enclosing(source, 8) == "B.m"
+    assert mc.enclosing(source, 11) == "c"
+    assert mc.enclosing(source, 1) == ""
+
+
+@POSIX
 def test_bad_settings_are_errors_not_results(tmp_path: Path, repo: Path) -> None:
     for config, text in (
         ({"test_command": COMMAND}, "targets"),

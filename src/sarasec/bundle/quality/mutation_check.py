@@ -12,7 +12,9 @@ do, so it is bounded and contained:
 * It never touches the checkout. The sources are copied (regular files only, no links, no VCS or
   dependency directories) into the host's private workspace, which is the only place the
   sandbox lets it write, and the mutant is written there. The network is denied.
-* The command is an argument list started without a shell, from a bare program name. The tests
+* The command is an argument list started without a shell, from a bare program name (a shell
+  as the program is refused as a guard against mistakes; the sandbox, not that check, is what
+  contains the tests). The tests
   must pass on the unmodified copy first; if not, nothing is learned and the result is
   incomplete. Each mutant run has a timeout (a mutant that hangs is killed, which counts as
   caught), and the whole run has a time budget.
@@ -215,22 +217,26 @@ def mutate(source: str, index: int) -> str | None:
 
 
 def enclosing(source: str, line: int) -> str:
-    """Dotted name of the innermost function or class that contains ``line``."""
+    """Dotted name of the innermost function or class that contains ``line``.
+
+    Definitions inside ``if``, ``try`` and similar blocks count; the walk is iterative so deeply
+    nested source cannot exhaust the stack.
+    """
     best: tuple[int, str] = (-1, "")
-
-    def walk(nodes: list[ast.stmt], prefix: str) -> None:
-        nonlocal best
-        for node in nodes:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                name = f"{prefix}{node.name}"
+    stack: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
+    while stack:
+        node, prefix = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                name = f"{prefix}{child.name}"
                 if (
-                    node.lineno <= line <= (node.end_lineno or node.lineno)
-                    and node.lineno > best[0]
+                    child.lineno <= line <= (child.end_lineno or child.lineno)
+                    and child.lineno > best[0]
                 ):
-                    best = (node.lineno, name)
-                walk(node.body, f"{name}.")
-
-    walk(ast.parse(source).body, "")
+                    best = (child.lineno, name)
+                stack.append((child, f"{name}."))
+            else:
+                stack.append((child, prefix))
     return best[1]
 
 
@@ -269,6 +275,11 @@ def target_files(config: dict[str, Any]) -> list[str]:
     if not targets or len(targets) > MAX_TARGETS:
         raise CheckError(f"setting targets must name 1 to {MAX_TARGETS} Python files")
     for rel in targets:
+        parts = rel.split("/")
+        if any(os.path.islink("/".join(parts[: i + 1])) for i in range(len(parts))):
+            raise CheckError(
+                f"target path must not contain a symbolic link: {_bundle.clean(rel, 80)}"
+            )
         try:
             info = os.lstat(rel)
         except OSError as exc:
@@ -313,10 +324,20 @@ def workspace() -> str:
 # ---- running ---------------------------------------------------------------------------
 
 
-def run_tests(command: list[str], cwd: Path, timeout: float) -> int | None:
+clock = time.monotonic
+
+
+def normalise(source: str) -> str:
+    """The source as every mutant is written: parsed and printed back, comments dropped."""
+    return ast.unparse(ast.parse(source)) + "\n"
+
+
+def run_tests(
+    command: list[str], cwd: Path, timeout: float, env: dict[str, str] | None = None
+) -> int | None:
     """Exit status of the test command, or ``None`` when it timed out or flooded its output."""
     try:
-        done = _bundle.run_tool(command, cwd=str(cwd), timeout=timeout)
+        done = _bundle.run_tool(command, cwd=str(cwd), timeout=timeout, env=env)
     except (ToolTimeout, ToolOverflow):
         return None
     return done.returncode
@@ -344,39 +365,54 @@ def run(config: dict[str, Any]) -> Result:
     if not chosen:
         return Result([], 0, "mutants", "the targets contain nothing that can be mutated")
 
-    started = time.monotonic()
+    started = clock()
     findings: list[dict[str, Any]] = []
-    killed = survived = 0
+    killed = survived = timed_out = unbuildable = not_run = 0
     with tempfile.TemporaryDirectory(dir=workspace(), prefix="mutation-") as tmp:
         copy = Path(tmp) / "work"
         copy.mkdir()
         copy_checkout(copy)
-        baseline_started = time.monotonic()
-        status = run_tests(command, copy, per_mutant * 3)
+        # Mutants are written back as printed syntax trees, so the baseline is the same
+        # reformatted code: a test that reads the source text then fails here, up front, and
+        # does not turn every mutant into a false kill.
+        for rel in targets:
+            if not (copy / rel).is_file():
+                raise CheckError(
+                    f"target is not part of the copied checkout: {_bundle.clean(rel, 80)}"
+                )
+            (copy / rel).write_text(normalise(sources[rel]), encoding="utf-8")
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        baseline_started = clock()
+        status = run_tests(command, copy, float(min(per_mutant, budget)), env)
         if status != 0:
-            reason = "did not finish in time" if status is None else f"exited with {status}"
+            reason = (
+                f"did not finish within mutant_timeout_s ({per_mutant}s)"
+                if status is None
+                else f"exited with {status}"
+            )
             return Result(
                 [],
                 0,
                 "mutants",
-                f"the test command {reason} on the unmodified code; nothing was mutated",
+                f"the test command {reason} on the unmodified code "
+                "(re-printed as mutants are); nothing mutated",
             )
-        baseline = time.monotonic() - baseline_started
+        baseline = clock() - baseline_started
         timeout = min(float(per_mutant), max(10.0, 3 * baseline))
-        done = 0
-        for rel, site in chosen:
-            if time.monotonic() - started + timeout > budget:
+        for position, (rel, site) in enumerate(chosen):
+            if clock() - started + timeout > budget:
+                not_run = len(chosen) - position
                 break
             mutant = mutate(sources[rel], site.index)
             if mutant is None:
+                unbuildable += 1
                 continue
             path = copy / rel
             try:
                 path.write_text(mutant, encoding="utf-8")
-                outcome = run_tests(command, copy, timeout)
+                outcome = run_tests(command, copy, timeout, env)
             finally:
-                path.write_text(sources[rel], encoding="utf-8")
-            done += 1
+                path.write_text(normalise(sources[rel]), encoding="utf-8")
             if outcome == 0:
                 survived += 1
                 symbol = enclosing(sources[rel], site.line)
@@ -395,11 +431,16 @@ def run(config: dict[str, Any]) -> Result:
                 )
             else:
                 killed += 1
+                timed_out += outcome is None
     tested = killed + survived
     score = (100 * killed) // tested if tested else 0
     detail = f"{killed} of {tested} mutants killed ({score}%)"
-    if tested < len(chosen):
-        detail += f"; {len(chosen) - tested} of {len(chosen)} selected not run (time budget)"
+    if timed_out:
+        detail += f", {timed_out} of them by timeout"
+    if not_run:
+        detail += f"; {not_run} selected not run (time budget)"
+    if unbuildable:
+        detail += f"; {unbuildable} could not be generated"
     if minimum and tested and score < minimum:
         findings.append(
             _bundle.finding(
