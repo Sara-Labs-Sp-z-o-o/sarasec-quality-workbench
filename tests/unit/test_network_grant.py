@@ -81,3 +81,24 @@ def test_production_is_not_an_environment_that_can_exist() -> None:
     }
     with pytest.raises(ValueError):
         manifest(target=target)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("GITHUB_EVENT_NAME", "pull_request"),
+        ("GITHUB_EVENT_NAME", "pull_request_target"),
+        ("CI_MERGE_REQUEST_IID", "7"),
+        ("CHANGE_ID", "12"),
+    ],
+)
+def test_a_ci_pull_request_job_is_never_granted_even_with_a_local_context(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    assert "pull_request" in str(network_grant(manifest(), pull_request=False))
+
+
+def test_a_push_job_is_not_mistaken_for_a_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    assert not isinstance(network_grant(manifest(), pull_request=False), str)

@@ -13,6 +13,7 @@ before it sends a request.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from sarasec.config.loader import canonical_json
@@ -41,9 +42,23 @@ class NetworkGrant:
         )
 
 
+_PULL_REQUEST_MARKERS = ("CI_MERGE_REQUEST_IID", "CHANGE_ID", "BITBUCKET_PR_ID")
+
+
+def in_pull_request_job() -> bool:
+    """Whether a CI system says this job belongs to a pull request, whatever --context says.
+
+    The context is chosen by the caller, and a job that forgets it must not turn a pull
+    request's manifest (which the author controls) into network traffic.
+    """
+    if os.environ.get("GITHUB_EVENT_NAME", "").startswith("pull_request"):
+        return True
+    return any(os.environ.get(name) for name in _PULL_REQUEST_MARKERS)
+
+
 def network_grant(manifest: Manifest, *, pull_request: bool) -> NetworkGrant | str:
     """The grant for this manifest, or the reason there is none."""
-    if pull_request:
+    if pull_request or in_pull_request_job():
         return "network checks do not run in pull_request context"
     if manifest.execution.network != "allowed":
         return "execution.network is denied"

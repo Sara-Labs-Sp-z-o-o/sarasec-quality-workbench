@@ -24,3 +24,10 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
     monkeypatch.setenv("SARASEC_HOME", str(home))
     return home
+
+
+@pytest.fixture(autouse=True)
+def not_a_pull_request_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite itself may run in a pull request job, which would deny every network grant."""
+    for name in ("GITHUB_EVENT_NAME", "CI_MERGE_REQUEST_IID", "CHANGE_ID", "BITBUCKET_PR_ID"):
+        monkeypatch.delenv(name, raising=False)
