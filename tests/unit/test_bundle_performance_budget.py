@@ -83,7 +83,7 @@ def write(repo: Path, name: str, body: dict[str, Any]) -> None:
 
 
 def settings(*budgets: str, **extra: Any) -> dict[str, Any]:
-    return {"reports": ["reports/*.json"], "budgets": list(budgets), **extra}
+    return {"reports": ["reports/*.json"], "budgets": list(budgets), "min_samples": 1, **extra}
 
 
 # ---- budgets ---------------------------------------------------------------------------
@@ -461,3 +461,60 @@ def test_a_benchmark_machine_is_identified_by_its_hardware_not_its_hostname(
     write(repo, "b.json", benchmark(median=0.0036, node="runner-42"))
     module = module_of(run_key(tmp_path, repo, KEY, settings(f"{BENCH} <= 0.002")))
     assert module.status is ModuleStatus.FINDINGS, module.reason
+
+
+@POSIX
+def test_a_page_without_the_metric_leaves_the_budget_not_judged(tmp_path: Path, repo: Path) -> None:
+    write(repo, "home.json", lighthouse(lcp=1000, url="https://example.org/"))
+    write(repo, "checkout.json", lighthouse(lcp=None, url="https://example.org/checkout"))
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
+    assert module.status is ModuleStatus.INCOMPLETE and not module.findings
+    assert module.reason is not None
+    assert "no measurement on https://example.org/checkout" in module.reason
+
+
+@POSIX
+def test_a_missing_page_does_not_hide_a_regression_on_another(tmp_path: Path, repo: Path) -> None:
+    write(repo, "home.json", lighthouse(lcp=9000, url="https://example.org/"))
+    write(repo, "checkout.json", lighthouse(lcp=None, url="https://example.org/checkout"))
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
+    assert module.status is ModuleStatus.INCOMPLETE
+    (found,) = module.findings
+    assert found.symbol == LCP and "9000" in found.message
+
+
+@POSIX
+def test_one_run_is_too_few_to_pass_a_budget(tmp_path: Path, repo: Path) -> None:
+    write(repo, "lh.json", lighthouse(lcp=2000))
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500", min_samples=3)))
+    assert module.status is ModuleStatus.INCOMPLETE and not module.findings
+    assert module.reason is not None and "1 sample(s), at least 3 needed" in module.reason
+
+
+@POSIX
+def test_a_single_run_over_budget_is_reported_but_cannot_gate(tmp_path: Path, repo: Path) -> None:
+    write(repo, "lh.json", lighthouse(lcp=3200))
+    record = run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500", min_samples=3), mode="gate")
+    module = module_of(record)
+    (found,) = module.findings
+    assert found.confidence == "low"
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert record.status is RunStatus.INCOMPLETE
+
+
+@POSIX
+def test_enough_runs_are_judged_normally(tmp_path: Path, repo: Path) -> None:
+    for name, lcp in [("a.json", 2000), ("b.json", 2100), ("c.json", 2050)]:
+        body = lighthouse(lcp=lcp)
+        body["fetchTime"] = name  # distinct content, same page and environment
+        write(repo, name, body)
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500", min_samples=3)))
+    assert module.status is ModuleStatus.PASSED and not module.findings
+
+
+@POSIX
+def test_benchmark_rounds_count_as_samples(tmp_path: Path, repo: Path) -> None:
+    write(repo, "b.json", benchmark(median=0.001, rounds=100))
+    key = "bench:tests/test_a.py::test_parse <= 0.002"
+    module = module_of(run_key(tmp_path, repo, KEY, settings(key, min_samples=5)))
+    assert module.status is ModuleStatus.PASSED

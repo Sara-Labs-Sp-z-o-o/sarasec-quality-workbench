@@ -112,8 +112,8 @@ def _subject(data: dict[str, Any]) -> str:
 
 def _lighthouse(
     artifact: Artifact, data: dict[str, Any], wanted: set[str], form_factor: str
-) -> tuple[dict[str, Series], bool]:
-    """Measurements from one Lighthouse report; False when its form factor is excluded."""
+) -> tuple[dict[str, Series], bool, str | None]:
+    """Measurements and page of one Lighthouse report; False when its form factor is excluded."""
     audits, settings, version = (
         data["audits"],
         data.get("configSettings"),
@@ -128,7 +128,7 @@ def _lighthouse(
         raise CheckError(f"{artifact.path} is not a Lighthouse JSON report")
     factor = settings["formFactor"]
     if form_factor != "any" and factor != form_factor:
-        return {}, False
+        return {}, False, None
     throttling = settings.get("throttlingMethod")
     limits = settings.get("throttling")
     shaped = (
@@ -160,7 +160,7 @@ def _lighthouse(
             unit = _bundle.clean(raw, 20) if isinstance(raw, str) and raw != "unitless" else ""
         if value is not None:
             out[metric] = Series(value, unit, 1, None, environment, artifact.path, subject)
-    return out, True
+    return out, True, subject
 
 
 def _benchmarks(artifact: Artifact, data: dict[str, Any], wanted: set[str]) -> dict[str, Series]:
@@ -201,12 +201,13 @@ def _benchmarks(artifact: Artifact, data: dict[str, Any], wanted: set[str]) -> d
 
 def read_report(
     artifact: Artifact, wanted: set[str], form_factor: str
-) -> tuple[dict[str, Series], bool]:
+) -> tuple[dict[str, Series], bool, str | None]:
+    """Measurements, whether the report is included, and the page of an included Lighthouse run."""
     data = _bundle.parse_json(artifact)
     if isinstance(data, dict) and "lighthouseVersion" in data and "audits" in data:
         return _lighthouse(artifact, data, wanted, form_factor)
     if isinstance(data, dict) and isinstance(data.get("benchmarks"), list):
-        return _benchmarks(artifact, data, wanted), True
+        return _benchmarks(artifact, data, wanted), True, None
     raise CheckError(f"{artifact.path} is not a Lighthouse or pytest-benchmark JSON report")
 
 
@@ -218,10 +219,14 @@ def severity(value: float, budget: Budget) -> str:
     return "high" if ratio >= 2 else "medium" if ratio >= 1.25 else "low"
 
 
-def judge(budget: Budget, series: list[Series]) -> tuple[dict[str, Any] | None, str | None]:
-    """Return a finding when the budget is exceeded, or the reason it could not be judged.
+def judge(
+    budget: Budget, series: list[Series], min_samples: int = _MIN_SAMPLES
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Return a finding when the budget is exceeded and the reason it could not be judged.
 
-    ``series`` are measurements of one metric on one page (or benchmark).
+    ``series`` are measurements of one metric on one page (or benchmark). Fewer than
+    ``min_samples`` samples are too few to decide a budget either way: an exceeded budget is
+    still reported, but the budget counts as not judged, so it can never pass a gate.
     """
     environments = {s.environment for s in series}
     if len(series) > 1 and (None in environments or len(environments) > 1):
@@ -236,8 +241,14 @@ def judge(budget: Budget, series: list[Series]) -> tuple[dict[str, Any] | None, 
         spread = (max(values) - min(values)) / value if value > 0 else None
     else:
         spread = series[0].spread
+    thin = (
+        f"{_bundle.clean(budget.metric, 40)}{page}: {samples} sample(s), at least {min_samples} "
+        "needed to judge a budget"
+        if samples < min_samples
+        else None
+    )
     if budget.op == "<=" and value <= budget.limit or budget.op == ">=" and value >= budget.limit:
-        return None, None
+        return None, thin
     confidence = (
         "low"
         if samples < _MIN_SAMPLES
@@ -262,7 +273,7 @@ def judge(budget: Budget, series: list[Series]) -> tuple[dict[str, Any] | None, 
             confidence=confidence,
             guidance="Find what changed this metric, or revise the budget in the settings.",
         ),
-        None,
+        thin,
     )
 
 
@@ -272,6 +283,12 @@ def run(config: dict[str, Any]) -> Result:
     if not patterns or not budgets:
         return Result(detail=HINT)
     form_factor = str(config.get("form_factor") or "any")
+    configured = config.get("min_samples")
+    min_samples = (
+        configured
+        if isinstance(configured, int) and not isinstance(configured, bool) and configured > 0
+        else _MIN_SAMPLES
+    )
     wanted = {b.metric for b in budgets}
     artifacts = _bundle.find_artifacts(patterns)
     versions = {"performance-reports": artifacts.fingerprint()} if artifacts.found else {}
@@ -281,9 +298,12 @@ def run(config: dict[str, Any]) -> Result:
     duplicates = len(artifacts.found) - len(distinct)
     series: dict[str, list[Series]] = {}
     skipped = 0
+    pages: set[str] = set()  # every page an included Lighthouse report measured
     for artifact in distinct.values():
-        measured, used = read_report(artifact, wanted, form_factor)
+        measured, used, page = read_report(artifact, wanted, form_factor)
         skipped += not used
+        if page is not None:
+            pages.add(page)
         for metric, one in measured.items():
             series.setdefault(metric, []).append(one)
     findings: list[dict[str, Any]] = []
@@ -293,15 +313,21 @@ def run(config: dict[str, Any]) -> Result:
         if not found:
             unjudged.append(f"{_bundle.clean(budget.metric, 60)}: no measurement in the reports")
             continue
-        pages: dict[str, list[Series]] = {}
+        by_page: dict[str, list[Series]] = {}
         for one in found:
-            pages.setdefault(one.subject, []).append(one)
-        for _, same_page in sorted(pages.items()):
-            finding, reason = judge(budget, same_page)
+            by_page.setdefault(one.subject, []).append(one)
+        if not budget.metric.startswith("bench:"):
+            for page in sorted(pages - by_page.keys()):  # a page with no value is not covered
+                unjudged.append(
+                    f"{_bundle.clean(budget.metric, 40)}: no measurement on "
+                    f"{_bundle.clean(page, 60) or 'a page without a URL'}"
+                )
+        for _, same_page in sorted(by_page.items()):
+            finding, reason = judge(budget, same_page, min_samples)
+            if finding:
+                findings.append(finding)
             if reason:
                 unjudged.append(reason)
-            elif finding:
-                findings.append(finding)
     environments = sorted({s.environment or "unknown" for each in series.values() for s in each})
     if environments:
         digest = hashlib.sha256("\n".join(environments).encode()).hexdigest()[:16]
@@ -317,7 +343,7 @@ def run(config: dict[str, Any]) -> Result:
     if unjudged:
         return Result(
             findings=findings,
-            detail=f"{len(unjudged)} of {len(budgets)} budget(s) not judged ("
+            detail=f"{len(unjudged)} budget check(s) not judged ("
             + "; ".join(unjudged[:3])
             + ")"
             + extra,
