@@ -23,7 +23,7 @@ POSIX = pytest.mark.skipif(
 )
 LINUX = sys.platform.startswith("linux")
 # Running the tests of a target needs every process they start to be found and stopped, which
-# only Linux can do (see _bundle._tagged); elsewhere the check refuses, tested separately.
+# only Linux can do (see _bundle._Containment); elsewhere the check refuses, tested separately.
 NEEDS_PYTHON3 = pytest.mark.skipif(
     shutil.which("python3") is None or not LINUX,
     reason="needs python3 on PATH and Linux process containment",

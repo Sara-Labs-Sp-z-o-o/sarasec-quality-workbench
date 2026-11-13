@@ -492,35 +492,76 @@ LINUX_ONLY = pytest.mark.skipif(
 )
 
 
-@LINUX_ONLY
-def test_contain_stops_a_descendant_that_left_the_process_group(tmp_path: Path) -> None:
-    """A child in its own session is outside the group kill; the environment tag still finds it."""
-    marker = tmp_path / "survived"
+# How a test command can get a process out of reach of a group kill and of an environment tag.
+DETACHED = {
+    "new session": "subprocess.Popen([sys.executable,'-c',C],start_new_session=True)",
+    "new session, empty environment": (
+        "subprocess.Popen([sys.executable,'-c',C],start_new_session=True,env={})"
+    ),
+    "daemon double fork, environment cleared": (
+        "(os.fork() or (os.setsid(),os.fork() or os.execve(sys.executable,"
+        "[sys.executable,'-c',C],{}),os._exit(0)) or os._exit(0))"
+    ),
+}
+
+
+def _detaching_command(how: str, marker: Path, tail: str) -> list[str]:
     child = f"import time,pathlib;time.sleep(1.5);pathlib.Path({str(marker)!r}).write_text('x')"
-    code = (
-        "import subprocess,sys;"
-        f"subprocess.Popen([sys.executable,'-c',{child!r}],start_new_session=True);"
-        "print('done')"
-    )
-    done = _bundle.run_tool([sys.executable, "-c", code], timeout=20, contain=True)
+    start = DETACHED[how].replace("C", repr(child))
+    return [sys.executable, "-c", f"import os,subprocess,sys;{start};{tail}"]
+
+
+@LINUX_ONLY
+@pytest.mark.parametrize("how", list(DETACHED))
+def test_contain_stops_a_descendant_however_it_detached(how: str, tmp_path: Path) -> None:
+    marker = tmp_path / "survived"
+    command = _detaching_command(how, marker, "print('done')")
+    done = _bundle.run_tool(command, timeout=20, contain=True)
     assert done.stdout.strip() == b"done"
     time.sleep(2.5)
     assert not marker.exists(), "the detached descendant kept running"
 
 
 @LINUX_ONLY
-def test_contain_also_stops_a_detached_descendant_after_a_timeout(tmp_path: Path) -> None:
+@pytest.mark.parametrize("how", list(DETACHED))
+def test_contain_also_stops_a_detached_descendant_after_a_timeout(how: str, tmp_path: Path) -> None:
     marker = tmp_path / "survived"
-    child = f"import time,pathlib;time.sleep(1.5);pathlib.Path({str(marker)!r}).write_text('x')"
-    code = (
-        "import subprocess,sys,time;"
-        f"subprocess.Popen([sys.executable,'-c',{child!r}],start_new_session=True);"
-        "time.sleep(30)"
-    )
+    command = _detaching_command(how, marker, "import time;time.sleep(30)")
     with pytest.raises(_bundle.ToolTimeout):
-        _bundle.run_tool([sys.executable, "-c", code], timeout=1, contain=True)
+        _bundle.run_tool(command, timeout=1, contain=True)
     time.sleep(2.5)
     assert not marker.exists()
+
+
+@LINUX_ONLY
+def test_contain_leaves_processes_that_were_already_running_alone() -> None:
+    bystander = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"])
+    try:
+        _bundle.run_tool([sys.executable, "-c", "pass"], contain=True)
+        assert bystander.poll() is None, "a process the tool did not start was killed"
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+@LINUX_ONLY
+def test_contain_reaps_what_it_adopted_and_gives_up_the_subreaper_role() -> None:
+    import ctypes
+
+    def is_subreaper() -> bool:
+        flag = ctypes.c_int(-1)
+        assert (
+            ctypes.CDLL(None).prctl(37, ctypes.byref(flag), 0, 0, 0) == 0
+        )  # PR_GET_CHILD_SUBREAPER
+        return bool(flag.value)
+
+    before = is_subreaper()
+    command = _detaching_command(
+        "daemon double fork, environment cleared", Path("/nonexistent"), "pass"
+    )
+    _bundle.run_tool(command, timeout=20, contain=True)
+    assert is_subreaper() == before
+    assert not [p for p, state in _bundle._descendants().items() if state == "Z"], "zombie left"
 
 
 def test_contain_is_an_error_where_detached_processes_cannot_be_found(
