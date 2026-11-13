@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with eleven independently configurable checks (six that run or read a tool, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks)), and `org.sarasec.security` with three (see [Security checks](#security-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with four (see [Security checks](#security-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -12,6 +12,7 @@ Each check takes over an existing built-in module key through a registered alias
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
 | `org.sarasec.quality/tests` | `quality.tests` | Ingests JUnit XML (pytest `--junitxml`, Vitest, Playwright and others) | Tests that actually ran |
 | `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines |
+| `org.sarasec.quality/performance_budget` | `quality.performance_budget` | Ingests Lighthouse JSON and pytest-benchmark JSON against declared budgets | Budgets judged |
 
 ## Install, upgrade and remove
 
@@ -26,13 +27,14 @@ uv run sarasec plugins remove org.sarasec.quality   # or org.sarasec.security
 
 ## Security checks
 
-The package `org.sarasec.security` takes over `security.secrets`, `security.dependencies` and `security.sast` the same way. Registration is shared with the quality package (`bundle add` registers both) and enables nothing.
+The package `org.sarasec.security` takes over `security.secrets`, `security.dependencies`, `security.sast` and `security.containers_iac` the same way. Registration is shared with the quality package (`bundle add` registers both) and enables nothing.
 
 | Check | Alias | Evidence | Coverage reported |
 |---|---|---|---|
 | `org.sarasec.security/secrets` | `security.secrets` | Runs TruffleHog offline and unverified: `trufflehog filesystem --json --no-verification --no-update` | Chunks TruffleHog reports as scanned |
 | `org.sarasec.security/dependencies` | `security.dependencies` | Ingests an OSV-Scanner JSON report from the target's CI | Packages listed in the report |
 | `org.sarasec.security/sast` | `security.sast` | Runs Semgrep offline with the rule pack shipped in the package | Files Semgrep reports as scanned |
+| `org.sarasec.security/containers_iac` | `security.containers_iac` | Runs `trivy config` offline over Dockerfiles and infrastructure files | Configuration targets Trivy examined, by type |
 
 ```bash
 osv-scanner scan source --all-packages --format json --output reports/osv.json -r .
@@ -49,16 +51,21 @@ plugin_checks:
 - **Secrets are never kept.** TruffleHog prints the secret in four output fields. The check reads only the detector name and the file and line, so a finding says "possible Github credential in this file (unverified)" and the stored report, exports and baselines never hold the value. A test with a synthetic token proves it for the real tool. The network is denied, so nothing is verified live: findings are `high` severity with `medium` confidence. Rotate a detected credential, then remove it from history.
 - **OSV-Scanner needs the network, the plugin has none**, so the check reads the report your CI produced. The report must come from `--all-packages`: without it OSV lists only vulnerable packages, and a clean scan cannot be told from a scan of nothing. A report that lists no packages is `incomplete`. A malformed vulnerability or group entry makes the report an `error`; it is never skipped. One finding is created per advisory group (an advisory and its aliases count once), pointing at the lockfile, with the fixed versions as guidance. Severity comes from the CVSS score OSV reports, else the database's named severity. The report carries no tool version, so its digest is recorded as `osv-reports`.
 - **Semgrep runs with SaraSec's own rule pack only** (`rules/sarasec-sast.yaml`, ten narrow rules): shell and `eval` injection, SQL built from strings, JWTs decoded without verification, disabled TLS verification, credentials passed to logging calls, and dynamic `child_process.exec` and `innerHTML`. No registry rules are fetched, metrics and the version check are off, and matched source lines are never copied into findings. The rule file is part of the package digest, so changing a rule is a new plugin build and a new baseline, never a silent ruleset change. Each rule has a positive and a negative synthetic fixture under `tests/fixtures/sast`, checked with `semgrep --test`. Semgrep honors `.gitignore` and `.semgrepignore`. Any scan warning (a syntax error, a timeout, a partially parsed file) means something was not fully examined, so the module is `incomplete` with its findings kept; a scan error is an `error`.
-- **Pinned versions.** The checks support TruffleHog 3.x and Semgrep 1.x; another major version is `incomplete` (nothing was verified), not parsed on assumptions. The host does not enforce the descriptor's tool constraints, so the check does. Verified against trufflehog 3.99.8, semgrep 1.185.0 and the osv-scanner 2.7.1 report format.
+- **Trivy checks configuration, not images** (`security.containers_iac`, off by default). `trivy config` runs offline with its embedded checks over Dockerfiles, Kubernetes manifests, Terraform, CloudFormation, Helm and the other formats it recognises; `--skip-check-update` stops it fetching the check bundle, telemetry is off and the dependency, VCS and cache directories are skipped (say so in the coverage detail; a Dockerfile under `node_modules` is not examined). Images are not scanned, because that needs a registry and the network. `paths` lists files or directories; Trivy is run once for each and results are placed relative to the repository.
+- **The target cannot hide a result from outside, and cannot hide one silently from inside.** The target's own `trivy.yaml` and `.trivyignore` are not read. Trivy does honour an inline `trivy:ignore` or `tfsec:ignore` comment in an examined file and that cannot be turned off, so each one is reported as a low severity finding of its own (`suppression/inline`, at the comment's line). Every examined file is scanned for them (up to 5000 files); a file that cannot be read, is not UTF-8 or is too large, or a scan that stops early, makes the result `incomplete` and is named, so a hidden check is never counted as covered. Keep a suppression that is justified as a waiver, where it is visible and expires.
+- **Only what Trivy examined is claimed, and gaps are named.** Coverage is the examined targets, a file or a Terraform module directory (a file inside an examined module is not counted again), by the type Trivy gave them: `3 configuration target(s) examined (1 dockerfile, 2 kubernetes)`. A target with no Terraform never has Terraform coverage, and a checkout with no such file is `incomplete`. Trivy skips a file it does not recognise or cannot parse without a word, so the check also lists files that call themselves a Dockerfile or Containerfile (`Dockerfile-prod` is not recognised by Trivy) or Terraform and were not examined, and it reads Trivy's error log (an unloadable Terraform module is the usual one). Either makes the result `incomplete` with its findings kept. Other YAML or JSON that Trivy ignores or cannot parse is not detectable by name and is not listed. Terraform modules fetched from a remote source cannot be fetched without the network, so a target that uses them is `incomplete`.
+- **No source is copied; identity is stable.** Trivy's report includes the matched source lines; they are never copied into a finding, as a Dockerfile `ENV` line can hold the credential a rule flags. A finding carries Trivy's rule id (such as `DS-0001`), message, file, line and resolution text. A Terraform finding is identified by its resource (`aws_s3_bucket.b`); where Trivy names none (Dockerfile stages, Kubernetes containers) repeated findings of one rule in one file are told apart by their order, so fixing one leaves the others, and moving lines changes nothing. Supports Trivy 0.x with report schema 2; anything else is `incomplete` or an `error`. Verified against Trivy 0.76.2.
+- **Pinned versions.** The checks support TruffleHog 3.x, Semgrep 1.x and Trivy 0.x; another major version is `incomplete` (nothing was verified), not parsed on assumptions. The host does not enforce the descriptor's tool constraints, so the check does. Verified against trufflehog 3.99.8, semgrep 1.185.0, trivy 0.76.2 and the osv-scanner 2.7.1 report format.
 
-Settings: `paths` (`secrets`, `sast`) limits the scan to repository-relative paths; `reports` (`dependencies`) names the OSV JSON files, with the same path rules and `ci_artifact_ingest` switch as the other report-based checks.
+Settings: `paths` (`secrets`, `sast`, `containers_iac`) limits the scan to repository-relative paths; `reports` (`dependencies`) names the OSV JSON files, with the same path rules and `ci_artifact_ingest` switch as the other report-based checks.
 
 Limitations specific to the security checks:
 
 - Secrets are not verified, so a revoked or example credential is reported like a live one. Policy can still gate on it; there is no verified/unverified distinction beyond severity and confidence.
 - Dependency results are as old as the report; the check cannot tell when the advisory database was queried. Unmatched ecosystems or lockfiles OSV does not support are absent from the report, and therefore from the coverage.
 - The rule pack is deliberately small. It is not a complete SAST ruleset, the "auth and ownership indicators" are limited to JWT verification and TLS verification, and Semgrep's constant folding means a command built only from known constants is not flagged. A clean result means these ten rules found nothing in the files scanned.
-- Semgrep and TruffleHog run in the host's `PATH` and Python environment; their own versions are recorded, their configuration files in the target are not read (Semgrep is given only the shipped rules).
+- A clean `containers_iac` result means Trivy's built-in checks found nothing in the configuration files it recognised and could parse. Terraform variables and files that are templates (for example Helm values without a chart) are only examined as far as Trivy can read them offline, and the name-based list of unexamined files covers Dockerfiles, Containerfiles and Terraform only.
+- Semgrep, TruffleHog and Trivy run in the host's `PATH` and Python environment; their own versions are recorded, their configuration files in the target are not read (Semgrep is given only the shipped rules).
 
 ## Structure and test-quality checks
 
@@ -114,9 +121,34 @@ plugin_checks:
 
 Settings, besides the ones in the example: `paths` and `exclude` (all but `mutation_smoke`) take repository-relative files, directories or globs; `min_lines` (`duplication`), `max_nesting` (`complexity`), `source_roots` (`architecture`), `assertion_helpers` (`test_integrity`) and `mutant_timeout_s`, `time_budget_s` (`mutation_smoke`) are described in each check's descriptor (`sarasec-plugin.yaml`); `sarasec plugins config <plugin-id>/<check-id>` validates settings and prints the effective values.
 
+## Performance budgets
+
+`org.sarasec.quality/performance_budget` (`quality.performance_budget`, off by default) runs no browser and no benchmark. It reads JSON the target's CI produced, Lighthouse (`lighthouse --output json`, one file per run) and pytest-benchmark (`--benchmark-json`), and judges it against budgets the target declares. No threshold is invented, and with no reports or no budgets the check is `incomplete`.
+
+```yaml
+plugin_checks:
+  org.sarasec.quality/performance_budget:
+    mode: audit
+    settings:
+      reports: [reports/lighthouse-*.json, reports/bench.json]
+      form_factor: mobile
+      budgets:
+        - largest-contentful-paint <= 2500
+        - total-blocking-time <= 200
+        - performance-score >= 90
+        - bench:tests/test_pricing.py::test_quote <= 0.002
+```
+
+A budget is `<metric> <= <number>` or `<metric> >= <number>`. The metric is a Lighthouse audit id with a numeric value (in the audit's own unit, for example milliseconds or bytes), `performance-score` (the performance category score as 0-100) or `bench:<fullname>` (a pytest-benchmark test, in seconds).
+
+- **Interpreted, not compared raw.** Several runs of one metric (several Lighthouse reports of one page) are reduced to their median, so one outlier does not fail a budget. Identical copies of a report are one run, not several. A benchmark is judged by its reported median and carries its round count. Confidence says how far to trust a finding: `low` below `min_samples` samples (three by default; with `min_samples: 1` a single judged run can carry medium confidence and block a gate), `medium` when the samples differ by more than a quarter of the median (or no spread is known), `high` otherwise. Severity grows with the excess: low under 25% over the budget, medium up to double, high from double. A budget limit must be a finite number up to 1e15. A metric needs `min_samples` samples (default 3) before its budget is judged: with fewer, an exceeded budget is still reported (low confidence) but the result is `incomplete`, so a single run can neither pass nor fail a gate on its own. A Lighthouse page that has no value for a budgeted metric is also named and leaves the result `incomplete`, instead of being covered by the other pages.
+- **No cross-environment or cross-page comparison.** Lighthouse reports are grouped by page (the final URL without credentials, query values or fragment; a short digest of the query keeps `/shop?page=fast` and `/shop?page=slow` apart, and appears in the output as `[query 1a2b3c4d]` without revealing the query) and each page is judged against the budget on its own, so a slow checkout page is not averaged away by a fast home page. Reports of one page must share an environment: Lighthouse major version, form factor, throttling method and the CPU, latency and throughput throttling settings; benchmarks must share the machine (system, architecture, processor, CPU brand, Python implementation and version; the host name is ignored, as CI runner names change). Otherwise the budget is not judged and the result is `incomplete`, never an average of unlike numbers. `form_factor` (`mobile` or `desktop`) limits Lighthouse reports to one; the others are excluded and counted in the coverage detail. Budgets are absolute numbers: the target is responsible for calibrating them to the machine class that produces the reports. A digest of the environments seen is recorded in the run's scanner versions next to the digest of the reports.
+- **Honest coverage.** The budgets judged are the coverage. A budget with no measurement in any report (a metric Lighthouse could not compute, a benchmark that was not run) is named in the reason and the result is `incomplete`, with the findings of the other budgets kept. A Lighthouse report that records a runtime error is an `error`.
+- **Stable identity.** A finding is identified by the metric, the page and the budget. Neither the measured value nor the name of the report is part of it (the finding's path is the fixed `<performance-reports>`, and the message names the reports used), so a metric that gets slightly worse is the same finding and a baseline treats it as unchanged, even when reports are named by date; the severity carries the size of the regression.
+
 ## Producing the inputs
 
-Ruff and mypy (quality) and TruffleHog and Semgrep (security) must be on the `PATH` of the process running `sarasec`. Their results depend on the environment they run in: mypy sees only the packages installed next to it, so imports from the target's own dependencies are reported (`import-not-found`) rather than hidden unless they are installed there.
+Ruff and mypy (quality) and TruffleHog, Semgrep and Trivy (security) must be on the `PATH` of the process running `sarasec`. Their results depend on the environment they run in: mypy sees only the packages installed next to it, so imports from the target's own dependencies are reported (`import-not-found`) rather than hidden unless they are installed there.
 
 The report-based checks read files the target's own CI already produced. Run the commands from the repository root so that relative paths match the checkout:
 
@@ -124,6 +156,8 @@ The report-based checks read files the target's own CI already produced. Run the
 tsc --noEmit --pretty false --listFiles > reports/tsc.txt
 eslint --format json --output-file reports/eslint.json .
 pytest --junitxml=reports/junit.xml
+lighthouse https://staging.example.org --output json --output-path reports/lighthouse-1.json   # repeat for several runs
+pytest --benchmark-json=reports/bench.json
 coverage json -o reports/coverage.json          # or coverage xml / lcov output
 ```
 
@@ -156,11 +190,12 @@ plugin_checks:
 | Setting | Checks | Meaning |
 |---|---|---|
 | `paths` | `ruff`, `mypy` | Repository-relative paths to check. Empty uses the tool's own configuration. |
-| `reports` | `typescript`, `eslint`, `tests`, `coverage` | Repository-relative paths or globs (`*`, `?`, `**`). At most 16 patterns, 32 files, 8 MiB each. |
+| `reports` | `typescript`, `eslint`, `tests`, `coverage`, `performance_budget` | Repository-relative paths or globs (`*`, `?`, `**`). At most 16 patterns, 32 files, 8 MiB each. |
 | `min_line_percent` | `coverage` | Declared minimum total line coverage; `0` declares none. |
 | `critical_paths`, `min_critical_percent` | `coverage` | Globs that need their own minimum; a pattern with no data in the reports is a finding. |
+| `budgets`, `form_factor`, `min_samples` | `performance_budget` | Budgets (`metric <= number`), the Lighthouse form factor they apply to and the samples a metric needs before it is judged (1-100, default 3); see [Performance budgets](#performance-budgets). |
 
-Report paths must stay inside the checkout. Absolute paths, `..`, symbolic links and special files are refused. When `integrations.ci_artifact_ingest` is `off`, the four report-based checks are planned as `not_configured` and are `incomplete` in a run.
+Report paths must stay inside the checkout. Absolute paths, `..`, symbolic links and special files are refused. When `integrations.ci_artifact_ingest` is `off`, the five report-based checks are planned as `not_configured` and are `incomplete` in a run.
 
 ## What each outcome means
 
@@ -193,4 +228,5 @@ The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-imple
 - Ruff's and mypy's version constraints are not enforced by the host, and mypy runs in the host's Python environment.
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.
 - The structure checks read source text and syntax only. They do not resolve package aliases, dynamic imports or generated code, cannot see behaviour, and Python is the only language measured for complexity and mutation. Heuristics (no assertion, equivalent mutants, near-copies with renamed identifiers) are reported with their confidence, or not at all, rather than as certainties.
+- Performance budgets are as old and as noisy as the reports. A single Lighthouse run is a weak sample (below `min_samples` the result is incomplete and its findings are low confidence), a median is only as good as the number of runs, and a budget calibrated on one machine class says nothing about another. Lighthouse and pytest-benchmark are the only accepted formats, and changes between two runs are judged through the baseline, not by comparing the reports to each other.
 - The license field of the descriptor is `UNLICENSED` until the project chooses one.

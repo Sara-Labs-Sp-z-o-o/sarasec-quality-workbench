@@ -1,6 +1,7 @@
 # Synthetic independently packaged plugin for the host conformance suite (version 1.2). It wraps
-# an imaginary tool, `synthlint`, and takes over a built-in key as an alias (quality.performance_budget,
-# one the default bundle does not provide, so the suite can install both side by side).
+# an imaginary tool, `synthlint`, and takes over a built-in key as an alias (security.containers_iac,
+# one the default quality package does not provide, so the suite can install both side by side;
+# the security package does provide it, so the two are never installed together).
 schema_version: 1
 plugin_id: org.example.synthlint
 plugin_version: 1.0.0
@@ -20,7 +21,7 @@ checks:
     contexts: [local, pull_request, scheduled, manual]
     modes: ["off", audit, gate]
     default_mode: audit
-    aliases: [quality.performance_budget]
+    aliases: [security.containers_iac]
     config:
       version: 1
       options:
