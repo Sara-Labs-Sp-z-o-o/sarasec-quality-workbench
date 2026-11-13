@@ -286,3 +286,60 @@ checks:
     resources: {timeout_s: 300, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: duplication_check.py}
+  - id: architecture
+    title: Declared architecture boundaries
+    description: >-
+      Verifies import boundaries the target declares (forbidden dependency directions, ordered
+      layers and import cycles) against the import graph of its Python and TypeScript or
+      JavaScript files. It invents no rules: with nothing declared the result is incomplete.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.architecture]
+    config:
+      version: 1
+      options:
+        forbidden:
+          type: string_list
+          max_items: 64
+          max_length: 512
+          default: []
+          description: 'Rules of the form "from-glob -> to-glob": no matching file may import a matching file.'
+        layers:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Layer globs from outermost to innermost; a file may import its own layer and layers listed after it.
+        forbid_cycles:
+          type: boolean
+          default: false
+          description: Report import cycles between files.
+        source_roots:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Extra Python import roots, besides the repository root and src.
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to analyse; empty analyses every Python and TypeScript or JavaScript file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: architecture_check.py}

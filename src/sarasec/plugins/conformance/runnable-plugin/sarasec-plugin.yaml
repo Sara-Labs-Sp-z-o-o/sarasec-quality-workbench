@@ -1,5 +1,6 @@
 # Synthetic independently packaged plugin for the host conformance suite (version 1.2). It wraps
-# an imaginary tool, `synthlint`, and takes over the built-in quality.architecture key as an alias.
+# an imaginary tool, `synthlint`, and takes over a built-in key as an alias (quality.performance_budget,
+# one the default bundle does not provide, so the suite can install both side by side).
 schema_version: 1
 plugin_id: org.example.synthlint
 plugin_version: 1.0.0
@@ -19,7 +20,7 @@ checks:
     contexts: [local, pull_request, scheduled, manual]
     modes: ["off", audit, gate]
     default_mode: audit
-    aliases: [quality.architecture]
+    aliases: [quality.performance_budget]
     config:
       version: 1
       options:
