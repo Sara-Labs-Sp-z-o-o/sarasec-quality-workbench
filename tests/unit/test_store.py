@@ -146,3 +146,23 @@ def test_simultaneous_first_connections_all_succeed(tmp_path: Path) -> None:
         for thread in threads:
             thread.join()
     assert errors == []
+
+
+def test_list_runs_cursor_handles_equal_timestamps_and_newer_insertions(tmp_path: Path) -> None:
+    from policy_support import record
+
+    store = Store(tmp_path / "state")
+    for index in range(25):
+        store.save_run(record(target="demo-app").model_copy(update={"run_id": f"run-{index:02d}"}))
+    store.save_run(record(target="another-target").model_copy(update={"run_id": "other"}))
+    first = store.list_runs(target_id="demo-app", limit=21)
+    assert [row[0] for row in first[:20]] == [f"run-{i:02d}" for i in range(20)]
+    cursor = (first[19][3], first[19][0])
+    store.save_run(
+        record(target="demo-app").model_copy(
+            update={"run_id": "newer", "started_at": "2027-01-01T00:00:00+00:00"}
+        )
+    )
+    second = store.list_runs(target_id="demo-app", limit=21, before=cursor)
+    assert [row[0] for row in second] == [f"run-{i:02d}" for i in range(20, 25)]
+    assert all(row[1] == "demo-app" for row in second)
