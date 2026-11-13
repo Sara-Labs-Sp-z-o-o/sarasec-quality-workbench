@@ -93,6 +93,7 @@ class HistoryScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
         Binding("q", "back", "Back"),
+        Binding("enter", "open_run", "Open run", priority=True),
         Binding("h", "stay_on_history", show=False),
     ]
     CSS = """
@@ -111,9 +112,7 @@ class HistoryScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="history-content"):
             yield Static(
-                f"RUN HISTORY · {clean(self.target_id)}\n"
-                "Most recent 20 runs · Arrows: select · Enter: open run results\n"
-                "In results: Tab focuses findings, then Enter opens a finding · Esc: back",
+                f"RUN HISTORY · {clean(self.target_id)} · Most recent 20 runs",
                 id="history-title",
                 markup=False,
             )
@@ -131,7 +130,7 @@ class HistoryScreen(Screen[None]):
         if not rows:
             status.update("No stored runs for this target yet.")
             return
-        status.update("Select a run to inspect its stored results.")
+        status.display = False
         listing = self.query_one("#history-list", ListView)
         for run_id, _target_id, state, started in rows:
             self.run_ids.append(run_id)
@@ -144,21 +143,31 @@ class HistoryScreen(Screen[None]):
         listing.focus()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
-        index = event.list_view.index
+        self._open_run(event.list_view.index)
+
+    def action_open_run(self) -> None:
+        self._open_run(self.query_one("#history-list", ListView).index)
+
+    def _show_status(self, message: str) -> None:
+        status = self.query_one("#history-status", Static)
+        status.update(message)
+        status.display = True
+
+    def _open_run(self, index: int | None) -> None:
         if index is None or index >= len(self.run_ids):
             return
         try:
             record = self.store.get_run(self.run_ids[index])
         except (StoreError, sqlite3.Error, OSError, ValidationError, ValueError) as exc:
-            self.query_one("#history-status", Static).update(f"Cannot open run: {clean(exc)}")
+            self._show_status(f"Cannot open run: {clean(exc)}")
             return
         if record is None:
-            self.query_one("#history-status", Static).update(
+            self._show_status(
                 "This run has no completed report (it may still be running or was interrupted)."
             )
             return
         if record.target_id != self.target_id:
-            self.query_one("#history-status", Static).update("Run target does not match selection.")
+            self._show_status("Run target does not match selection.")
             return
         self.app.push_screen(ResultsScreen(record))
 
@@ -172,7 +181,12 @@ class HistoryScreen(Screen[None]):
 class ResultsScreen(Screen[None]):
     """Show recorded module outcomes and open individual findings."""
 
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("q", "back", "Back"),
+        Binding("tab", "focus_findings", "Findings", priority=True),
+        Binding("enter", "open_finding", "Open finding", priority=True),
+    ]
     CSS = """
     #results-content { height: 1fr; padding: 0 1; }
     #results-summary, #results-modules, #findings-heading { height: auto; }
@@ -213,9 +227,7 @@ class ResultsScreen(Screen[None]):
             summary.append(
                 f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
             )
-            summary.append(
-                "Stored results · Tab: findings · Enter: inspect · Esc: back", style="dim"
-            )
+
             yield Static(summary, id="results-summary", markup=False)
             modules = Text("\nMODULE RESULTS\n", style="bold cyan")
             for module in self.record.modules:
@@ -271,8 +283,25 @@ class ResultsScreen(Screen[None]):
         # The summary and module results remain visible first; Tab reaches the findings.
         self.query_one("#results-content", VerticalScroll).focus()
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"focus_findings", "open_finding"}:
+            return bool(self.findings)
+        return True
+
+    def action_focus_findings(self) -> None:
+        listing = self.query_one("#findings-list", ListView)
+        if self.app.focused is listing:
+            self.query_one("#results-content", VerticalScroll).focus()
+        else:
+            listing.focus()
+
+    def action_open_finding(self) -> None:
+        self._open_finding(self.query_one("#findings-list", ListView).index)
+
     def on_list_view_selected(self, event: ListView.Selected) -> None:
-        index = event.list_view.index
+        self._open_finding(event.list_view.index)
+
+    def _open_finding(self, index: int | None) -> None:
         if index is not None and index < len(self.findings):
             module, finding = self.findings[index]
             self.app.push_screen(FindingScreen(module, finding))

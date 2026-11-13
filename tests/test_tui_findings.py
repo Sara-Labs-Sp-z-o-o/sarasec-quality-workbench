@@ -46,8 +46,7 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         assert isinstance(app.screen, HistoryScreen)
         assert app.screen.run_ids == [run.run_id]
         history = app.screen
-        instructions = str(history.query_one("#history-title", Static).render())
-        assert "Tab focuses findings" in instructions and "Enter opens a finding" in instructions
+        assert app.active_bindings["enter"].binding.description == "Open run"
         await pilot.press("h")
         assert app.screen is history
         assert not app.active_bindings["h"].binding.show
@@ -58,6 +57,7 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         module_text = str(app.screen.query_one("#results-modules", Static).render())
         assert "scanner unavailable" in module_text and "analyzed 5 files" in module_text
         listing = app.screen.query_one("#findings-list", ListView)
+        assert app.active_bindings["tab"].binding.description == "Findings"
         await pilot.press("tab")
         assert app.focused is listing
         await pilot.press("enter")
