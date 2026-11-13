@@ -13,7 +13,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 - Validate a target manifest and register it locally.
 - Preview a check plan and see whether adapters are available.
 - Run registered checks through a bounded runner and store redacted reports.
-- Register first-party quality and security bundles: Ruff and mypy, report ingestion for TypeScript, ESLint, tests, coverage and dependencies, plus TruffleHog and Semgrep checks.
+- Register first-party quality and security bundles: Ruff and mypy, report ingestion for TypeScript, ESLint, tests, coverage and dependencies, plus TruffleHog, Semgrep and Trivy (Dockerfile and IaC configuration) checks and performance budgets from Lighthouse and benchmark reports.
 - Compare findings with a baseline, apply policy and export reports; see the [CI and baselines guide](docs/CI_AND_BASELINES.md).
 - Use the terminal interface to select a target, preview a plan, edit session-only module drafts and launch a local run.
 
