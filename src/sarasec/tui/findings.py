@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import sqlite3
-from itertools import islice
 
 from pydantic import ValidationError
+from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Label, ListItem, ListView, Static
+from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
@@ -70,6 +70,25 @@ def render_modules(modules: tuple[ModuleResult, ...]) -> Text:
         if module.reason:
             text.append(f"  {clean(module.reason)}\n", style="yellow")
     return text
+
+
+def finding_column_widths(findings: list[tuple[str, Finding]]) -> tuple[int, int, int, int]:
+    """Use the same column widths for every finding on a page."""
+    severity = max(8, *(Text(f.severity.value).cell_len for _, f in findings))
+    relation = max(8, *(Text(f.baseline_relation.value).cell_len for _, f in findings))
+    rule = min(14, max(4, *(Text(clean(f.rule_id)).cell_len for _, f in findings)))
+    path = min(24, max(8, *(Text(location(f)).cell_len for _, f in findings)))
+    return severity, relation, rule, path
+
+
+def finding_table(widths: tuple[int, int, int, int], *cells: Text) -> Table:
+    """Keep cells aligned and wrap long rule IDs and paths without dropping data."""
+    table = Table.grid(padding=(0, 1), pad_edge=False, expand=True)
+    for width in widths:
+        table.add_column(width=width, overflow="fold")
+    table.add_column(ratio=1, min_width=8, overflow="fold")
+    table.add_row(*cells)
+    return table
 
 
 def clean_block(value: str | None) -> str:
@@ -220,23 +239,32 @@ class ResultsScreen(Screen[None]):
     """Show recorded module outcomes and open individual findings."""
 
     BINDINGS = [
-        Binding("escape", "back", "Back"),
+        Binding("escape", "back", "Back", priority=True),
         Binding("q", "back", "Back"),
         Binding("enter", "open_finding", "Open finding", priority=True),
+        Binding("slash", "search_findings", "Search"),
+        Binding("c", "clear_search", "Clear search"),
+        Binding("left_square_bracket", "previous_page", "Previous page"),
+        Binding("right_square_bracket", "next_page", "Next page"),
     ]
     CSS = """
     #results-content { height: 1fr; padding: 0 1; }
     #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
     #findings-list { height: 1fr; min-height: 5; border: solid $primary; }
+    #findings-search { height: 3; }
+    #findings-columns { height: auto; padding: 0 1; }
     """
 
     def __init__(self, record: RunRecord) -> None:
         super().__init__()
         self.record = record
-        self.finding_count = sum(len(module.findings) for module in record.modules)
-        self.findings = list(
-            islice(((module.key, f) for module in record.modules for f in module.findings), 200)
-        )
+        self.all_findings = [(m.key, f) for m in record.modules for f in m.findings]
+        self.finding_count = len(self.all_findings)
+        self.matches = self.all_findings[:]
+        self.findings: list[tuple[str, Finding]] = []
+        self.search_query = ""
+        self.page = 0
+        self.page_size = 50
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -289,46 +317,139 @@ class ResultsScreen(Screen[None]):
                         details.append(f"  • {clean(reason)}\n")
                 yield Static(details, id="policy-context", markup=False)
             yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
-            yield Static(
-                (
-                    f"\nFINDINGS · showing first {len(self.findings)} of {self.finding_count}"
-                    if self.finding_count > len(self.findings)
-                    else "\nFINDINGS"
-                )
-                if self.findings
-                else "\nNo findings recorded. Check module statuses and coverage above.",
-                id="findings-heading",
-                markup=False,
+            yield Static("\nFINDINGS", id="findings-heading", markup=False)
+            yield Input(
+                placeholder="Search findings · Enter applies · empty clears", id="findings-search"
             )
+            yield Static("", id="findings-columns", markup=False)
             yield ListView(id="findings-list")
         yield Footer()
 
     async def on_mount(self) -> None:
+        self.query_one("#findings-search", Input).display = False
+        await self._show_page()
+
+    async def _show_page(self) -> None:
         listing = self.query_one("#findings-list", ListView)
-        if not self.findings:
-            listing.display = False
-            self.query_one("#results-content", VerticalScroll).focus()
-            return
+        await listing.clear()
+        start = self.page * self.page_size
+        self.findings = self.matches[start : start + self.page_size]
+        heading = self.query_one("#findings-heading", Static)
+        if not self.all_findings:
+            heading.update("\nNo findings recorded. Check module statuses and coverage above.")
+        elif not self.matches:
+            heading.update("\nNo findings match the search. Press / to change it or C to clear it.")
+        else:
+            last = start + len(self.findings)
+            suffix = f" · search: {clean(self.search_query)}" if self.search_query else ""
+            heading.update(
+                f"\nFINDINGS · {start + 1}–{last} of {len(self.matches)}"
+                f" (total: {self.finding_count}){suffix}"
+            )
+        listing.display = bool(self.findings)
         items: list[ListItem] = []
-        for _module, finding in self.findings:
-            line = Text()
-            color = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "cyan"}.get(
-                finding.severity.value, "dim"
+        columns = self.query_one("#findings-columns", Static)
+        columns.display = bool(self.findings)
+        if self.findings:
+            widths = finding_column_widths(self.findings)
+            columns.update(
+                finding_table(
+                    widths,
+                    *(
+                        Text(name, style="dim")
+                        for name in ("SEVERITY", "BASELINE", "RULE", "LOCATION", "MESSAGE")
+                    ),
+                )
             )
-            line.append(clean(finding.severity.value).upper(), style=color)
-            line.append(
-                f"  |  {clean(finding.baseline_relation.value)}  |  "
-                f"{clean(finding.rule_id)}  |  {location(finding)}  |  {clean(finding.message)}"
-            )
-            items.append(ListItem(Label(line, markup=False)))
-        await listing.extend(items)
-        listing.index = 0
-        listing.focus()
+            for _module, finding in self.findings:
+                color = {
+                    "critical": "bold red",
+                    "high": "red",
+                    "medium": "yellow",
+                    "low": "cyan",
+                }.get(finding.severity.value, "dim")
+                cells = (
+                    Text(clean(finding.severity.value).upper(), style=color),
+                    Text(clean(finding.baseline_relation.value)),
+                    Text(clean(finding.rule_id)),
+                    Text(location(finding)),
+                    Text(clean(finding.message)),
+                )
+                items.append(ListItem(Static(finding_table(widths, *cells), markup=False)))
+        if items:
+            await listing.extend(items)
+            listing.index = 0
+            listing.focus()
+        else:
+            self.query_one("#results-content", VerticalScroll).focus()
+        self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        focused = self.focused
+        editing = isinstance(focused, Input) and focused.id == "findings-search"
         if action == "open_finding":
-            return bool(self.findings)
+            return bool(self.findings) and not editing
+        if action == "search_findings":
+            return bool(self.all_findings) and not editing
+        if action == "clear_search":
+            return bool(self.search_query) and not editing
+        if action == "previous_page":
+            return self.page > 0 and not editing
+        if action == "next_page":
+            return (self.page + 1) * self.page_size < len(self.matches) and not editing
         return True
+
+    def action_search_findings(self) -> None:
+        search = self.query_one("#findings-search", Input)
+        search.display = True
+        search.focus()
+        self.refresh_bindings()
+
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "findings-search":
+            return
+        event.stop()
+        self.search_query = event.value.strip()
+        query = self.search_query.casefold()
+        self.matches = [
+            (module, finding)
+            for module, finding in self.all_findings
+            if not query
+            or query
+            in " ".join(
+                clean(value).casefold()
+                for value in (
+                    module,
+                    finding.rule_id,
+                    finding.path,
+                    finding.message,
+                    finding.engine,
+                    finding.severity.value,
+                    finding.baseline_relation.value,
+                    finding.verification_status.value,
+                )
+            )
+        ]
+        self.page = 0
+        event.input.display = False
+        await self._show_page()
+
+    async def action_clear_search(self) -> None:
+        self.search_query = ""
+        self.query_one("#findings-search", Input).value = ""
+        self.matches = self.all_findings[:]
+        self.page = 0
+        await self._show_page()
+
+    async def action_previous_page(self) -> None:
+        if self.page > 0:
+            self.page -= 1
+            await self._show_page()
+
+    async def action_next_page(self) -> None:
+        if (self.page + 1) * self.page_size < len(self.matches):
+            self.page += 1
+            await self._show_page()
 
     def action_open_finding(self) -> None:
         self._open_finding(self.query_one("#findings-list", ListView).index)
@@ -342,7 +463,17 @@ class ResultsScreen(Screen[None]):
             self.app.push_screen(FindingScreen(module, finding))
 
     def action_back(self) -> None:
-        self.app.pop_screen()
+        search = self.query_one("#findings-search", Input)
+        if search.display:
+            search.display = False
+            search.value = self.search_query
+            if self.findings:
+                self.query_one("#findings-list", ListView).focus()
+            else:
+                self.query_one("#results-content", VerticalScroll).focus()
+            self.refresh_bindings()
+        else:
+            self.app.pop_screen()
 
 
 class FindingScreen(Screen[None]):

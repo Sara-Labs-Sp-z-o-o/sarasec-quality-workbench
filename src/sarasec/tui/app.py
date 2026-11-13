@@ -125,11 +125,8 @@ class WorkbenchApp(App[None]):
             profile.set_options([(safe_text(name), name) for name in target.profiles])
             profile.value = target.default_profile
         details = f"{target.id} — {target.manifest_path}"
-        details += (
-            f" | Invalid: {target.error} | H: run history."
-            if target.error
-            else " | M: modules | P: plan | H: history."
-        )
+        if target.error:
+            details += f" | Invalid: {target.error}"
         self.query_one("#selection", Static).update(safe_text(details))
         if not profile.disabled:
             profile.focus()

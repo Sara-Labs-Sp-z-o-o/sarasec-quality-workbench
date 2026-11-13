@@ -189,3 +189,184 @@ def test_module_results_align_columns_and_keep_long_names() -> None:
     assert one.index("findings") == two.index("incomplete")
     assert long_name in lines
     assert "unavailable" in "\n".join(lines)
+
+
+async def test_findings_search_and_pagination(tmp_path: Path) -> None:
+    from textual.widgets import Input
+
+    app, store = app_with_target(tmp_path)
+    findings = tuple(
+        finding(fp=f"finding-{i}", rule=f"RULE-{i:03d}", message=f"example {i}") for i in range(52)
+    )
+    store.save_run(record(module(findings=findings), target="demo-app"))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        assert isinstance(app.screen, ResultsScreen)
+        screen = app.screen
+        assert len(screen.findings) == 50
+        assert "1–50 of 52" in str(screen.query_one("#findings-heading", Static).render())
+        await pilot.press("right_square_bracket")
+        assert len(screen.findings) == 2 and screen.findings[0][1].rule_id == "RULE-050"
+        assert "51–52 of 52" in str(screen.query_one("#findings-heading", Static).render())
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+        assert "RULE-050" in str(app.screen.query_one("#finding-detail", Static).render())
+        await pilot.press("escape", "left_square_bracket")
+        assert screen.page == 0
+        await pilot.press("slash")
+        search = screen.query_one("#findings-search", Input)
+        assert search.has_focus
+        await pilot.press("r", "u", "l", "e", "minus", "0", "5", "1")
+        assert search.value == "rule-051"
+        await pilot.press("enter")
+        assert len(screen.findings) == 1 and screen.findings[0][1].rule_id == "RULE-051"
+        assert "1–1 of 1" in str(screen.query_one("#findings-heading", Static).render())
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+        assert "RULE-051" in str(app.screen.query_one("#finding-detail", Static).render())
+        await pilot.press("escape", "slash")
+        search.value = "no-match"
+        await pilot.press("enter")
+        assert "No findings match" in str(screen.query_one("#findings-heading", Static).render())
+        assert not screen.query_one("#findings-list", ListView).display
+        assert app.active_bindings["c"].binding.description == "Clear search"
+        from textual.widgets._footer import FooterKey
+
+        clear = next(key for key in screen.query(FooterKey) if key.key == "c")
+        await pilot.click(clear)
+        assert len(screen.findings) == 50 and len(screen.matches) == 52
+        assert screen.search_query == "" and search.value == ""
+        assert "c" not in app.active_bindings
+
+
+async def test_cancel_search_keeps_selection_and_filter(tmp_path: Path) -> None:
+    from textual.widgets import Input
+
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(module(findings=(finding(),)), target="demo-app"))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "slash")
+        assert isinstance(app.screen, ResultsScreen)
+        screen = app.screen
+        field = screen.query_one("#findings-search", Input)
+        await pilot.press("q", "p", "c", "left_square_bracket")
+        assert field.value == "qpc["
+        await pilot.press("escape")
+        assert app.screen is screen and not field.display
+        assert screen.search_query == "" and len(screen.findings) == 1
+        assert app.focused is screen.query_one("#findings-list", ListView)
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+
+
+def test_finding_columns_align_and_wrap_without_losing_values() -> None:
+    from io import StringIO
+
+    from rich.console import Console
+    from rich.text import Text
+
+    from sarasec.tui.findings import finding_column_widths, finding_table, location
+
+    first = finding(fp="a", rule="A", path="x.py", message="first")
+    second = finding(fp="b", rule="A-VERY-LONG-RULE-IDENTIFIER", path="src/long-file-name.py")
+    widths = finding_column_widths([("one", first), ("two", second)])
+    out = StringIO()
+    console = Console(file=out, width=80, color_system=None)
+    console.print(
+        finding_table(
+            widths, *(Text(s) for s in ("SEVERITY", "BASELINE", "RULE", "LOCATION", "MESSAGE"))
+        )
+    )
+    for item in (first, second):
+        console.print(
+            finding_table(
+                widths,
+                *(
+                    Text(s)
+                    for s in (
+                        item.severity.value.upper(),
+                        item.baseline_relation.value,
+                        item.rule_id,
+                        location(item),
+                        item.message,
+                    )
+                ),
+            )
+        )
+    lines = out.getvalue().splitlines()
+    assert lines[0].index("BASELINE") == lines[1].index("unclassified")
+    assert lines[0].index("RULE") == lines[1].index("A")
+    assert lines[0].index("LOCATION") == lines[1].index("x.py")
+    assert "A-VERY-LONG-" in out.getvalue() and "IDENTIFIER" in out.getvalue()
+
+
+async def test_target_details_do_not_repeat_footer_shortcuts(tmp_path: Path) -> None:
+    app, _store = app_with_target(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter")
+        selection = str(app.query_one("#selection", Static).render())
+        assert "demo-app" in selection
+        assert "M: modules" not in selection and "P: plan" not in selection
+        assert "H: history" not in selection
+
+
+def test_results_actions_are_safe_before_screen_mount() -> None:
+    screen = ResultsScreen(record(module(findings=(finding(),))))
+    assert screen.check_action("search_findings", ()) is True
+    assert screen.check_action("open_finding", ()) is False
+    assert screen.check_action("next_page", ()) is False
+
+
+async def test_history_rejects_malformed_stored_report(tmp_path: Path) -> None:
+    import sqlite3
+
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(target="demo-app"))
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("UPDATE runs SET report_json = ? WHERE run_id = ?", ("{broken", "r1"))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        assert isinstance(app.screen, HistoryScreen)
+        status = str(app.screen.query_one("#history-status", Static).render())
+        assert "Cannot open run" in status
+        await pilot.press("escape")
+        assert not isinstance(app.screen, HistoryScreen)
+    with sqlite3.connect(store.path) as conn:
+        assert conn.execute(
+            "SELECT report_json FROM runs WHERE run_id = ?", ("r1",)
+        ).fetchone() == ("{broken",)
+
+
+async def test_history_handles_run_removed_after_listing(tmp_path: Path) -> None:
+    import sqlite3
+
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(target="demo-app"))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h")
+        assert isinstance(app.screen, HistoryScreen)
+        with sqlite3.connect(store.path) as conn:
+            conn.execute("DELETE FROM runs WHERE run_id = ?", ("r1",))
+        await pilot.press("enter")
+        assert isinstance(app.screen, HistoryScreen)
+        assert "no completed report" in str(
+            app.screen.query_one("#history-status", Static).render()
+        )
+        await pilot.press("escape")
+        assert not isinstance(app.screen, HistoryScreen)
+
+
+async def test_history_rejects_run_replaced_by_another_target(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(target="demo-app"))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h")
+        assert isinstance(app.screen, HistoryScreen)
+        store.save_run(record(target="other-target"))
+        await pilot.press("enter")
+        assert isinstance(app.screen, HistoryScreen)
+        assert "Run target does not match" in str(
+            app.screen.query_one("#history-status", Static).render()
+        )
+        stored = store.get_run("r1")
+        assert stored is not None and stored.target_id == "other-target"
