@@ -315,3 +315,58 @@ def test_results_actions_are_safe_before_screen_mount() -> None:
     assert screen.check_action("search_findings", ()) is True
     assert screen.check_action("open_finding", ()) is False
     assert screen.check_action("next_page", ()) is False
+
+
+async def test_history_rejects_malformed_stored_report(tmp_path: Path) -> None:
+    import sqlite3
+
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(target="demo-app"))
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("UPDATE runs SET report_json = ? WHERE run_id = ?", ("{broken", "r1"))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        assert isinstance(app.screen, HistoryScreen)
+        status = str(app.screen.query_one("#history-status", Static).render())
+        assert "Cannot open run" in status
+        await pilot.press("escape")
+        assert not isinstance(app.screen, HistoryScreen)
+    with sqlite3.connect(store.path) as conn:
+        assert conn.execute(
+            "SELECT report_json FROM runs WHERE run_id = ?", ("r1",)
+        ).fetchone() == ("{broken",)
+
+
+async def test_history_handles_run_removed_after_listing(tmp_path: Path) -> None:
+    import sqlite3
+
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(target="demo-app"))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h")
+        assert isinstance(app.screen, HistoryScreen)
+        with sqlite3.connect(store.path) as conn:
+            conn.execute("DELETE FROM runs WHERE run_id = ?", ("r1",))
+        await pilot.press("enter")
+        assert isinstance(app.screen, HistoryScreen)
+        assert "no completed report" in str(
+            app.screen.query_one("#history-status", Static).render()
+        )
+        await pilot.press("escape")
+        assert not isinstance(app.screen, HistoryScreen)
+
+
+async def test_history_rejects_run_replaced_by_another_target(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(target="demo-app"))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h")
+        assert isinstance(app.screen, HistoryScreen)
+        store.save_run(record(target="other-target"))
+        await pilot.press("enter")
+        assert isinstance(app.screen, HistoryScreen)
+        assert "Run target does not match" in str(
+            app.screen.query_one("#history-status", Static).render()
+        )
+        stored = store.get_run("r1")
+        assert stored is not None and stored.target_id == "other-target"
