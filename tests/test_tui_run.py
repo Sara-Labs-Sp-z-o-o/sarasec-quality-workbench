@@ -147,7 +147,11 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
         assert "f" not in app.active_bindings
-        await pilot.pause()
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert screen.ready
         assert screen.query_one("#run-repo", Input).value == str(Path.cwd().resolve())
         revision = _current_revision(Path.cwd())
         if revision is not None:
@@ -217,6 +221,11 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
         await pilot.press("down", "enter", "p", "r")
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert screen.ready
         selector = screen.query_one("#run-baseline", Select)
         for _ in range(50):
             if baseline.run_id in screen.baselines:
@@ -327,6 +336,12 @@ async def test_main_screen_runs_selected_target_without_opening_plan_preview(
         await pilot.press("escape")
         await pilot.press("down", "enter")
         assert isinstance(app.screen, RunScreen)
+        screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert screen.ready
         await pilot.press("escape")
         await pilot.press("r")
         assert isinstance(app.screen, RunScreen)
@@ -390,6 +405,11 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         await pilot.press("down", "enter", "p", "r")
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert screen.ready
         screen.query_one(Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(30):
@@ -452,6 +472,11 @@ async def test_run_screen_shows_runner_failure_without_claiming_success(
         await pilot.press("down", "enter", "p", "r")
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert screen.ready
         screen.query_one(Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(50):
@@ -546,6 +571,11 @@ async def _exercise_registered_plugin(
         await pilot.press("r")
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert screen.ready
         screen.query_one(Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(100):

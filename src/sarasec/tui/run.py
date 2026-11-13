@@ -223,11 +223,17 @@ class RunScreen(Screen[None]):
             )
         yield Footer()
 
-    async def on_mount(self) -> None:
+    def on_mount(self) -> None:
         self.query_one("#run-repo", Input).focus()
-        # Let child widgets finish mounting before updating the Select options.
-        # In particular, Select needs its internal overlay mounted before set_options.
-        self.run_worker(self._load_initial_values(), name="load-run-defaults", group="run-setup")
+        # Wait until the first refresh so Select's internal overlay is mounted before
+        # the async loader calls set_options (notably on Windows/Python 3.12).
+        self.call_after_refresh(self._start_initial_values)
+
+    def _start_initial_values(self) -> None:
+        if self.is_attached:
+            self.run_worker(
+                self._load_initial_values(), name="load-run-defaults", group="run-setup"
+            )
 
     async def _load_initial_values(self) -> None:
         repo = Path(self.query_one("#run-repo", Input).value)
