@@ -236,3 +236,107 @@ def test_cli_run_of_the_security_checks_inside_the_sandbox(tmp_path: Path) -> No
         "sarasec-python-os-system-dynamic"
     }
     assert sorted(p.name for p in repo.rglob("*")) == before, "the checkout stays read-only"
+
+
+# ---- the structural checks and the mutation runner through the OS sandbox --------------
+
+STRUCTURE_MANIFEST = """\
+schema_version: 1
+target: {id: demo, repository: example-org/demo, languages: [python]}
+profiles:
+  p: [quality.complexity, quality.duplication, quality.architecture, quality.test_integrity]
+plugin_checks:
+  org.sarasec.quality/complexity: {mode: audit, settings: {max_cyclomatic: 2}}
+  org.sarasec.quality/duplication: {mode: audit}
+  org.sarasec.quality/architecture:
+    mode: gate
+    settings: {forbidden: ["pkg/a.py -> pkg/b.py"]}
+  org.sarasec.quality/test_integrity: {mode: audit}
+"""
+
+
+@needs_sandbox
+def test_cli_run_of_the_structural_checks_inside_the_sandbox(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "pkg" / "a.py").write_text(
+        "from pkg import b\n\n\ndef f(x):\n    if x:\n        return b.g(x)\n    if x > 1:\n"
+        "        return 2\n    return 0\n"
+    )
+    (repo / "pkg" / "b.py").write_text("def g(x):\n    return x\n")
+    (repo / "tests" / "test_a.py").write_text("def test_f():\n    assert 1 + 1 == 2\n")
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(STRUCTURE_MANIFEST)
+    assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
+    before = sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*"))
+
+    result = runner.invoke(
+        app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+    )
+    record = json.loads(result.output)
+    by_key = {m["key"]: m for m in record["modules"]}
+    assert {k: m["status"] for k, m in by_key.items()} == {
+        "quality.complexity": "findings",
+        "quality.duplication": "passed",
+        "quality.architecture": "findings",
+        "quality.test_integrity": "passed",
+    }
+    assert [f["rule_id"] for f in by_key["quality.architecture"]["findings"]] == [
+        "architecture/forbidden-import"
+    ]
+    # Gated findings with no baseline cannot be told apart as new or existing: incomplete.
+    assert result.exit_code == 2 and record["status"] == "incomplete"
+    assert sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*")) == before
+
+
+@needs_sandbox
+@pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
+def test_cli_run_of_mutation_smoke_is_confined_to_the_workspace(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "calc.py").write_text("def is_adult(age):\n    return age >= 18\n")
+    (repo / "tests" / "test_calc.py").write_text(
+        "import unittest\nfrom calc import is_adult\n\n\nclass T(unittest.TestCase):\n"
+        "    def test_adult(self):\n        self.assertTrue(is_adult(30))\n"
+    )
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(
+        "schema_version: 1\n"
+        "target: {id: demo, repository: example-org/demo, languages: [python]}\n"
+        "profiles: {p: [quality.mutation_smoke]}\n"
+        "plugin_checks:\n"
+        "  org.sarasec.quality/mutation_smoke:\n"
+        "    mode: audit\n"
+        "    settings:\n"
+        "      targets: [calc.py]\n"
+        '      test_command: ["python3", "-m", "unittest", "discover", "-s", "tests"]\n'
+    )
+    assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
+    before = {
+        p.relative_to(repo).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()
+    }
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(manifest),
+            "--repo",
+            str(repo),
+            "--profile",
+            "p",
+            "--context",
+            "manual",
+            "--json",
+        ],
+    )
+    record = json.loads(result.output)
+    (module,) = record["modules"]
+    assert module["status"] == "findings", module
+    assert [f["message"] for f in module["findings"]] == [
+        "mutant survived: `18` replaced by `19`; the tests still passed"
+    ]
+    after = {p.relative_to(repo).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+    assert after == before

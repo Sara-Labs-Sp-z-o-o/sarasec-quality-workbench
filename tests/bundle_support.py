@@ -68,10 +68,11 @@ def run_key(
     bin_dir: Path | None = None,
     search_path: str | None = None,
     registry: PluginRegistry | None = None,
+    context: Context = Context.LOCAL,
 ) -> RunRecord:
     registry = registry or registry_with_bundle(tmp_path)
     m = manifest(key, settings, mode=mode, ingest=ingest)
-    plan = build_plan(m, "0" * 64, "p", Context.LOCAL, registry)
+    plan = build_plan(m, "0" * 64, "p", context, registry)
     search = search_path or os.environ.get("PATH", os.defpath)
     if bin_dir is not None and search_path is None:
         search = f"{bin_dir}{os.pathsep}{search}"

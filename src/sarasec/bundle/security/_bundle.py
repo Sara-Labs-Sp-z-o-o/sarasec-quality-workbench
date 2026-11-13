@@ -51,6 +51,10 @@ class ToolTimeout(CheckError):
     """A tool ran past its time limit and was killed."""
 
 
+class ToolOverflow(CheckError):
+    """A tool wrote more output than allowed and was killed."""
+
+
 @dataclass
 class Result:
     findings: list[dict[str, Any]] = field(default_factory=list)
@@ -225,7 +229,7 @@ def run_tool(
         proc.stdout.close()
         proc.stderr.close()
     if over.is_set():
-        raise CheckError(f"{name} produced more output than allowed and was stopped")
+        raise ToolOverflow(f"{name} produced more output than allowed and was stopped")
     if timed_out:
         raise ToolTimeout(f"{name} timed out after {timeout:g}s")
     return subprocess.CompletedProcess(argv, proc.returncode, bytes(out), bytes(err))

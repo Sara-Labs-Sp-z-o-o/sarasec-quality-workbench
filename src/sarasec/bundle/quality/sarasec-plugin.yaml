@@ -385,3 +385,64 @@ checks:
     resources: {timeout_s: 300, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: integrity_check.py}
+  - id: mutation_smoke
+    title: Selective mutation smoke test
+    description: >-
+      Breaks the configured Python modules one small change at a time in a private copy and runs
+      the configured test command against each. A mutant the tests still pass is a finding: that
+      behaviour is not pinned by any test. It runs the target's own tests, so it is off by
+      default and offered only in scheduled and manual runs, inside the host sandbox. The tests
+      must pass on the unmodified code first; each run and the whole check have time limits.
+    category: quality
+    kind: deterministic
+    contexts: [scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.mutation_smoke]
+    config:
+      version: 1
+      options:
+        targets:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative Python files to mutate, normally the few high-risk deterministic modules. Required.
+        test_command:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: 'The test command as an argument list starting with a bare program name on PATH, for example ["python3", "-m", "pytest", "-x", "-q"]. It runs without a shell in a copy of the checkout. Required.'
+        max_mutants:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 20
+          description: Most mutants to test, spread evenly over all candidates.
+        mutant_timeout_s:
+          type: integer
+          minimum: 1
+          maximum: 600
+          default: 60
+          description: Longest time one test run may take; a run that hangs is killed and counts as caught.
+        time_budget_s:
+          type: integer
+          minimum: 10
+          maximum: 3000
+          default: 900
+          description: Total time for all mutant runs; mutants not reached are reported as not run.
+        min_score_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Declared minimum share of mutants the tests must kill; 0 declares none.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 3600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: mutation_check.py}
