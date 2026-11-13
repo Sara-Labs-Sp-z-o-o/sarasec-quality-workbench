@@ -25,6 +25,7 @@ from sarasec.cli import app as cli
 from sarasec.cli.app import app
 from sarasec.config.loader import load_manifest
 from sarasec.core.executor import CommandPolicy, sandbox_available
+from sarasec.core.modules import MODULES_BY_KEY, Mode
 from sarasec.core.planner import Context, build_plan
 from sarasec.core.store import Store
 from sarasec.findings.models import ModuleResult, ModuleStatus, RunRecord, RunStatus
@@ -89,7 +90,7 @@ class Bench:
         settings: dict[str, Any] | None = None,
         name: str = "sarasec.yaml",
     ) -> Path:
-        data = {
+        data: dict[str, Any] = {
             "schema_version": 1,
             "target": {"id": "demo", "repository": "example-org/demo", "languages": ["python"]},
             "execution": {"default_profile": "p"},
@@ -98,6 +99,12 @@ class Bench:
                 s.check: {"mode": mode, "settings": settings or {}} for s in subjects
             },
         }
+        # A built-in module that is off by default stays "disabled" in a core-only install unless
+        # the manifest turns it on; without this the scenarios would not exercise it.
+        for s in subjects:
+            group, local = s.alias.split(".", 1)
+            if MODULES_BY_KEY[s.alias].default_mode is Mode.OFF:
+                data.setdefault("checks", {}).setdefault(group, {})[local] = {"mode": mode}
         path = self.root / name
         path.write_text(yaml.safe_dump(data), encoding="utf-8")
         assert self.cli("targets", "add", str(path)).exit_code == 0

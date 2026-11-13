@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -307,3 +308,245 @@ def test_file_digest_is_short_and_stable(tmp_path: Path) -> None:
     assert digest is not None and digest.startswith("sha256:") and len(digest) == 19
     assert _bundle.file_digest(tmp_path / "missing") is None
     assert os.path.exists(f)
+
+
+# ---- source walking --------------------------------------------------------------------
+
+
+def _tree(root: Path, names: list[str]) -> None:
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n")
+
+
+def test_walk_source_lists_matching_files_sorted_and_skips_vendored_directories(cwd: Path) -> None:
+    _tree(cwd, ["b.py", "a.py", "pkg/c.py", "node_modules/d.py", ".venv/e.py", "pkg/n.txt"])
+    walk = _bundle.walk_source((".py",))
+    assert walk.files == ("a.py", "b.py", "pkg/c.py")
+    assert walk.skipped == () and not walk.truncated
+
+
+def test_walk_source_include_and_exclude_take_paths_directories_and_globs(cwd: Path) -> None:
+    _tree(cwd, ["src/a.py", "src/gen/b.py", "tests/t.py", "top.py"])
+    assert _bundle.walk_source((".py",), include=["src"]).files == ("src/a.py", "src/gen/b.py")
+    assert _bundle.walk_source((".py",), include=["src"], exclude=["src/gen"]).files == (
+        "src/a.py",
+    )
+    assert _bundle.walk_source((".py",), exclude=["**/t.py", "top.py"]).files == (
+        "src/a.py",
+        "src/gen/b.py",
+    )
+
+
+def test_walk_source_rejects_paths_that_leave_the_repository(cwd: Path) -> None:
+    with pytest.raises(CheckError):
+        _bundle.walk_source((".py",), include=["../outside"])
+
+
+def test_walk_source_reports_oversized_files_instead_of_reading_them(cwd: Path) -> None:
+    _tree(cwd, ["ok.py"])
+    (cwd / "big.py").write_bytes(b"#" * (_bundle.MAX_SOURCE_BYTES + 1))
+    walk = _bundle.walk_source((".py",))
+    assert walk.files == ("ok.py",)
+    assert walk.skipped == (_bundle.Skip("big.py", "larger than 1 MiB"),)
+
+
+@SYMLINKS
+def test_walk_source_never_follows_links(cwd: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_text("x = 1\n")
+    _tree(cwd, ["a.py"])
+    (cwd / "link.py").symlink_to(outside / "secret.py")
+    (cwd / "linkdir").symlink_to(outside, target_is_directory=True)
+    walk = _bundle.walk_source((".py",))
+    assert walk.files == ("a.py",)
+    assert sorted(walk.skipped) == [
+        _bundle.Skip("link.py", "not a regular file"),
+        _bundle.Skip("linkdir", "symbolic link to a directory is not followed"),
+    ]
+    excluded = _bundle.walk_source((".py",), exclude=["linkdir"])
+    assert [s.path for s in excluded.skipped] == ["link.py"]
+    narrowed = _bundle.walk_source((".py",), include=["a.py"])
+    assert narrowed.skipped == (), "a link outside the selected paths is not the check's business"
+
+
+def test_walk_source_stops_at_the_file_limit_and_says_so(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tree(cwd, [f"f{i}.py" for i in range(5)])
+    monkeypatch.setattr(_bundle, "MAX_SOURCE_FILES", 3)
+    walk = _bundle.walk_source((".py",))
+    assert len(walk.files) == 3 and walk.truncated
+
+
+def test_read_source_returns_none_for_text_that_is_not_utf8(cwd: Path) -> None:
+    (cwd / "ok.py").write_bytes("x = 'é'\n".encode())
+    (cwd / "bad.py").write_bytes(b"x = '\xff'\n")
+    assert _bundle.read_source("ok.py") == "x = 'é'\n"
+    assert _bundle.read_source("bad.py") is None
+    assert _bundle.read_source("missing.py") is None
+
+
+def test_scan_result_reports_coverage_only_when_every_file_was_examined() -> None:
+    walk = _bundle.Walk(("a.py", "b.py"), (), False)
+    full = _bundle.scan_result([], walk, 2)
+    assert (full.analyzed, full.unit) == (2, "files")
+
+    partial = _bundle.scan_result([], walk, 1, unparsed=["b.py"])
+    assert partial.analyzed == 0 and "b.py: could not be parsed" in (partial.detail or "")
+
+    skipped = _bundle.scan_result(
+        [], _bundle.Walk(("a.py",), (_bundle.Skip("big.py", "larger than 1 MiB"),), False), 1
+    )
+    assert skipped.analyzed == 0 and "big.py" in (skipped.detail or "")
+
+    cut = _bundle.scan_result([], _bundle.Walk(("a.py",), (), True), 1)
+    assert cut.analyzed == 0 and "narrow the paths" in (cut.detail or "")
+
+
+def test_scan_result_keeps_the_findings_it_was_given() -> None:
+    found = [_bundle.finding("r", "low", "a.py", "m")]
+    result = _bundle.scan_result(
+        found, _bundle.Walk((), (_bundle.Skip("x.py", "cannot be read"),), False), 0
+    )
+    assert result.findings == found and result.analyzed == 0
+
+
+# ---- tool options ----------------------------------------------------------------------
+
+
+def test_run_tool_runs_in_the_given_directory_with_the_given_environment(tmp_path: Path) -> None:
+    code = "import os,sys;sys.stdout.write(os.getcwd()+'|'+os.environ.get('X',''))"
+    done = _bundle.run_tool(
+        [sys.executable, "-c", code], cwd=str(tmp_path), env={**os.environ, "X": "1"}, timeout=30
+    )
+    assert done.stdout.decode().endswith("|1")
+    assert os.path.realpath(done.stdout.decode().split("|")[0]) == os.path.realpath(tmp_path)
+
+
+def test_run_tool_timeouts_have_their_own_error_type() -> None:
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+    assert issubclass(_bundle.ToolTimeout, CheckError)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_walk_source_reports_a_directory_it_cannot_list(cwd: Path) -> None:
+    _tree(cwd, ["ok.py", "locked/hidden.py"])
+    (cwd / "locked").chmod(0o000)
+    try:
+        walk = _bundle.walk_source((".py",))
+        excluded = _bundle.walk_source((".py",), exclude=["locked"])
+    finally:
+        (cwd / "locked").chmod(0o755)
+    assert walk.files == ("ok.py",)
+    assert walk.skipped == (_bundle.Skip("locked", "directory cannot be listed"),)
+    assert excluded.skipped == ()
+    assert _bundle.scan_result([], walk, 1).analyzed == 0
+
+
+def test_skip_text_is_bounded_and_printable() -> None:
+    text = _bundle.Skip("a/" * 100 + "x\x1b[2J.py", "reason").text()
+    assert len(text) <= 130 and "\x1b" not in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_run_tool_kills_a_descendant_that_keeps_the_pipes_open() -> None:
+    """A background child holding stdout must not stall the call or outlive it."""
+    marker = "sarasec-orphan-probe"
+    code = (
+        "import subprocess,sys;"
+        f"subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)  # {marker}']);"
+        "print('done')"
+    )
+    started = time.monotonic()
+    done = _bundle.run_tool([sys.executable, "-c", code], timeout=20)
+    assert done.stdout.strip() == b"done"
+    assert time.monotonic() - started < 10, "the descendant held the call open"
+    left = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+    assert left == [], "the descendant was left running"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_run_tool_timeout_also_kills_what_the_tool_started() -> None:
+    marker = "sarasec-orphan-probe-2"
+    code = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)  # {marker}']);"
+        "time.sleep(30)"
+    )
+    started = time.monotonic()
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool([sys.executable, "-c", code], timeout=1)
+    assert time.monotonic() - started < 10
+    assert subprocess.run(["pgrep", "-f", marker], capture_output=True).stdout.split() == []
+
+
+LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="process containment needs Linux /proc"
+)
+
+
+@LINUX_ONLY
+def test_contain_stops_a_descendant_that_left_the_process_group(tmp_path: Path) -> None:
+    """A child in its own session is outside the group kill; the environment tag still finds it."""
+    marker = tmp_path / "survived"
+    child = f"import time,pathlib;time.sleep(1.5);pathlib.Path({str(marker)!r}).write_text('x')"
+    code = (
+        "import subprocess,sys;"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],start_new_session=True);"
+        "print('done')"
+    )
+    done = _bundle.run_tool([sys.executable, "-c", code], timeout=20, contain=True)
+    assert done.stdout.strip() == b"done"
+    time.sleep(2.5)
+    assert not marker.exists(), "the detached descendant kept running"
+
+
+@LINUX_ONLY
+def test_contain_also_stops_a_detached_descendant_after_a_timeout(tmp_path: Path) -> None:
+    marker = tmp_path / "survived"
+    child = f"import time,pathlib;time.sleep(1.5);pathlib.Path({str(marker)!r}).write_text('x')"
+    code = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],start_new_session=True);"
+        "time.sleep(30)"
+    )
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool([sys.executable, "-c", code], timeout=1, contain=True)
+    time.sleep(2.5)
+    assert not marker.exists()
+
+
+def test_contain_is_an_error_where_detached_processes_cannot_be_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(CheckError, match="needs Linux"):
+        _bundle.run_tool([sys.executable, "-c", "pass"], contain=True)
+
+
+@pytest.mark.skipif(
+    not (sys.platform.startswith("linux") or sys.platform == "darwin"),
+    reason="the exit watch exists on Linux and macOS",
+)
+def test_the_group_is_signalled_only_while_the_leader_is_unreaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reaped leader frees its PID and group ID, so the group must be signalled before that."""
+    seen: list[int | None] = []
+    original = _bundle._kill
+
+    def spy(watch: _bundle._ExitWatch) -> None:
+        seen.append(watch.proc.returncode)
+        original(watch)
+
+    monkeypatch.setattr(_bundle, "_kill", spy)
+    done = _bundle.run_tool([sys.executable, "-c", "print('quick')"], timeout=20)
+    assert done.stdout.strip() == b"quick" and done.returncode == 0
+    assert seen == [None], "the leader was reaped before the group was signalled"

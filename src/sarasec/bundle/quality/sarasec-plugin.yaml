@@ -192,3 +192,257 @@ checks:
     resources: {timeout_s: 60, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: coverage_check.py}
+  - id: complexity
+    title: Function complexity limits
+    description: >-
+      Measures every Python function's cyclomatic complexity, length and nesting depth from its
+      syntax tree against per-target limits. Severity rises with the overshoot, so a function
+      that becomes much worse is a regression against the baseline.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.complexity]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to measure; empty measures every Python file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out, for example generated code.
+        max_cyclomatic:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 10
+          description: Largest accepted cyclomatic complexity of one function.
+        max_function_lines:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          default: 80
+          description: Largest accepted function length in lines.
+        max_nesting:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 4
+          description: Deepest accepted nesting of blocks inside one function.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: complexity_check.py}
+  - id: duplication
+    title: Duplicated code blocks
+    description: >-
+      Finds runs of identical source lines that appear in two or more places. Whitespace is
+      ignored, names are not normalised, and comments, imports and generated files never match,
+      so it reports copies rather than similar code. Findings are baseline-aware.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.duplication]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to compare; empty compares every supported file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out, for example tests or vendored code.
+        min_lines:
+          type: integer
+          minimum: 3
+          maximum: 200
+          default: 12
+          description: Smallest number of identical significant lines that counts as a duplicate block.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: duplication_check.py}
+  - id: architecture
+    title: Declared architecture boundaries
+    description: >-
+      Verifies import boundaries the target declares (forbidden dependency directions, ordered
+      layers and import cycles) against the import graph of its Python and TypeScript or
+      JavaScript files. It invents no rules: with nothing declared the result is incomplete.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.architecture]
+    config:
+      version: 1
+      options:
+        forbidden:
+          type: string_list
+          max_items: 64
+          max_length: 512
+          default: []
+          description: 'Rules of the form "from -> to" (each a file, a directory or a glob): no matching file may import a matching file.'
+        layers:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Layer globs from outermost to innermost; a file may import its own layer and layers listed after it.
+        forbid_cycles:
+          type: boolean
+          default: false
+          description: Report import cycles between files.
+        source_roots:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Extra Python import roots, besides the repository root and src.
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs whose imports are checked; empty checks every Python and TypeScript or JavaScript file. Imports of files outside it are still seen.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs whose imports are not checked. Imports of them are still seen.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: architecture_check.py}
+  - id: test_integrity
+    title: Test integrity
+    description: >-
+      Looks for tests that cannot fail or never run, without executing anything: tests with no
+      assertion, empty tests, always-true assertions, swallowed exceptions, unconditional skips,
+      focused tests, an all-skipped suite and test suppression in conftest or the pytest
+      configuration. Findings carry a confidence; a clean result does not show the tests are good.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.test_integrity]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to examine; empty examines every test file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out.
+        assertion_helpers:
+          type: string_list
+          max_items: 32
+          max_length: 64
+          default: []
+          description: Extra words that mark a call as an assertion helper (matched anywhere in the function name, case-insensitively).
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: integrity_check.py}
+  - id: mutation_smoke
+    title: Selective mutation smoke test
+    description: >-
+      Breaks the configured Python modules one small change at a time in a private copy and runs
+      the configured test command against each. A mutant the tests still pass is a finding: that
+      behaviour is not pinned by any test. It runs the target's own tests, so it is off by
+      default and offered only in scheduled and manual runs, inside the host sandbox. The tests
+      must pass on the unmodified code first; each run and the whole check have time limits.
+    category: quality
+    kind: deterministic
+    contexts: [scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.mutation_smoke]
+    config:
+      version: 1
+      options:
+        targets:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative Python files to mutate, normally the few high-risk deterministic modules. Required.
+        test_command:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: 'The test command as an argument list starting with a bare program name on PATH, for example ["python3", "-m", "pytest", "-x", "-q"]. It runs without a shell in a copy of the checkout. Required.'
+        max_mutants:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 20
+          description: Most mutants to test, spread evenly over all candidates.
+        mutant_timeout_s:
+          type: integer
+          minimum: 1
+          maximum: 600
+          default: 60
+          description: Longest time one test run may take; a run that hangs is killed and counts as caught.
+        time_budget_s:
+          type: integer
+          minimum: 10
+          maximum: 3000
+          default: 900
+          description: Total time for all mutant runs; mutants not reached are reported as not run.
+        min_score_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Declared minimum share of mutants the tests must kill; 0 declares none.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 3600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: mutation_check.py}

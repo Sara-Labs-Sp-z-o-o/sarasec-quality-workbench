@@ -12,20 +12,24 @@ non-zero exit with a message (the host reports ``error``). A check never invents
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import select
+import signal
 import stat
 import subprocess
 import sys
 import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, NoReturn
+from typing import IO, Any, NamedTuple, NoReturn
 from xml.parsers import expat
 
 PROTOCOL = 1
@@ -45,6 +49,14 @@ _GLOB_CHARS = frozenset("*?[")
 
 class CheckError(Exception):
     """The check cannot give a trustworthy answer; the host reports ``error``."""
+
+
+class ToolTimeout(CheckError):
+    """A tool ran past its time limit and was killed."""
+
+
+class ToolOverflow(CheckError):
+    """A tool wrote more output than allowed and was killed."""
 
 
 @dataclass
@@ -165,22 +177,170 @@ def _drain(stream: IO[bytes], cap: int, sink: bytearray, over: threading.Event) 
         sink += chunk
 
 
+_POSIX = os.name == "posix"
+_TAG = "SARASEC_TOOL_RUN"
+
+
+class _ExitWatch:
+    """Notice the tool's exit without reaping it.
+
+    A reaped leader frees its PID, and so its process-group ID, for reuse; signalling the group
+    after that could reach an unrelated process. An exited but unreaped (zombie) leader keeps
+    the ID reserved. Linux uses ``waitid(WNOWAIT)`` and macOS a kqueue ``NOTE_EXIT`` event. Where
+    neither exists ``poll()`` reaps the leader and the group is not signalled afterwards. If the
+    macOS watch cannot be set up or breaks, ``failed`` is set and the caller kills the group
+    while the leader is still unreaped.
+    """
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self.proc = proc
+        self.failed: str | None = None
+        self._done = False
+        self._kq: Any = None
+        if _POSIX and sys.platform == "darwin":
+            try:
+                kq = select.kqueue()
+            except OSError as exc:
+                self.failed = f"cannot watch the tool for exit: {exc.strerror}"
+                return
+            event = select.kevent(
+                proc.pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                fflags=select.KQ_NOTE_EXIT,
+            )
+            try:
+                kq.control([event], 0, 0)
+            except ProcessLookupError:
+                kq.close()
+                self._done = True  # already exited, and still unreaped
+            except OSError as exc:
+                kq.close()
+                self.failed = f"cannot watch the tool for exit: {exc.strerror}"
+            else:
+                self._kq = kq
+
+    @property
+    def group_reserved(self) -> bool:
+        return self.proc.returncode is None
+
+    def exited(self) -> bool:
+        if self._done or self.proc.returncode is not None:
+            return True
+        if self._kq is not None:
+            try:
+                fired = bool(self._kq.control(None, 1, 0))
+            except OSError as exc:
+                self.failed = f"lost the tool exit watch: {exc.strerror}"
+                return False
+            if fired:
+                self._done = True
+            return self._done
+        if self.failed is None and _POSIX and hasattr(os, "waitid"):
+            try:
+                options = os.WEXITED | os.WNOHANG | os.WNOWAIT
+                self._done = os.waitid(os.P_PID, self.proc.pid, options) is not None
+                return self._done
+            except ChildProcessError:
+                pass
+        return self.proc.poll() is not None
+
+    def close(self) -> None:
+        if self._kq is not None:
+            self._kq.close()
+            self._kq = None
+
+
+def _kill(watch: _ExitWatch) -> None:
+    """Kill the tool and, where there are process groups, everything it started.
+
+    A descendant that outlives the tool keeps the output pipes open, so the readers would wait
+    for it and the time limit would not hold. This runs after a normal exit too, because the
+    tool's children may still be running then, but only while the leader is unreaped.
+    """
+    proc = watch.proc
+    try:
+        if not _POSIX:
+            if proc.poll() is None:
+                proc.kill()
+        elif watch.group_reserved:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _tagged(token: str) -> list[int]:
+    """Processes that carry ``token`` in their environment, however they were detached.
+
+    Only Linux can answer: ``/proc/<pid>/environ``, which in the host sandbox lists just the
+    private PID namespace. Anywhere else a process that left the tool's group cannot be found
+    reliably, so the answer is an error rather than a guess.
+    """
+    if not (sys.platform.startswith("linux") and os.path.isdir("/proc/self")):
+        raise CheckError("stopping every process a test command started needs Linux (/proc)")
+    needle = f"{_TAG}={token}".encode()
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{name}/environ", "rb") as handle:
+                if needle in handle.read():
+                    found.append(int(name))
+        except OSError:
+            continue  # gone, or not ours to read
+    return found
+
+
+def _contain(token: str) -> None:
+    """Kill every process still carrying ``token``; fail when one cannot be stopped.
+
+    A test command may start a process that leaves the tool's process group (a new session).
+    Left running it could keep changing the workspace while the next mutant is judged.
+    """
+    for _ in range(6):
+        pids = _tagged(token)
+        if not pids:
+            return
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.05)
+    raise CheckError("a process started by the tool could not be stopped")
+
+
 def run_tool(
     argv: list[str],
     *,
     timeout: float = TOOL_TIMEOUT_S,
     max_stdout: int = MAX_TOOL_OUTPUT_BYTES,
     max_stderr: int = MAX_TOOL_STDERR_BYTES,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    contain: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run a tool with a fixed argument list. The host sandbox applies; no shell is involved.
 
     Both output streams are capped while they are read, and the tool is killed the moment either
     cap is exceeded, so a noisy or runaway tool cannot exhaust memory before being rejected.
+    With ``contain`` every process the tool started is also stopped, even one that left its
+    process group, before this returns; where that cannot be done it is an error.
     """
     name = clean(argv[0], 64)
+    token = ""
+    if contain:
+        token = uuid.uuid4().hex
+        _tagged(token)  # fail before starting anything where containment is impossible
+        env = {**(os.environ if env is None else env), _TAG: token}
     try:
         proc = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            env=env,
+            start_new_session=_POSIX,  # its own process group, so descendants can be killed too
         )
     except FileNotFoundError as exc:
         raise CheckError(f"required tool not found: {name}") from exc
@@ -195,10 +355,11 @@ def run_tool(
     ]
     for reader in readers:
         reader.start()
+    watch = _ExitWatch(proc)
     deadline = time.monotonic() + timeout
     timed_out = False
     try:
-        while proc.poll() is None:
+        while not watch.failed and not watch.exited():
             if over.is_set():
                 break
             if time.monotonic() >= deadline:
@@ -206,17 +367,23 @@ def run_tool(
                 break
             over.wait(0.05)
     finally:
-        if proc.poll() is None:
-            proc.kill()
+        _kill(watch)
+        watch.close()
         proc.wait()
-        for reader in readers:
-            reader.join(timeout=5)
-        proc.stdout.close()
-        proc.stderr.close()
+        try:
+            if contain:  # before the readers are joined: a detached holder of the pipes ends here
+                _contain(token)
+        finally:
+            for reader in readers:
+                reader.join(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+    if watch.failed:
+        raise CheckError(f"{name} was stopped: {watch.failed}")
     if over.is_set():
-        raise CheckError(f"{name} produced more output than allowed and was stopped")
+        raise ToolOverflow(f"{name} produced more output than allowed and was stopped")
     if timed_out:
-        raise CheckError(f"{name} timed out after {timeout:g}s")
+        raise ToolTimeout(f"{name} timed out after {timeout:g}s")
     return subprocess.CompletedProcess(argv, proc.returncode, bytes(out), bytes(err))
 
 
@@ -312,6 +479,166 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
 def glob_match(pattern: str, path: str) -> bool:
     """``*`` and ``?`` stay inside a path segment; ``**`` crosses segments."""
     return _glob_regex(pattern.replace("\\", "/")).match(path) is not None
+
+
+# ---- source files ----------------------------------------------------------------------
+
+MAX_SOURCE_FILES = 5000
+MAX_SOURCE_BYTES = 1024 * 1024
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".eggs",
+        ".mypy_cache",
+        ".nox",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        "__pycache__",
+        "node_modules",
+        "site-packages",
+        "venv",
+    }
+)
+
+
+class Skip(NamedTuple):
+    """Something a walk could not examine: a repository-relative path and the reason."""
+
+    path: str
+    reason: str
+
+    def text(self) -> str:
+        return f"{clean(self.path, 120)}: {self.reason}"
+
+
+@dataclass(frozen=True)
+class Walk:
+    """The source files a check will read, and why anything it would have read is missing."""
+
+    files: tuple[str, ...]  # repository-relative POSIX paths, sorted
+    skipped: tuple[Skip, ...]  # files and directories that cannot be analysed
+    truncated: bool  # more than MAX_SOURCE_FILES matched
+
+
+def selected(rel: str, patterns: tuple[str, ...]) -> bool:
+    """A pattern selects a path as a glob, as the path itself, or as a directory containing it."""
+    for pattern in patterns:
+        if glob_match(pattern, rel) or rel == pattern or rel.startswith(pattern.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def _may_contain_selection(rel_dir: str, include: tuple[str, ...]) -> bool:
+    """True when something under this directory can be selected by ``include``."""
+    return not include or any(
+        selected(rel_dir, (p,)) or p.startswith(rel_dir + "/") or _GLOB_CHARS & set(p)
+        for p in include
+    )
+
+
+def walk_source(
+    suffixes: tuple[str, ...],
+    include: Iterable[str] = (),
+    exclude: Iterable[str] = (),
+) -> Walk:
+    """List the checkout's files with the given suffixes, bounded and without following links.
+
+    ``include`` and ``exclude`` are repository-relative paths, directories or globs. Symbolic
+    links, special files, files over ``MAX_SOURCE_BYTES`` and directories that cannot be listed
+    are never read; they are reported in ``skipped`` so a check can say it did not see them
+    instead of reporting full coverage. A directory the target excluded is not reported.
+    """
+    root = os.getcwd()
+    inc = tuple(safe_relative(p) for p in include)
+    exc = tuple(safe_relative(p) for p in exclude)
+    files: list[str] = []
+    skipped: list[Skip] = []
+    truncated = False
+
+    def unreadable(error: OSError) -> None:
+        rel = os.path.relpath(str(error.filename or root), root).replace(os.sep, "/")
+        if not selected(rel, exc):
+            skipped.append(Skip(rel, "directory cannot be listed"))
+
+    for current, dirs, names in os.walk(root, followlinks=False, onerror=unreadable):
+        base = os.path.relpath(current, root).replace(os.sep, "/")
+        kept: list[str] = []
+        for d in sorted(dirs):
+            if d in SKIP_DIRS:
+                continue
+            rel_dir = d if base == "." else f"{base}/{d}"
+            if os.path.islink(os.path.join(current, d)):
+                if not selected(rel_dir, exc) and _may_contain_selection(rel_dir, inc):
+                    skipped.append(Skip(rel_dir, "symbolic link to a directory is not followed"))
+                continue
+            kept.append(d)
+        dirs[:] = kept
+        for name in sorted(names):
+            if not name.endswith(suffixes):
+                continue
+            rel = name if base == "." else f"{base}/{name}"
+            if (inc and not selected(rel, inc)) or selected(rel, exc):
+                continue
+            try:
+                info = os.lstat(os.path.join(current, name))
+            except OSError:
+                skipped.append(Skip(rel, "cannot be read"))
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                skipped.append(Skip(rel, "not a regular file"))
+            elif info.st_size > MAX_SOURCE_BYTES:
+                skipped.append(Skip(rel, "larger than 1 MiB"))
+            elif len(files) >= MAX_SOURCE_FILES:
+                truncated = True
+            else:
+                files.append(rel)
+    return Walk(tuple(sorted(files)), tuple(skipped), truncated)
+
+
+def read_source(rel: str) -> str | None:
+    """The text of a file from :func:`walk_source`, or ``None`` when it is not valid UTF-8."""
+    try:
+        with open(rel, "rb") as handle:
+            data = handle.read(MAX_SOURCE_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > MAX_SOURCE_BYTES:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def scan_result(
+    findings: list[dict[str, Any]],
+    walk: Walk,
+    analyzed: int,
+    unparsed: Iterable[str] = (),
+    *,
+    detail: str = "",
+) -> Result:
+    """Coverage for a scan of source files. Anything not examined makes the result incomplete.
+
+    A check that reads files itself must not report coverage for files it skipped or could not
+    parse: the findings are kept, but coverage is zero with the reason, which the host reads as
+    ``incomplete``. A scan that examined every selected file reports them as the coverage.
+    """
+    problems = [
+        *(s.text() for s in walk.skipped),
+        *(f"{clean(p, 120)}: could not be parsed" for p in unparsed),
+    ]
+    if walk.truncated:
+        problems.append(f"more than {MAX_SOURCE_FILES} files; narrow the paths")
+    if problems:
+        shown = "; ".join(problems[:3])
+        more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
+        return Result(findings, 0, "files", f"not fully analysed: {shown}{more}")
+    return Result(findings, analyzed, "files", detail or f"{analyzed} files analysed")
 
 
 # ---- report artifacts ------------------------------------------------------------------
