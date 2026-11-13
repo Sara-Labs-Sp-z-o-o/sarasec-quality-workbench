@@ -119,6 +119,42 @@ def test_nesting_depth_counts_the_deepest_chain_of_blocks() -> None:
     assert complexity_check.measure(node)[2] == 4
 
 
+def test_an_elif_chain_is_one_level_but_an_else_containing_an_if_is_nested() -> None:
+    chain = fn(
+        """
+        def f(a):
+            if a == 1:
+                return 1
+            elif a == 2:
+                return 2
+            elif a == 3:
+                return 3
+            elif a == 4:
+                return 4
+            elif a == 5:
+                return 5
+            else:
+                return 0
+        """
+    )
+    assert complexity_check.measure(chain) == (6, 13, 1)
+    nested = fn(
+        """
+        def f(a):
+            if a == 1:
+                return 1
+            else:
+                if a == 2:
+                    return 2
+                else:
+                    if a == 3:
+                        return 3
+            return 0
+        """
+    )
+    assert complexity_check.measure(nested)[2] == 3
+
+
 def test_length_includes_decorators() -> None:
     node = fn("@decorator\n@other\ndef f():\n    x = 1\n    return x\n")
     assert complexity_check.measure(node)[1] == 5

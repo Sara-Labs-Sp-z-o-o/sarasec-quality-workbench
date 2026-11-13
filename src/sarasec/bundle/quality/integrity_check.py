@@ -44,9 +44,23 @@ _PY_TEST_FILE = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 _JS_TEST_FILE = re.compile(r"(\.(test|spec)\.[cm]?[jt]sx?$)|(^|/)__tests__/")
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT = re.compile(r"(?m)(^|[^:'\"`])//[^\n]*")
-_JS_TEST = re.compile(r"\b(?:it|test|xit|xtest|fit|ftest)(?:\.(?:only|skip|concurrent))?\s*\(")
-_JS_FOCUS = re.compile(r"\b(?:(?:it|test|describe)\.only|fit|ftest|fdescribe)\s*\(")
-_JS_SKIP = re.compile(r"\b(?:(?:it|test|describe)\.skip|xit|xtest|xdescribe)\s*\(")
+# A call counts only as a bare name or `it.only`-style member, never as a method of something
+# else (`model.fit(...)`, `pattern.test(x)`), and the x/f prefixed names only when the first
+# argument is a string or template literal, as a test title is.
+_NOT_MEMBER = r"(?<![.\w$])"
+_TITLE = r"\s*\(\s*['\"`]"
+_JS_TEST = re.compile(
+    _NOT_MEMBER
+    + r"(?:(?:it|test)(?:\.(?:only|skip|concurrent))?\s*\(|(?:xit|xtest|fit|ftest)"
+    + _TITLE
+    + ")"
+)
+_JS_FOCUS = re.compile(
+    _NOT_MEMBER + r"(?:(?:it|test|describe)\.only\s*\(|(?:fit|ftest|fdescribe)" + _TITLE + ")"
+)
+_JS_SKIP = re.compile(
+    _NOT_MEMBER + r"(?:(?:it|test|describe)\.skip\s*\(|(?:xit|xtest|xdescribe)" + _TITLE + ")"
+)
 _JS_ASSERT = re.compile(
     r"\bexpect\s*[(.]|\bassert\b|\.should\b|\bexpectTypeOf\b|\bt\.(?:is|true|false|deepEqual|throws)\b"
 )

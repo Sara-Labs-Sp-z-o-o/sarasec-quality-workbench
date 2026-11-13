@@ -72,7 +72,19 @@ def measure(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int, int]:
         block = isinstance(node, _BLOCKS) or (_TRY_STAR is not None and isinstance(node, _TRY_STAR))
         inner = depth + 1 if block else depth
         deepest = max(deepest, inner)
-        stack.extend((child, inner) for child in ast.iter_child_nodes(node))
+        # `elif` is an `if` inside the parent's `else` in the tree, but it is not nested: an
+        # if/elif chain stays at one level. A real `else:` containing an `if` is indented deeper.
+        chained = (
+            node.orelse[0]
+            if isinstance(node, ast.If)
+            and len(node.orelse) == 1
+            and isinstance(node.orelse[0], ast.If)
+            and node.orelse[0].col_offset == node.col_offset
+            else None
+        )
+        stack.extend(
+            (child, depth if child is chained else inner) for child in ast.iter_child_nodes(node)
+        )
     first = min([fn.lineno, *(d.lineno for d in fn.decorator_list)])
     return complexity, (fn.end_lineno or fn.lineno) - first + 1, deepest
 

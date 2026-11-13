@@ -216,6 +216,21 @@ def test_javascript_tests_without_any_assertion_are_flagged_once_per_file() -> N
     assert js("test('a', () => { assert.equal(1, 1); });\n")[1] == []
 
 
+def test_methods_named_like_test_helpers_are_not_tests() -> None:
+    tally, found = js(
+        """
+        const history = await model.fit(xs, ys);
+        const ok = /a/.test(name);
+        function fit(x) { return x; }
+        fit(1);
+        it('real', () => { expect(history).toBeTruthy(); });
+        fit('focused', () => { expect(1).toBe(1); });
+        """
+    )
+    assert tally.tests == 2
+    assert found == [("focused-test", 7)]
+
+
 def test_commented_out_javascript_tests_do_not_count() -> None:
     tally, found = js("// it.only('a', () => {});\n/* test('b', () => {}); */\n")
     assert found == [] and tally.tests == 0
