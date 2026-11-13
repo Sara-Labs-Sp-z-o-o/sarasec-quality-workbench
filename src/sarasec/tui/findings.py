@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 from pydantic import ValidationError
+from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -69,6 +70,25 @@ def render_modules(modules: tuple[ModuleResult, ...]) -> Text:
         if module.reason:
             text.append(f"  {clean(module.reason)}\n", style="yellow")
     return text
+
+
+def finding_column_widths(findings: list[tuple[str, Finding]]) -> tuple[int, int, int, int]:
+    """Use the same column widths for every finding on a page."""
+    severity = max(8, *(Text(f.severity.value).cell_len for _, f in findings))
+    relation = max(8, *(Text(f.baseline_relation.value).cell_len for _, f in findings))
+    rule = min(14, max(4, *(Text(clean(f.rule_id)).cell_len for _, f in findings)))
+    path = min(24, max(8, *(Text(location(f)).cell_len for _, f in findings)))
+    return severity, relation, rule, path
+
+
+def finding_table(widths: tuple[int, int, int, int], *cells: Text) -> Table:
+    """Keep cells aligned and wrap long rule IDs and paths without dropping data."""
+    table = Table.grid(padding=(0, 1), pad_edge=False, expand=True)
+    for width in widths:
+        table.add_column(width=width, overflow="fold")
+    table.add_column(ratio=1, min_width=8, overflow="fold")
+    table.add_row(*cells)
+    return table
 
 
 def clean_block(value: str | None) -> str:
@@ -232,6 +252,7 @@ class ResultsScreen(Screen[None]):
     #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
     #findings-list { height: 1fr; min-height: 5; border: solid $primary; }
     #findings-search { height: 3; }
+    #findings-columns { height: auto; padding: 0 1; }
     """
 
     def __init__(self, record: RunRecord) -> None:
@@ -300,6 +321,7 @@ class ResultsScreen(Screen[None]):
             yield Input(
                 placeholder="Search findings · Enter applies · empty clears", id="findings-search"
             )
+            yield Static("", id="findings-columns", markup=False)
             yield ListView(id="findings-list")
         yield Footer()
 
@@ -326,17 +348,34 @@ class ResultsScreen(Screen[None]):
             )
         listing.display = bool(self.findings)
         items: list[ListItem] = []
-        for _module, finding in self.findings:
-            line = Text()
-            color = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "cyan"}.get(
-                finding.severity.value, "dim"
+        columns = self.query_one("#findings-columns", Static)
+        columns.display = bool(self.findings)
+        if self.findings:
+            widths = finding_column_widths(self.findings)
+            columns.update(
+                finding_table(
+                    widths,
+                    *(
+                        Text(name, style="dim")
+                        for name in ("SEVERITY", "BASELINE", "RULE", "LOCATION", "MESSAGE")
+                    ),
+                )
             )
-            line.append(clean(finding.severity.value).upper(), style=color)
-            line.append(
-                f"  |  {clean(finding.baseline_relation.value)}  |  "
-                f"{clean(finding.rule_id)}  |  {location(finding)}  |  {clean(finding.message)}"
-            )
-            items.append(ListItem(Label(line, markup=False)))
+            for _module, finding in self.findings:
+                color = {
+                    "critical": "bold red",
+                    "high": "red",
+                    "medium": "yellow",
+                    "low": "cyan",
+                }.get(finding.severity.value, "dim")
+                cells = (
+                    Text(clean(finding.severity.value).upper(), style=color),
+                    Text(clean(finding.baseline_relation.value)),
+                    Text(clean(finding.rule_id)),
+                    Text(location(finding)),
+                    Text(clean(finding.message)),
+                )
+                items.append(ListItem(Static(finding_table(widths, *cells), markup=False)))
         if items:
             await listing.extend(items)
             listing.index = 0

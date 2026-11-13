@@ -257,3 +257,54 @@ async def test_cancel_search_keeps_selection_and_filter(tmp_path: Path) -> None:
         assert app.focused is screen.query_one("#findings-list", ListView)
         await pilot.press("enter")
         assert isinstance(app.screen, FindingScreen)
+
+
+def test_finding_columns_align_and_wrap_without_losing_values() -> None:
+    from io import StringIO
+
+    from rich.console import Console
+    from rich.text import Text
+
+    from sarasec.tui.findings import finding_column_widths, finding_table, location
+
+    first = finding(fp="a", rule="A", path="x.py", message="first")
+    second = finding(fp="b", rule="A-VERY-LONG-RULE-IDENTIFIER", path="src/long-file-name.py")
+    widths = finding_column_widths([("one", first), ("two", second)])
+    out = StringIO()
+    console = Console(file=out, width=80, color_system=None)
+    console.print(
+        finding_table(
+            widths, *(Text(s) for s in ("SEVERITY", "BASELINE", "RULE", "LOCATION", "MESSAGE"))
+        )
+    )
+    for item in (first, second):
+        console.print(
+            finding_table(
+                widths,
+                *(
+                    Text(s)
+                    for s in (
+                        item.severity.value.upper(),
+                        item.baseline_relation.value,
+                        item.rule_id,
+                        location(item),
+                        item.message,
+                    )
+                ),
+            )
+        )
+    lines = out.getvalue().splitlines()
+    assert lines[0].index("BASELINE") == lines[1].index("unclassified")
+    assert lines[0].index("RULE") == lines[1].index("A")
+    assert lines[0].index("LOCATION") == lines[1].index("x.py")
+    assert "A-VERY-LONG-" in out.getvalue() and "IDENTIFIER" in out.getvalue()
+
+
+async def test_target_details_do_not_repeat_footer_shortcuts(tmp_path: Path) -> None:
+    app, _store = app_with_target(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter")
+        selection = str(app.query_one("#selection", Static).render())
+        assert "demo-app" in selection
+        assert "M: modules" not in selection and "P: plan" not in selection
+        assert "H: history" not in selection
