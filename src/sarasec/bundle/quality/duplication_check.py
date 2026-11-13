@@ -38,12 +38,30 @@ _GENERATED = re.compile(r"@generated|do not edit|code generated|auto-?generated"
 Location = tuple[int, int]  # (file index, index of the first significant line)
 
 
+_PY_LIST_OPEN = re.compile(r"^(?:from\s+\S+\s+)?import\b[^#]*\(\s*(?:#.*)?$")
+_JS_LIST_OPEN = re.compile(r"^(?:import|export)\b[^;(]*\{\s*(?://.*)?$")
+_LIST_CLOSE = re.compile(r"\)|\}\s*(?:from\b|;|$)")
+
+
 def significant(source: str) -> list[tuple[int, str]]:
-    """(line number, normalised text) of every line that can be part of a duplicate block."""
+    """(line number, normalised text) of every line that can be part of a duplicate block.
+
+    A multi-line import list (``from a import (`` ... ``)``, ``import {`` ... ``} from``) is
+    skipped as a whole, so an identical list of names is no more a duplicate than one import.
+    """
     lines: list[tuple[int, str]] = []
+    inside_list = False
     for number, raw in enumerate(source.splitlines(), 1):
         text = " ".join(raw.split())
+        if inside_list:
+            inside_list = not _LIST_CLOSE.search(text)
+            continue
         if not text or text.startswith(_COMMENT) or _NO_WORDS.match(text) or _IMPORT.match(text):
+            if _PY_LIST_OPEN.match(text) or _JS_LIST_OPEN.match(text):
+                inside_list = True
+            continue
+        if _PY_LIST_OPEN.match(text) or _JS_LIST_OPEN.match(text):
+            inside_list = True
             continue
         lines.append((number, text))
     return lines
@@ -112,11 +130,20 @@ def _same(files: list[list[tuple[int, str]]], a: Location, b: Location, width: i
 
 
 def drop_contained(found: dict[tuple[int, int, int], list[Location]]) -> list[tuple[int, int, int]]:
-    """Keep the longest block where one lies inside another in the same file."""
+    """Keep the longest block where one lies inside another in the same file.
+
+    A shorter block is kept all the same when it has a partner file that the longer one lacks,
+    since dropping it would hide that copy.
+    """
     kept: list[tuple[int, int, int]] = []
     for key in sorted(found, key=lambda k: (k[0], -k[2], k[1])):
         fi, start, length = key
-        if not any(k[0] == fi and k[1] <= start and start + length <= k[1] + k[2] for k in kept):
+        partners = {pf for pf, _ in found[key]}
+        covering = [
+            k for k in kept if k[0] == fi and k[1] <= start and start + length <= k[1] + k[2]
+        ]
+        known = {pf for k in covering for pf, _ in found[k]}
+        if not covering or not partners <= known:
             kept.append(key)
     return sorted(kept)
 
@@ -139,6 +166,8 @@ def run(config: dict[str, Any]) -> Result:
         else:
             lines = significant(source)
             total += len(lines)
+            if total > MAX_LINES:
+                raise CheckError(f"more than {MAX_LINES} lines to compare; narrow the paths")
             names.append(rel)
             files.append(lines)
     if not walk.files:
