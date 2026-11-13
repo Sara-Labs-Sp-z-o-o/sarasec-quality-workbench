@@ -245,7 +245,8 @@ async def test_cancel_search_keeps_selection_and_filter(tmp_path: Path) -> None:
         assert isinstance(app.screen, ResultsScreen)
         screen = app.screen
         field = screen.query_one("#findings-search", Input)
-        field.value = "unfinished"
+        await pilot.press("q", "p", "left_square_bracket")
+        assert field.value == "qp["
         await pilot.press("escape")
         assert app.screen is screen and not field.display
         assert screen.search_query == "" and len(screen.findings) == 1
