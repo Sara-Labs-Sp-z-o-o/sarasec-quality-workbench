@@ -12,16 +12,19 @@ non-zero exit with a message (the host reports ``error``). A check never invents
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import select
 import signal
 import stat
 import subprocess
 import sys
 import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -175,22 +178,135 @@ def _drain(stream: IO[bytes], cap: int, sink: bytearray, over: threading.Event) 
 
 
 _POSIX = os.name == "posix"
+_TAG = "SARASEC_TOOL_RUN"
 
 
-def _kill(proc: subprocess.Popen[bytes]) -> None:
+class _ExitWatch:
+    """Notice the tool's exit without reaping it.
+
+    A reaped leader frees its PID, and so its process-group ID, for reuse; signalling the group
+    after that could reach an unrelated process. An exited but unreaped (zombie) leader keeps
+    the ID reserved. Linux uses ``waitid(WNOWAIT)`` and macOS a kqueue ``NOTE_EXIT`` event. Where
+    neither exists ``poll()`` reaps the leader and the group is not signalled afterwards. If the
+    macOS watch cannot be set up or breaks, ``failed`` is set and the caller kills the group
+    while the leader is still unreaped.
+    """
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        self.proc = proc
+        self.failed: str | None = None
+        self._done = False
+        self._kq: Any = None
+        if _POSIX and sys.platform == "darwin":
+            try:
+                kq = select.kqueue()
+            except OSError as exc:
+                self.failed = f"cannot watch the tool for exit: {exc.strerror}"
+                return
+            event = select.kevent(
+                proc.pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                fflags=select.KQ_NOTE_EXIT,
+            )
+            try:
+                kq.control([event], 0, 0)
+            except ProcessLookupError:
+                kq.close()
+                self._done = True  # already exited, and still unreaped
+            except OSError as exc:
+                kq.close()
+                self.failed = f"cannot watch the tool for exit: {exc.strerror}"
+            else:
+                self._kq = kq
+
+    @property
+    def group_reserved(self) -> bool:
+        return self.proc.returncode is None
+
+    def exited(self) -> bool:
+        if self._done or self.proc.returncode is not None:
+            return True
+        if self._kq is not None:
+            try:
+                fired = bool(self._kq.control(None, 1, 0))
+            except OSError as exc:
+                self.failed = f"lost the tool exit watch: {exc.strerror}"
+                return False
+            if fired:
+                self._done = True
+            return self._done
+        if self.failed is None and _POSIX and hasattr(os, "waitid"):
+            try:
+                options = os.WEXITED | os.WNOHANG | os.WNOWAIT
+                self._done = os.waitid(os.P_PID, self.proc.pid, options) is not None
+                return self._done
+            except ChildProcessError:
+                pass
+        return self.proc.poll() is not None
+
+    def close(self) -> None:
+        if self._kq is not None:
+            self._kq.close()
+            self._kq = None
+
+
+def _kill(watch: _ExitWatch) -> None:
     """Kill the tool and, where there are process groups, everything it started.
 
     A descendant that outlives the tool keeps the output pipes open, so the readers would wait
     for it and the time limit would not hold. This runs after a normal exit too, because the
-    tool's children may still be running then.
+    tool's children may still be running then, but only while the leader is unreaped.
     """
+    proc = watch.proc
     try:
-        if _POSIX:
+        if not _POSIX:
+            if proc.poll() is None:
+                proc.kill()
+        elif watch.group_reserved:
             os.killpg(proc.pid, signal.SIGKILL)
-        elif proc.poll() is None:
-            proc.kill()
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def _tagged(token: str) -> list[int]:
+    """Processes that carry ``token`` in their environment, however they were detached.
+
+    Only Linux can answer: ``/proc/<pid>/environ``, which in the host sandbox lists just the
+    private PID namespace. Anywhere else a process that left the tool's group cannot be found
+    reliably, so the answer is an error rather than a guess.
+    """
+    if not (sys.platform.startswith("linux") and os.path.isdir("/proc/self")):
+        raise CheckError("stopping every process a test command started needs Linux (/proc)")
+    needle = f"{_TAG}={token}".encode()
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{name}/environ", "rb") as handle:
+                if needle in handle.read():
+                    found.append(int(name))
+        except OSError:
+            continue  # gone, or not ours to read
+    return found
+
+
+def _contain(token: str) -> None:
+    """Kill every process still carrying ``token``; fail when one cannot be stopped.
+
+    A test command may start a process that leaves the tool's process group (a new session).
+    Left running it could keep changing the workspace while the next mutant is judged.
+    """
+    for _ in range(6):
+        pids = _tagged(token)
+        if not pids:
+            return
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.05)
+    raise CheckError("a process started by the tool could not be stopped")
 
 
 def run_tool(
@@ -201,13 +317,21 @@ def run_tool(
     max_stderr: int = MAX_TOOL_STDERR_BYTES,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
+    contain: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run a tool with a fixed argument list. The host sandbox applies; no shell is involved.
 
     Both output streams are capped while they are read, and the tool is killed the moment either
     cap is exceeded, so a noisy or runaway tool cannot exhaust memory before being rejected.
+    With ``contain`` every process the tool started is also stopped, even one that left its
+    process group, before this returns; where that cannot be done it is an error.
     """
     name = clean(argv[0], 64)
+    token = ""
+    if contain:
+        token = uuid.uuid4().hex
+        _tagged(token)  # fail before starting anything where containment is impossible
+        env = {**(os.environ if env is None else env), _TAG: token}
     try:
         proc = subprocess.Popen(
             argv,
@@ -231,10 +355,11 @@ def run_tool(
     ]
     for reader in readers:
         reader.start()
+    watch = _ExitWatch(proc)
     deadline = time.monotonic() + timeout
     timed_out = False
     try:
-        while proc.poll() is None:
+        while not watch.failed and not watch.exited():
             if over.is_set():
                 break
             if time.monotonic() >= deadline:
@@ -242,12 +367,19 @@ def run_tool(
                 break
             over.wait(0.05)
     finally:
-        _kill(proc)
+        _kill(watch)
+        watch.close()
         proc.wait()
-        for reader in readers:
-            reader.join(timeout=5)
-        proc.stdout.close()
-        proc.stderr.close()
+        try:
+            if contain:  # before the readers are joined: a detached holder of the pipes ends here
+                _contain(token)
+        finally:
+            for reader in readers:
+                reader.join(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+    if watch.failed:
+        raise CheckError(f"{name} was stopped: {watch.failed}")
     if over.is_set():
         raise ToolOverflow(f"{name} produced more output than allowed and was stopped")
     if timed_out:

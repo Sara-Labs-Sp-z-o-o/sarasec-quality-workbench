@@ -21,7 +21,13 @@ from sarasec.findings.models import ModuleResult, ModuleStatus
 POSIX = pytest.mark.skipif(
     sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
 )
-NEEDS_PYTHON3 = pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
+LINUX = sys.platform.startswith("linux")
+# Running the tests of a target needs every process they start to be found and stopped, which
+# only Linux can do (see _bundle._tagged); elsewhere the check refuses, tested separately.
+NEEDS_PYTHON3 = pytest.mark.skipif(
+    shutil.which("python3") is None or not LINUX,
+    reason="needs python3 on PATH and Linux process containment",
+)
 
 
 def src(text: str) -> str:
@@ -489,3 +495,14 @@ def test_the_check_is_not_offered_in_a_local_or_pull_request_run(
         assert module_of(record).status is not ModuleStatus.FINDINGS
         assert not module_of(record).findings
         assert module_of(record).status in (ModuleStatus.SKIPPED, ModuleStatus.NOT_APPLICABLE)
+
+
+@POSIX
+@pytest.mark.skipif(LINUX, reason="Linux can contain test processes")
+@pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
+def test_where_processes_cannot_be_contained_the_check_refuses_instead_of_guessing(
+    tmp_path: Path, repo: Path
+) -> None:
+    result = mutation(tmp_path, repo)
+    assert result.status is ModuleStatus.ERROR
+    assert result.reason is not None and "needs Linux" in result.reason

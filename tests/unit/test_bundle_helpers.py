@@ -485,3 +485,68 @@ def test_run_tool_timeout_also_kills_what_the_tool_started() -> None:
         _bundle.run_tool([sys.executable, "-c", code], timeout=1)
     assert time.monotonic() - started < 10
     assert subprocess.run(["pgrep", "-f", marker], capture_output=True).stdout.split() == []
+
+
+LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="process containment needs Linux /proc"
+)
+
+
+@LINUX_ONLY
+def test_contain_stops_a_descendant_that_left_the_process_group(tmp_path: Path) -> None:
+    """A child in its own session is outside the group kill; the environment tag still finds it."""
+    marker = tmp_path / "survived"
+    child = f"import time,pathlib;time.sleep(1.5);pathlib.Path({str(marker)!r}).write_text('x')"
+    code = (
+        "import subprocess,sys;"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],start_new_session=True);"
+        "print('done')"
+    )
+    done = _bundle.run_tool([sys.executable, "-c", code], timeout=20, contain=True)
+    assert done.stdout.strip() == b"done"
+    time.sleep(2.5)
+    assert not marker.exists(), "the detached descendant kept running"
+
+
+@LINUX_ONLY
+def test_contain_also_stops_a_detached_descendant_after_a_timeout(tmp_path: Path) -> None:
+    marker = tmp_path / "survived"
+    child = f"import time,pathlib;time.sleep(1.5);pathlib.Path({str(marker)!r}).write_text('x')"
+    code = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],start_new_session=True);"
+        "time.sleep(30)"
+    )
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool([sys.executable, "-c", code], timeout=1, contain=True)
+    time.sleep(2.5)
+    assert not marker.exists()
+
+
+def test_contain_is_an_error_where_detached_processes_cannot_be_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(CheckError, match="needs Linux"):
+        _bundle.run_tool([sys.executable, "-c", "pass"], contain=True)
+
+
+@pytest.mark.skipif(
+    not (sys.platform.startswith("linux") or sys.platform == "darwin"),
+    reason="the exit watch exists on Linux and macOS",
+)
+def test_the_group_is_signalled_only_while_the_leader_is_unreaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reaped leader frees its PID and group ID, so the group must be signalled before that."""
+    seen: list[int | None] = []
+    original = _bundle._kill
+
+    def spy(watch: _bundle._ExitWatch) -> None:
+        seen.append(watch.proc.returncode)
+        original(watch)
+
+    monkeypatch.setattr(_bundle, "_kill", spy)
+    done = _bundle.run_tool([sys.executable, "-c", "print('quick')"], timeout=20)
+    assert done.stdout.strip() == b"quick" and done.returncode == 0
+    assert seen == [None], "the leader was reaped before the group was signalled"

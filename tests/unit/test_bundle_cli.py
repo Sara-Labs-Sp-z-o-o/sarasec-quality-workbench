@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -292,6 +293,9 @@ def test_cli_run_of_the_structural_checks_inside_the_sandbox(tmp_path: Path) -> 
 
 @needs_sandbox
 @pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="test process containment needs Linux"
+)
 def test_cli_run_of_mutation_smoke_is_confined_to_the_workspace(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)

@@ -348,7 +348,7 @@ def run_tests(
     the tests, so the two are never confused.
     """
     try:
-        done = _bundle.run_tool(command, cwd=str(cwd), timeout=timeout, env=env)
+        done = _bundle.run_tool(command, cwd=str(cwd), timeout=timeout, env=env, contain=True)
     except ToolTimeout:
         return TIMEOUT
     except ToolOverflow:
