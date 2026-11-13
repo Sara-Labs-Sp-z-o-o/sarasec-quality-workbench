@@ -57,6 +57,8 @@ class WorkbenchApp(App[None]):
         Binding("p", "plan", "Plan"),
         Binding("r", "run", "Run"),
         Binding("h", "history", "History"),
+        Binding("down", "focus_run", show=False, priority=True),
+        Binding("up", "focus_profile", show=False, priority=True),
     ]
     CSS = """
     Screen { layout: vertical; }
@@ -100,7 +102,7 @@ class WorkbenchApp(App[None]):
                 id="selection",
                 markup=False,
             )
-            yield Button("Run selected target", variant="primary", id="run-target", disabled=True)
+            yield Button("Run selected target", id="run-target", disabled=True)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -155,6 +157,21 @@ class WorkbenchApp(App[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "run-target":
             self.action_run()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        profile = self.query_one("#profile", Select)
+        run_button = self.query_one("#run-target", Button)
+        if action == "focus_run":
+            return self.focused is profile and not profile.expanded and not run_button.disabled
+        if action == "focus_profile":
+            return self.focused is run_button and not run_button.disabled
+        return True
+
+    def action_focus_run(self) -> None:
+        self.query_one("#run-target", Button).focus()
+
+    def action_focus_profile(self) -> None:
+        self.query_one("#profile", Select).focus()
 
     def action_modules(self) -> None:
         loaded = self._selected_manifest("modules")

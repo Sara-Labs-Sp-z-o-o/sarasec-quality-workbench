@@ -246,7 +246,7 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
 async def test_main_screen_runs_selected_target_without_opening_plan_preview(
     tmp_path: Path,
 ) -> None:
-    from textual.widgets import Button
+    from textual.widgets import Button, Select
 
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
@@ -262,7 +262,21 @@ async def test_main_screen_runs_selected_target_without_opening_plan_preview(
     async with app.run_test(size=(100, 24)) as pilot:
         await pilot.press("down", "enter")
         run_button = app.query_one("#run-target", Button)
+        profile = app.query_one("#profile", Select)
         assert not run_button.disabled
+        assert run_button.variant == "default"
+        assert profile.has_focus and not profile.expanded
+        await pilot.press("down")
+        assert run_button.has_focus and not profile.expanded
+        await pilot.press("up")
+        assert profile.has_focus
+        await pilot.press("enter")
+        await pilot.pause()
+        assert profile.expanded
+        await pilot.press("escape")
+        await pilot.press("down", "enter")
+        assert isinstance(app.screen, RunScreen)
+        await pilot.press("escape")
         await pilot.press("r")
         assert isinstance(app.screen, RunScreen)
         await pilot.press("escape")
