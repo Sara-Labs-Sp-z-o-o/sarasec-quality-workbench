@@ -446,3 +446,40 @@ checks:
     resources: {timeout_s: 3600, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: mutation_check.py}
+  - id: performance_budget
+    title: Performance budgets (Lighthouse and benchmark reports)
+    description: >-
+      Judges Lighthouse JSON and pytest-benchmark JSON from the target's CI against budgets the
+      target declares. Runs of one metric are reduced to their median, reports from different
+      environments are never mixed, and a budget with no measurement is not a pass.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.performance_budget]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of Lighthouse or pytest-benchmark JSON reports.
+        budgets:
+          type: string_list
+          max_items: 64
+          max_length: 256
+          default: []
+          description: "Budgets such as 'largest-contentful-paint <= 2500', 'performance-score >= 90' or 'bench:tests/test_a.py::test_x <= 0.002'."
+        form_factor:
+          type: enum
+          choices: [any, mobile, desktop]
+          default: any
+          description: Lighthouse form factor the budgets apply to; reports of the other one are excluded.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: performance_budget_check.py}
