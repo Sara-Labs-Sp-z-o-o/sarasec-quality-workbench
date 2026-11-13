@@ -17,7 +17,9 @@ do, so it is bounded and contained:
   contains the tests). The tests
   must pass on the unmodified copy first; if not, nothing is learned and the result is
   incomplete. Each mutant run has a timeout (a mutant that hangs is killed, which counts as
-  caught), and the whole run has a time budget.
+  caught), and the whole run has a time budget. A selected mutant that was not run, could not
+  be generated or was not judged (the tests flooded their output) makes the result incomplete,
+  with the findings and the score so far kept.
 * Mutants are chosen deterministically: every site is numbered in source order and the selection
   spreads evenly across them, so a rerun with the same code tests the same mutants.
 
@@ -332,14 +334,25 @@ def normalise(source: str) -> str:
     return ast.unparse(ast.parse(source)) + "\n"
 
 
+TIMEOUT = "timeout"
+OVERFLOW = "overflow"
+
+
 def run_tests(
     command: list[str], cwd: Path, timeout: float, env: dict[str, str] | None = None
-) -> int | None:
-    """Exit status of the test command, or ``None`` when it timed out or flooded its output."""
+) -> int | str:
+    """Exit status of the test command, ``TIMEOUT`` when it ran too long or ``OVERFLOW`` when it
+    wrote more output than allowed.
+
+    A hang is a documented way for a mutant to be caught; a flood of output proves nothing about
+    the tests, so the two are never confused.
+    """
     try:
         done = _bundle.run_tool(command, cwd=str(cwd), timeout=timeout, env=env)
-    except (ToolTimeout, ToolOverflow):
-        return None
+    except ToolTimeout:
+        return TIMEOUT
+    except ToolOverflow:
+        return OVERFLOW
     return done.returncode
 
 
@@ -367,7 +380,7 @@ def run(config: dict[str, Any]) -> Result:
 
     started = clock()
     findings: list[dict[str, Any]] = []
-    killed = survived = timed_out = unbuildable = not_run = 0
+    killed = survived = timed_out = unbuildable = not_run = flooded = 0
     with tempfile.TemporaryDirectory(dir=workspace(), prefix="mutation-") as tmp:
         copy = Path(tmp) / "work"
         copy.mkdir()
@@ -385,11 +398,10 @@ def run(config: dict[str, Any]) -> Result:
         baseline_started = clock()
         status = run_tests(command, copy, float(min(per_mutant, budget)), env)
         if status != 0:
-            reason = (
-                f"did not finish within mutant_timeout_s ({per_mutant}s)"
-                if status is None
-                else f"exited with {status}"
-            )
+            reason = {
+                TIMEOUT: f"did not finish within mutant_timeout_s ({per_mutant}s)",
+                OVERFLOW: "wrote more output than the check allows",
+            }.get(str(status), f"exited with {status}")
             return Result(
                 [],
                 0,
@@ -429,18 +441,23 @@ def run(config: dict[str, Any]) -> Result:
                         confidence="medium",
                     )
                 )
+            elif outcome == OVERFLOW:
+                flooded += 1
             else:
                 killed += 1
-                timed_out += outcome is None
+                timed_out += outcome == TIMEOUT
     tested = killed + survived
     score = (100 * killed) // tested if tested else 0
     detail = f"{killed} of {tested} mutants killed ({score}%)"
     if timed_out:
         detail += f", {timed_out} of them by timeout"
+    gaps = []
     if not_run:
-        detail += f"; {not_run} selected not run (time budget)"
+        gaps.append(f"{not_run} selected not run (time budget)")
+    if flooded:
+        gaps.append(f"{flooded} not judged (the tests wrote more output than allowed)")
     if unbuildable:
-        detail += f"; {unbuildable} could not be generated"
+        gaps.append(f"{unbuildable} could not be generated")
     if minimum and tested and score < minimum:
         findings.append(
             _bundle.finding(
@@ -452,6 +469,10 @@ def run(config: dict[str, Any]) -> Result:
                 guidance="Add tests for the surviving mutants.",
             )
         )
+    if gaps:
+        # Findings and the score so far are kept, but coverage is zero with the reason, which
+        # the host reads as incomplete: a partly run selection is never a pass.
+        return Result(findings, 0, "mutants", f"not fully analysed: {detail}; " + "; ".join(gaps))
     return Result(findings, tested, "mutants", detail)
 
 

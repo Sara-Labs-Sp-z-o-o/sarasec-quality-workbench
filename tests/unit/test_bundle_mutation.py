@@ -363,13 +363,13 @@ def test_a_baseline_slower_than_the_mutant_timeout_is_incomplete_not_a_mass_kill
     assert not result.findings
 
 
-def test_the_budget_is_checked_before_each_mutant_and_the_rest_is_reported(
+def test_a_selection_cut_short_by_the_budget_is_incomplete_with_results_kept(
     tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = [0.0]
     calls: list[float] = []
 
-    def fake_tests(command: list[str], cwd: Path, timeout: float, env: Any = None) -> int | None:
+    def fake_tests(command: list[str], cwd: Path, timeout: float, env: Any = None) -> int | str:
         calls.append(timeout)
         now[0] += 5.0
         return 1 if len(calls) > 1 else 0
@@ -380,16 +380,42 @@ def test_the_budget_is_checked_before_each_mutant_and_the_rest_is_reported(
     monkeypatch.setattr(mc, "run_tests", fake_tests)
     result = mc.run(settings(time_budget_s=30, mutant_timeout_s=20))
     # baseline 5s, so the mutant timeout is 15s; a mutant starts while elapsed + 15 <= 30
-    assert result.analyzed == 3
-    assert result.detail is not None and result.detail.startswith("3 of 3 mutants killed (100%)")
-    assert "5 selected not run (time budget)" in result.detail
     assert calls[1:] == [15.0, 15.0, 15.0]
+    assert result.analyzed == 0, "zero coverage with a reason is what the host reads as incomplete"
+    assert result.detail is not None and result.detail.startswith("not fully analysed: ")
+    assert "3 of 3 mutants killed (100%)" in result.detail
+    assert "5 selected not run (time budget)" in result.detail
+
+
+def test_output_overflow_is_not_a_caught_mutant(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcomes = iter([0, mc.OVERFLOW, 1, *[1] * 6])
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(mc, "run_tests", lambda *a, **k: next(outcomes))
+    result = mc.run(settings())
+    assert result.analyzed == 0
+    assert result.detail is not None
+    assert "7 of 7 mutants killed (100%)" in result.detail
+    assert "1 not judged (the tests wrote more output than allowed)" in result.detail
+
+
+def test_a_baseline_that_floods_its_output_is_incomplete(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(mc, "run_tests", lambda *a, **k: mc.OVERFLOW)
+    result = mc.run(settings())
+    assert result.analyzed == 0 and result.detail is not None
+    assert "wrote more output than the check allows" in result.detail
 
 
 def test_a_timed_out_mutant_is_named_in_the_detail(
     tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    outcomes = iter([0] + [None] * 8)
+    outcomes = iter([0] + [mc.TIMEOUT] * 8)
     monkeypatch.chdir(repo)
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.setattr(mc, "run_tests", lambda *a, **k: next(outcomes))
