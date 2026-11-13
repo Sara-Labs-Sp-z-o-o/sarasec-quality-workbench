@@ -385,8 +385,8 @@ class ResultsScreen(Screen[None]):
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        search = self.query_one("#findings-search", Input)
-        editing = search.has_focus
+        focused = self.focused
+        editing = isinstance(focused, Input) and focused.id == "findings-search"
         if action == "open_finding":
             return bool(self.findings) and not editing
         if action == "search_findings":

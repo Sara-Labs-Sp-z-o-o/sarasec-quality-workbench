@@ -308,3 +308,10 @@ async def test_target_details_do_not_repeat_footer_shortcuts(tmp_path: Path) -> 
         assert "demo-app" in selection
         assert "M: modules" not in selection and "P: plan" not in selection
         assert "H: history" not in selection
+
+
+def test_results_actions_are_safe_before_screen_mount() -> None:
+    screen = ResultsScreen(record(module(findings=(finding(),))))
+    assert screen.check_action("search_findings", ()) is True
+    assert screen.check_action("open_finding", ()) is False
+    assert screen.check_action("next_page", ()) is False
