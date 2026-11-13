@@ -192,3 +192,56 @@ checks:
     resources: {timeout_s: 60, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: coverage_check.py}
+  - id: complexity
+    title: Function complexity limits
+    description: >-
+      Measures every Python function's cyclomatic complexity, length and nesting depth from its
+      syntax tree against per-target limits. Severity rises with the overshoot, so a function
+      that becomes much worse is a regression against the baseline.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.complexity]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to measure; empty measures every Python file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out, for example generated code.
+        max_cyclomatic:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 10
+          description: Largest accepted cyclomatic complexity of one function.
+        max_function_lines:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          default: 80
+          description: Largest accepted function length in lines.
+        max_nesting:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 4
+          description: Deepest accepted nesting of blocks inside one function.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: complexity_check.py}

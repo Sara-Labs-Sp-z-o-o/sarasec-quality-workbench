@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 import sarasec.bundle as bundle
@@ -59,7 +60,15 @@ def test_bundle_add_registers_once_and_enables_nothing() -> None:
         (PLUGIN_ID, "available"),
         (SECURITY_ID, "available"),
     ]
-    assert [len(r["checks"]) for r in rows] == [6, 3]
+    declared = [
+        len(
+            yaml.safe_load(
+                (bundle.BUNDLE_DIR / name / "sarasec-plugin.yaml").read_text(encoding="utf-8")
+            )["checks"]
+        )
+        for name in ("quality", "security")
+    ]
+    assert [len(r["checks"]) for r in rows] == declared
     listing = runner.invoke(app, ["plugins", "bundle", "list"]).output
     assert "matches lock" in listing and "registered" in listing
     first = listing.splitlines()[0].split("\t")
