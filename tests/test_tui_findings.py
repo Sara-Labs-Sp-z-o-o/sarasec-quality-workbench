@@ -189,3 +189,66 @@ def test_module_results_align_columns_and_keep_long_names() -> None:
     assert one.index("findings") == two.index("incomplete")
     assert long_name in lines
     assert "unavailable" in "\n".join(lines)
+
+
+async def test_findings_search_and_pagination(tmp_path: Path) -> None:
+    from textual.widgets import Input
+
+    app, store = app_with_target(tmp_path)
+    findings = tuple(
+        finding(fp=f"finding-{i}", rule=f"RULE-{i:03d}", message=f"example {i}") for i in range(52)
+    )
+    store.save_run(record(module(findings=findings), target="demo-app"))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        assert isinstance(app.screen, ResultsScreen)
+        screen = app.screen
+        assert len(screen.findings) == 50
+        assert "1–50 of 52" in str(screen.query_one("#findings-heading", Static).render())
+        await pilot.press("right_square_bracket")
+        assert len(screen.findings) == 2 and screen.findings[0][1].rule_id == "RULE-050"
+        assert "51–52 of 52" in str(screen.query_one("#findings-heading", Static).render())
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+        assert "RULE-050" in str(app.screen.query_one("#finding-detail", Static).render())
+        await pilot.press("escape", "left_square_bracket")
+        assert screen.page == 0
+        await pilot.press("slash")
+        search = screen.query_one("#findings-search", Input)
+        assert search.has_focus
+        await pilot.press("r", "u", "l", "e", "minus", "0", "5", "1")
+        assert search.value == "rule-051"
+        await pilot.press("enter")
+        assert len(screen.findings) == 1 and screen.findings[0][1].rule_id == "RULE-051"
+        assert "1–1 of 1" in str(screen.query_one("#findings-heading", Static).render())
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+        assert "RULE-051" in str(app.screen.query_one("#finding-detail", Static).render())
+        await pilot.press("escape", "slash")
+        search.value = "no-match"
+        await pilot.press("enter")
+        assert "No findings match" in str(screen.query_one("#findings-heading", Static).render())
+        assert not screen.query_one("#findings-list", ListView).display
+        await pilot.press("slash")
+        search.value = ""
+        await pilot.press("enter")
+        assert len(screen.findings) == 50 and len(screen.matches) == 52
+
+
+async def test_cancel_search_keeps_selection_and_filter(tmp_path: Path) -> None:
+    from textual.widgets import Input
+
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(module(findings=(finding(),)), target="demo-app"))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "slash")
+        assert isinstance(app.screen, ResultsScreen)
+        screen = app.screen
+        field = screen.query_one("#findings-search", Input)
+        field.value = "unfinished"
+        await pilot.press("escape")
+        assert app.screen is screen and not field.display
+        assert screen.search_query == "" and len(screen.findings) == 1
+        assert app.focused is screen.query_one("#findings-list", ListView)
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
