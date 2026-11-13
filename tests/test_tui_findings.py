@@ -1,0 +1,191 @@
+"""Exercise stored results and finding navigation using synthetic data."""
+
+from pathlib import Path
+
+from policy_support import finding, module, record
+from textual.containers import VerticalScroll
+from textual.widgets import ListView, Static
+
+from sarasec.config.loader import load_manifest
+from sarasec.core.store import Store
+from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, Severity
+from sarasec.tui.app import WorkbenchApp
+from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
+from sarasec.tui.models import RegistryTargetSource
+
+
+def app_with_target(tmp_path: Path) -> tuple[WorkbenchApp, Store]:
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    return WorkbenchApp(RegistryTargetSource(store)), store
+
+
+async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    item = finding(
+        path="src/example.py",
+        rule="SYN001",
+        severity=Severity.HIGH,
+        relation=BaselineRelation.UNCLASSIFIED,
+        message="synthetic finding",
+    ).model_copy(update={"evidence_excerpt": "example evidence", "remediation_guidance": "fix it"})
+    run = record(
+        module(findings=(item,)),
+        module(key="security.sast", status=ModuleStatus.INCOMPLETE, reason="scanner unavailable"),
+        status=RunStatus.INCOMPLETE,
+        target="demo-app",
+    )
+    store.save_run(run)
+    store.save_run(record(target="another-target").model_copy(update={"run_id": "other"}))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "h")
+        assert isinstance(app.screen, HistoryScreen)
+        assert app.screen.run_ids == [run.run_id]
+        history = app.screen
+        assert app.active_bindings["enter"].binding.description == "Open run"
+        await pilot.press("h")
+        assert app.screen is history
+        assert not app.active_bindings["h"].binding.show
+        await pilot.press("enter")
+        assert isinstance(app.screen, ResultsScreen)
+        summary = str(app.screen.query_one("#results-summary", Static).render())
+        assert "incomplete" in summary and "Policy: not evaluated" in summary
+        module_text = str(app.screen.query_one("#results-modules", Static).render())
+        assert "scanner unavailable" in module_text and "analyzed 5 files" in module_text
+        listing = app.screen.query_one("#findings-list", ListView)
+        assert app.focused is listing
+        assert app.active_bindings["enter"].binding.description == "Open finding"
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+        detail = str(app.screen.query_one("#finding-detail", Static).render())
+        assert "SYN001" in detail and "src/example.py:3" in detail
+        assert "example evidence" in detail and "fix it" in detail
+        scroll = app.screen.query_one("#finding-content", VerticalScroll)
+        await pilot.press("end")
+        for _ in range(30):
+            if scroll.scroll_y == scroll.max_scroll_y:
+                break
+            await pilot.pause(0.1)
+        assert scroll.max_scroll_y > 0 and scroll.scroll_y == scroll.max_scroll_y
+        await pilot.press("escape", "escape", "escape")
+        assert not isinstance(app.screen, HistoryScreen)
+
+
+async def test_empty_and_interrupted_runs_are_not_reported_as_clean(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h")
+        assert "No stored runs" in str(app.screen.query_one("#history-status", Static).render())
+        await pilot.press("escape")
+        store.begin_run("pending", "demo-app", "2026-01-01")
+        await pilot.press("h", "enter")
+        assert isinstance(app.screen, HistoryScreen)
+        assert "no completed report" in str(
+            app.screen.query_one("#history-status", Static).render()
+        )
+
+
+async def test_untrusted_stored_text_is_safe_and_no_findings_is_not_a_pass(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    result = record(
+        module(key="unsafe\x1b[2J", status=ModuleStatus.ERROR, reason="bad\nreason", analyzed=0),
+        status=RunStatus.INCOMPLETE,
+        target="demo-app",
+    )
+    store.save_run(result)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        assert isinstance(app.screen, ResultsScreen)
+        text = str(app.screen.query_one("#results-modules", Static).render())
+        assert "\x1b" not in text and "unsafe" in text and "bad�reason" in text
+        assert "COVERAGE" in text and "not reported" in text
+        assert "Check module statuses" in str(
+            app.screen.query_one("#findings-heading", Static).render()
+        )
+        assert not app.screen.query_one("#findings-list", ListView).display
+
+
+async def test_stored_policy_verdict_is_shown_separately(tmp_path: Path) -> None:
+    from sarasec.findings.models import BaselineSummary, Verdict
+
+    app, store = app_with_target(tmp_path)
+    verdict = Verdict(
+        status=RunStatus.POLICY_FAILED,
+        exit_code=1,
+        policy_digest="policy",
+        evaluated_on="2026-01-01",
+        baseline=BaselineSummary(
+            state="unusable",
+            reason="baseline mismatch\x1b[2J",
+            uncompared={"security.sast": "scanner changed"},
+        ),
+        incomplete=("security.sast: no comparable baseline",),
+        verdict_digest="verdict",
+    )
+    result = record(module(), status=RunStatus.POLICY_FAILED, target="demo-app").model_copy(
+        update={"verdict": verdict}
+    )
+    store.save_run(result)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        assert isinstance(app.screen, ResultsScreen)
+        summary = str(app.screen.query_one("#results-summary", Static).render())
+        assert "Policy: policy_failed (exit 1)" in summary
+        assert "not evaluated" not in summary
+        context = str(app.screen.query_one("#policy-context", Static).render())
+        assert "Baseline: unusable" in context and "baseline mismatch" in context
+        assert "security.sast: scanner changed" in context
+        assert "Policy incomplete reasons:" in context
+        assert "security.sast: no comparable baseline" in context
+        assert "\x1b" not in context
+
+
+async def test_findings_list_resizes_with_terminal(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(module(findings=(finding(),)), target="demo-app"))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        listing = app.screen.query_one("#findings-list", ListView)
+        short_height = listing.region.height
+        await pilot.resize_terminal(100, 55)
+        await pilot.pause()
+        tall_height = listing.region.height
+        assert short_height >= 5
+        assert tall_height > short_height + 10
+        await pilot.resize_terminal(80, 10)
+        await pilot.pause()
+        assert listing.region.height >= 5
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+
+
+def test_finding_detail_preserves_multiline_evidence_and_sanitizes_text() -> None:
+    from sarasec.tui.findings import render_finding
+
+    item = finding(message="one\ntwo\x1b[2J").model_copy(
+        update={"evidence_excerpt": "first line\nsecond line\x1b[2J"}
+    )
+    text = render_finding("quality.example", item).plain
+    assert "first line\nsecond line" in text
+    assert "one\ntwo" in text
+    assert "\x1b" not in text
+    assert "Not provided" in text
+
+
+def test_module_results_align_columns_and_keep_long_names() -> None:
+    from sarasec.tui.findings import render_modules
+
+    first = module(key="quality.example", status=ModuleStatus.FINDINGS)
+    second = module(key="security.example", status=ModuleStatus.INCOMPLETE, analyzed=0)
+    long_name = "org.example." + "long-name-" * 5
+    third = module(key=long_name, status=ModuleStatus.ERROR, reason="unavailable")
+    lines = render_modules((first, second, third)).plain.splitlines()
+    one = next(line for line in lines if line.startswith("quality.example"))
+    two = next(line for line in lines if line.startswith("security.example"))
+    assert one.index("findings") == two.index("incomplete")
+    assert long_name in lines
+    assert "unavailable" in "\n".join(lines)

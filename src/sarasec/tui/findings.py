@@ -1,0 +1,372 @@
+"""Read-only navigation of stored runs and findings."""
+
+from __future__ import annotations
+
+import sqlite3
+from itertools import islice
+
+from pydantic import ValidationError
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import VerticalScroll
+from textual.screen import Screen
+from textual.widgets import Footer, Header, Label, ListItem, ListView, Static
+
+from sarasec.core.store import Store, StoreError
+from sarasec.core.text import safe_text
+from sarasec.findings.models import Finding, ModuleResult, RunRecord
+from sarasec.findings.redaction import redact
+
+
+def clean(value: object) -> str:
+    """Stored fields and error messages are untrusted terminal input."""
+    return safe_text(redact(str(value), 1000))
+
+
+def status_style(status: str) -> str:
+    if status == "passed":
+        return "green"
+    if status in {"error", "policy_failed", "failed_to_start"}:
+        return "bold red"
+    if status in {"incomplete", "findings", "cancelled"}:
+        return "yellow"
+    return "dim"
+
+
+def render_modules(modules: tuple[ModuleResult, ...]) -> Text:
+    """Align short check names in columns without truncating long ones."""
+    text = Text()
+    text.append("\nMODULE RESULTS\n", style="bold cyan")
+    if not modules:
+        text.append("No module results were recorded.\n")
+        return text
+    names = [clean(module.key) for module in modules]
+    name_width = min(max(5, *(Text(name).cell_len for name in names)), 28)
+    status_width = max(6, *(len(module.status.value) for module in modules))
+    text.append(
+        f"{'CHECK':<{name_width}}  {'STATUS':<{status_width}}  FINDINGS  COVERAGE\n",
+        style="dim",
+    )
+    for module, name in zip(modules, names, strict=True):
+        name_cells = Text(name).cell_len
+        if name_cells > name_width:
+            # Keep the full name readable; place the values on the following line.
+            text.append(name + "\n", style="bold")
+            text.append(" " * name_width)
+        else:
+            text.append(name, style="bold")
+            text.append(" " * (name_width - name_cells))
+        text.append("  ")
+        state = clean(module.status.value)
+        text.append(state, style=status_style(module.status.value))
+        text.append(" " * (status_width - len(state)))
+        coverage = (
+            f"analyzed {module.coverage.analyzed} {clean(module.coverage.unit)}"
+            if module.coverage
+            else "not reported"
+        )
+        text.append(f"  {len(module.findings):<8}  {coverage}\n")
+        if module.reason:
+            text.append(f"  {clean(module.reason)}\n", style="yellow")
+    return text
+
+
+def clean_block(value: str | None) -> str:
+    """Preserve line breaks in evidence without allowing terminal control sequences."""
+    if not value:
+        return "Not provided"
+    return "\n".join(safe_text(line) for line in redact(value, 4000).split("\n"))
+
+
+def render_finding(module: str, finding: Finding) -> Text:
+    """Group finding details with visual hierarchy while keeping text literal."""
+    f = finding
+    severity_style = {
+        "critical": "bold red",
+        "high": "bold red",
+        "medium": "bold yellow",
+        "low": "bold cyan",
+        "info": "dim",
+    }.get(f.severity.value, "bold")
+    text = Text()
+    text.append("FINDING  ", style="bold cyan")
+    text.append(clean(f.rule_id) + "\n\n", style="bold")
+    text.append("SEVERITY  ", style="dim")
+    text.append(clean(f.severity.value).upper(), style=severity_style)
+    text.append("    CONFIDENCE  ", style="dim")
+    text.append(clean(f.confidence.value) + "\n")
+    text.append("BASELINE  ", style="dim")
+    text.append(clean(f.baseline_relation.value))
+    text.append("    VERIFICATION  ", style="dim")
+    text.append(clean(f.verification_status.value) + "\n\n")
+    text.append("LOCATION  ", style="bold cyan")
+    text.append(location(f), style="bold")
+    text.append(f"    Occurrences: {f.occurrence_count}\n")
+    text.append("MODULE    ", style="dim")
+    text.append(f"{clean(module)}  ·  {clean(f.engine)} {clean(f.engine_version or 'unknown')}\n")
+    for title, body in (
+        ("MESSAGE", f.message),
+        ("EVIDENCE", f.evidence_excerpt),
+        ("REMEDIATION", f.remediation_guidance),
+    ):
+        text.append(f"\n{title}\n", style="bold cyan")
+        text.append(clean_block(body) + "\n")
+    text.append("\nFINDING ID  ", style="dim")
+    text.append(clean(f.finding_id) + "\n")
+    text.append("FINGERPRINT ", style="dim")
+    text.append(clean(f.fingerprint) + "\n\n", style="dim")
+    text.append("Read-only · Esc: back", style="dim")
+    return text
+
+
+def location(finding: Finding) -> str:
+    path = clean(finding.path)
+    return f"{path}:{finding.span.line_start}" if finding.span else path
+
+
+class HistoryScreen(Screen[None]):
+    """Browse recent runs for one target without changing the run store."""
+
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("q", "back", "Back"),
+        Binding("enter", "open_run", "Open run", priority=True),
+        Binding("h", "stay_on_history", show=False),
+    ]
+    CSS = """
+    #history-content { height: 1fr; padding: 0 1; }
+    #history-title, #history-status { height: auto; }
+    #history-list { height: 1fr; min-height: 3; border: solid $primary; }
+    """
+
+    def __init__(self, store: Store, target_id: str) -> None:
+        super().__init__()
+        self.store = store
+        self.target_id = target_id
+        self.run_ids: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="history-content"):
+            yield Static(
+                f"RUN HISTORY · {clean(self.target_id)} · Most recent 20 runs",
+                id="history-title",
+                markup=False,
+            )
+            yield Static("Loading runs…", id="history-status", markup=False)
+            yield ListView(id="history-list")
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        status = self.query_one("#history-status", Static)
+        try:
+            rows = self.store.list_runs(target_id=self.target_id, limit=20)
+        except (StoreError, sqlite3.Error, OSError) as exc:
+            status.update(f"Cannot load runs: {clean(exc)}")
+            return
+        if not rows:
+            status.update("No stored runs for this target yet.")
+            return
+        status.display = False
+        listing = self.query_one("#history-list", ListView)
+        for run_id, _target_id, state, started in rows:
+            self.run_ids.append(run_id)
+            await listing.append(
+                ListItem(
+                    Label(f"{clean(started)}  |  {clean(state)}  |  {clean(run_id)}", markup=False)
+                )
+            )
+        listing.index = 0
+        listing.focus()
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        self._open_run(event.list_view.index)
+
+    def action_open_run(self) -> None:
+        self._open_run(self.query_one("#history-list", ListView).index)
+
+    def _show_status(self, message: str) -> None:
+        status = self.query_one("#history-status", Static)
+        status.update(message)
+        status.display = True
+
+    def _open_run(self, index: int | None) -> None:
+        if index is None or index >= len(self.run_ids):
+            return
+        try:
+            record = self.store.get_run(self.run_ids[index])
+        except (StoreError, sqlite3.Error, OSError, ValidationError, ValueError) as exc:
+            self._show_status(f"Cannot open run: {clean(exc)}")
+            return
+        if record is None:
+            self._show_status(
+                "This run has no completed report (it may still be running or was interrupted)."
+            )
+            return
+        if record.target_id != self.target_id:
+            self._show_status("Run target does not match selection.")
+            return
+        self.app.push_screen(ResultsScreen(record))
+
+    def action_stay_on_history(self) -> None:
+        """Keep the app-level history shortcut from reopening this screen."""
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class ResultsScreen(Screen[None]):
+    """Show recorded module outcomes and open individual findings."""
+
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("q", "back", "Back"),
+        Binding("enter", "open_finding", "Open finding", priority=True),
+    ]
+    CSS = """
+    #results-content { height: 1fr; padding: 0 1; }
+    #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
+    #findings-list { height: 1fr; min-height: 5; border: solid $primary; }
+    """
+
+    def __init__(self, record: RunRecord) -> None:
+        super().__init__()
+        self.record = record
+        self.finding_count = sum(len(module.findings) for module in record.modules)
+        self.findings = list(
+            islice(((module.key, f) for module in record.modules for f in module.findings), 200)
+        )
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="results-content"):
+            verdict = self.record.verdict
+            policy = (
+                f"{clean(verdict.status.value)} (exit {verdict.exit_code})"
+                if verdict is not None
+                else "not evaluated"
+            )
+            summary = Text()
+            summary.append("RUN RESULTS  ", style="bold cyan")
+            summary.append(clean(self.record.target_id) + "\n", style="bold")
+            summary.append(
+                f"Run: {clean(self.record.run_id)}  |  Profile: {clean(self.record.profile)}\n"
+            )
+            summary.append("Recorded status: ", style="dim")
+            summary.append(
+                clean(self.record.status.value), style=status_style(self.record.status.value)
+            )
+            summary.append("  |  Policy: ", style="dim")
+            summary.append(
+                policy, style="yellow" if verdict is None else status_style(verdict.status.value)
+            )
+            summary.append(
+                f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
+            )
+
+            yield Static(summary, id="results-summary", markup=False)
+            if verdict is not None:
+                details = Text()
+                details.append("\nPOLICY CONTEXT\n", style="bold cyan")
+                details.append(f"Baseline: {clean(verdict.baseline.state)}")
+                if verdict.baseline.reason:
+                    details.append(f" — {clean(verdict.baseline.reason)}", style="yellow")
+                details.append("\n")
+                if verdict.baseline.source:
+                    details.append(f"Source: {clean(verdict.baseline.source)}\n", style="dim")
+                if verdict.baseline.base_sha:
+                    details.append(
+                        f"Base revision: {clean(verdict.baseline.base_sha)}\n", style="dim"
+                    )
+                if verdict.baseline.uncompared:
+                    details.append("Not compared:\n", style="yellow")
+                    for key, reason in verdict.baseline.uncompared.items():
+                        details.append(f"  {clean(key)}: {clean(reason)}\n")
+                if verdict.incomplete:
+                    details.append("Policy incomplete reasons:\n", style="yellow")
+                    for reason in verdict.incomplete:
+                        details.append(f"  • {clean(reason)}\n")
+                yield Static(details, id="policy-context", markup=False)
+            yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
+            yield Static(
+                (
+                    f"\nFINDINGS · showing first {len(self.findings)} of {self.finding_count}"
+                    if self.finding_count > len(self.findings)
+                    else "\nFINDINGS"
+                )
+                if self.findings
+                else "\nNo findings recorded. Check module statuses and coverage above.",
+                id="findings-heading",
+                markup=False,
+            )
+            yield ListView(id="findings-list")
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        listing = self.query_one("#findings-list", ListView)
+        if not self.findings:
+            listing.display = False
+            self.query_one("#results-content", VerticalScroll).focus()
+            return
+        items: list[ListItem] = []
+        for _module, finding in self.findings:
+            line = Text()
+            color = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "cyan"}.get(
+                finding.severity.value, "dim"
+            )
+            line.append(clean(finding.severity.value).upper(), style=color)
+            line.append(
+                f"  |  {clean(finding.baseline_relation.value)}  |  "
+                f"{clean(finding.rule_id)}  |  {location(finding)}  |  {clean(finding.message)}"
+            )
+            items.append(ListItem(Label(line, markup=False)))
+        await listing.extend(items)
+        listing.index = 0
+        listing.focus()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "open_finding":
+            return bool(self.findings)
+        return True
+
+    def action_open_finding(self) -> None:
+        self._open_finding(self.query_one("#findings-list", ListView).index)
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        self._open_finding(event.list_view.index)
+
+    def _open_finding(self, index: int | None) -> None:
+        if index is not None and index < len(self.findings):
+            module, finding = self.findings[index]
+            self.app.push_screen(FindingScreen(module, finding))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class FindingScreen(Screen[None]):
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    CSS = """
+    #finding-content { height: 1fr; padding: 0 1; }
+    #finding-detail { height: auto; }
+    """
+
+    def __init__(self, module: str, finding: Finding) -> None:
+        super().__init__()
+        self.module = module
+        self.finding = finding
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="finding-content"):
+            yield Static(
+                render_finding(self.module, self.finding), id="finding-detail", markup=False
+            )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#finding-content", VerticalScroll).focus()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
