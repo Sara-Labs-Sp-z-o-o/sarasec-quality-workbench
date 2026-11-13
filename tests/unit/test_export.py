@@ -22,6 +22,8 @@ from sarasec.findings.export import (
     to_sarif,
 )
 from sarasec.findings.models import (
+    Coverage,
+    ModuleResult,
     ModuleStatus,
     RunRecord,
     Severity,
@@ -246,3 +248,35 @@ def test_a_run_without_a_verdict_cannot_be_exported(fmt: ExportFormat) -> None:
 def test_every_format_is_deterministic(fmt: ExportFormat) -> None:
     run = blocked()
     assert export(run, fmt) == export(run, fmt)
+
+
+CAVEAT = "stopping processes a test command detached from its parent is best effort"
+
+
+def passed_with_caveat() -> ModuleResult:
+    return module("quality.mutation_smoke", analyzed=4, unit="mutants").model_copy(
+        update={"coverage": Coverage(analyzed=4, unit="mutants", detail=f"3 of 4 killed; {CAVEAT}")}
+    )
+
+
+def test_a_passing_module_tells_the_reader_what_its_coverage_did_not_include() -> None:
+    caveat = passed_with_caveat()
+    assert caveat.reason is None and CAVEAT in (caveat.note or "")
+    assert module("quality.ruff").note is None
+    failed = module("quality.tests", status=ModuleStatus.INCOMPLETE, analyzed=0, reason="no tests")
+    assert failed.note == "no tests"
+
+
+def test_the_markdown_report_and_sarif_carry_the_coverage_caveat() -> None:
+    run = judged(passed_with_caveat())
+    assert CAVEAT in to_markdown(run) and CAVEAT in summary_markdown(run)
+    invocation = json.loads(to_sarif(run))["runs"][0]["invocations"][0]
+    notice = invocation["toolExecutionNotifications"][0]
+    assert notice["level"] == "note" and CAVEAT in notice["message"]["text"]
+    assert invocation["executionSuccessful"] is True
+
+
+def test_the_results_screen_lists_the_coverage_caveat_of_a_passing_module() -> None:
+    from sarasec.tui.findings import render_modules
+
+    assert CAVEAT in render_modules((passed_with_caveat(),)).plain

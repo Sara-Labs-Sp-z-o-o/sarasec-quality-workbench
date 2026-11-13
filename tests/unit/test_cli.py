@@ -192,3 +192,21 @@ def test_run_output_neutralizes_stored_text(
     assert "\x1b" not in out and "\x07" not in out
     assert "forged" in out and "BLOCKS quality.ruff�[31m E501�[0m src/a�b.py" in out
     assert all(not line.startswith("forged") for line in out.splitlines())
+
+
+def test_the_run_summary_shows_the_caveat_of_a_passing_module(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from policy_support import module, record
+
+    from sarasec.cli.app import _print_run
+    from sarasec.findings.models import Coverage
+
+    caveat = "best effort on macOS"
+    run = record(
+        module("quality.mutation_smoke").model_copy(
+            update={"coverage": Coverage(analyzed=4, unit="mutants", detail=caveat)}
+        )
+    )
+    _print_run(run)
+    assert caveat in capsys.readouterr().out

@@ -294,7 +294,8 @@ def test_cli_run_of_the_structural_checks_inside_the_sandbox(tmp_path: Path) -> 
 @needs_sandbox
 @pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
 @pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="test process containment needs Linux"
+    not (sys.platform.startswith("linux") or sys.platform == "darwin"),
+    reason="test process containment needs Linux or macOS",
 )
 def test_cli_run_of_mutation_smoke_is_confined_to_the_workspace(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
@@ -349,7 +350,8 @@ def test_cli_run_of_mutation_smoke_is_confined_to_the_workspace(tmp_path: Path) 
 @needs_sandbox
 @pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
 @pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="test process containment needs Linux"
+    not (sys.platform.startswith("linux") or sys.platform == "darwin"),
+    reason="test process containment needs Linux or macOS",
 )
 def test_cli_mutation_smoke_stops_a_detached_process_with_a_clean_environment(
     tmp_path: Path,
@@ -365,6 +367,12 @@ def test_cli_mutation_smoke_stops_a_detached_process_with_a_clean_environment(
         "from calc import is_adult\n\n"
         "PROBE = 'stray-probe-9f3a'\n\n\n"
         "def alive():\n"
+        "    if sys.platform == 'darwin':\n"  # pgrep cannot see processes inside the sandbox
+        "        try:\n"
+        "            os.kill(int(open('stray.pid').read()), 0)\n"
+        "        except (OSError, ValueError):\n"
+        "            return False\n"
+        "        return True\n"
         "    for n in os.listdir('/proc'):\n"
         "        try:\n"
         "            cmd = open(f'/proc/{n}/cmdline', 'rb').read()\n"
@@ -380,7 +388,8 @@ def test_cli_mutation_smoke_stops_a_detached_process_with_a_clean_environment(
         "            self.assertFalse(alive())\n"
         "        else:\n"
         "            open('started', 'w').close()\n"
-        "            code = 'import time;time.sleep(60)  # ' + PROBE\n"
+        '            code = (\'import os,time;open("stray.pid", "w").write(str(os.getpid()));\'\n'
+        "                    'time.sleep(60)  # ' + PROBE)\n"
         "            quiet = subprocess.DEVNULL\n"
         "            subprocess.Popen([sys.executable, '-c', code], stdin=quiet, stdout=quiet,\n"
         "                             stderr=quiet, start_new_session=True, env={})\n"

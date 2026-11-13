@@ -21,12 +21,13 @@ from sarasec.findings.models import ModuleResult, ModuleStatus
 POSIX = pytest.mark.skipif(
     sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
 )
-LINUX = sys.platform.startswith("linux")
-# Running the tests of a target needs every process they start to be found and stopped, which
-# only Linux can do (see _bundle._Containment); elsewhere the check refuses, tested separately.
+CONTAINMENT = sys.platform.startswith("linux") or sys.platform == "darwin"
+# Running the tests of a target needs the processes they start to be found and stopped: a
+# guarantee on Linux, best effort on macOS (see _bundle.containment_note). Elsewhere the check
+# refuses, tested with the helper in test_bundle_helpers.
 NEEDS_PYTHON3 = pytest.mark.skipif(
-    shutil.which("python3") is None or not LINUX,
-    reason="needs python3 on PATH and Linux process containment",
+    shutil.which("python3") is None or not CONTAINMENT,
+    reason="needs python3 on PATH and Linux or macOS process containment",
 )
 
 
@@ -267,7 +268,7 @@ def test_a_mutant_the_tests_do_not_notice_is_a_finding(tmp_path: Path, repo: Pat
     assert result.coverage and result.coverage.unit == "mutants"
     assert result.coverage.detail is not None and "killed" in result.coverage.detail
     assert result.coverage.analyzed == 8
-    assert result.coverage.detail == "7 of 8 mutants killed (87%)"
+    assert result.coverage.detail.startswith("7 of 8 mutants killed (87%)")
 
 
 @POSIX
@@ -427,7 +428,7 @@ def test_a_timed_out_mutant_is_named_in_the_detail(
     monkeypatch.setattr(mc, "run_tests", lambda *a, **k: next(outcomes))
     result = mc.run(settings())
     assert result.detail is not None
-    assert result.detail == "8 of 8 mutants killed (100%), 8 of them by timeout"
+    assert result.detail.startswith("8 of 8 mutants killed (100%), 8 of them by timeout")
 
 
 @POSIX
@@ -498,11 +499,10 @@ def test_the_check_is_not_offered_in_a_local_or_pull_request_run(
 
 
 @POSIX
-@pytest.mark.skipif(LINUX, reason="Linux can contain test processes")
-@pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
-def test_where_processes_cannot_be_contained_the_check_refuses_instead_of_guessing(
+@NEEDS_PYTHON3
+def test_the_result_says_when_stopping_detached_processes_is_not_guaranteed(
     tmp_path: Path, repo: Path
 ) -> None:
     result = mutation(tmp_path, repo)
-    assert result.status is ModuleStatus.ERROR
-    assert result.reason is not None and "needs Linux" in result.reason
+    detail = (result.coverage.detail if result.coverage else None) or ""
+    assert ("best effort on macOS" in detail) is (sys.platform == "darwin")
