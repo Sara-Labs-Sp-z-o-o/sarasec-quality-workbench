@@ -451,6 +451,8 @@ def run(config: dict[str, Any]) -> Result:
     detail = f"{killed} of {tested} mutants killed ({score}%)"
     if timed_out:
         detail += f", {timed_out} of them by timeout"
+    if note := _bundle.containment_note():
+        detail += f"; {note}"
     gaps = []
     if not_run:
         gaps.append(f"{not_run} selected not run (time budget)")
