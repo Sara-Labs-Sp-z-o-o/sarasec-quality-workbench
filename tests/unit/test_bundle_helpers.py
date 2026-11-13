@@ -490,6 +490,7 @@ def test_run_tool_timeout_also_kills_what_the_tool_started() -> None:
 LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="process containment needs Linux /proc"
 )
+MACOS_ONLY = pytest.mark.skipif(sys.platform != "darwin", reason="best-effort containment is macOS")
 
 
 # How a test command can get a process out of reach of a group kill and of an environment tag.
@@ -567,9 +568,91 @@ def test_contain_reaps_what_it_adopted_and_gives_up_the_subreaper_role() -> None
 def test_contain_is_an_error_where_detached_processes_cannot_be_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
-    with pytest.raises(CheckError, match="needs Linux"):
+    monkeypatch.setattr(sys, "platform", "freebsd14")
+    with pytest.raises(CheckError, match=r"needs Linux \(/proc\) or macOS"):
         _bundle.run_tool([sys.executable, "-c", "pass"], contain=True)
+
+
+def test_only_linux_claims_to_stop_every_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _bundle.containment_note() == ""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert "best effort on macOS" in _bundle.containment_note()
+
+
+# On macOS a process whose parent exits is adopted by launchd, so these are found by the tag in
+# their environment, by their working directory or by having been seen as descendants. A process
+# that did none of that is out of reach there, which is why the result says "best effort".
+@MACOS_ONLY
+@pytest.mark.parametrize("how", list(DETACHED))
+def test_best_effort_containment_stops_what_it_can_find(how: str, tmp_path: Path) -> None:
+    marker = tmp_path / "survived"
+    command = _detaching_command(how, marker, "print('done')")
+    done = _bundle.run_tool(command, timeout=20, cwd=str(tmp_path), contain=True)
+    assert done.stdout.strip() == b"done"
+    time.sleep(2.5)
+    assert not marker.exists(), "the detached descendant kept running"
+
+
+@MACOS_ONLY
+@pytest.mark.parametrize("how", list(DETACHED))
+def test_best_effort_containment_stops_a_detached_descendant_after_a_timeout(
+    how: str, tmp_path: Path
+) -> None:
+    marker = tmp_path / "survived"
+    command = _detaching_command(how, marker, "import time;time.sleep(30)")
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool(command, timeout=1, cwd=str(tmp_path), contain=True)
+    time.sleep(2.5)
+    assert not marker.exists()
+
+
+@MACOS_ONLY
+def test_best_effort_containment_remembers_a_descendant_that_was_orphaned(tmp_path: Path) -> None:
+    """Seen as a child while its parent ran, with no tag and no shared working directory."""
+    marker = tmp_path / "survived"
+    child = f"import time,pathlib;time.sleep(2);pathlib.Path({str(marker)!r}).write_text('x')"
+    code = (
+        "import os,subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],cwd='/',env={{}},start_new_session=True);"
+        "time.sleep(0.5)"  # the parent outlives the child by longer than a poll
+    )
+    _bundle.run_tool([sys.executable, "-c", code], timeout=20, contain=True)
+    time.sleep(3)
+    assert not marker.exists()
+
+
+@MACOS_ONLY
+def test_best_effort_containment_leaves_processes_that_were_already_running_alone() -> None:
+    bystander = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"])
+    try:
+        _bundle.run_tool([sys.executable, "-c", "pass"], contain=True)
+        assert bystander.poll() is None, "a process the tool did not start was killed"
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+@MACOS_ONLY
+def test_best_effort_containment_leaves_an_unrelated_new_orphan_alone(tmp_path: Path) -> None:
+    """New, orphaned and owned by the same user is not enough: it must also match the tool."""
+    other = tmp_path / "other"
+    other.mkdir()
+    code = (
+        "import subprocess,sys;"
+        "subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],"
+        f"cwd={str(other)!r},env={{}},start_new_session=True)"
+    )
+    # The bystander is started by a helper that finished before the tool begins.
+    subprocess.run([sys.executable, "-c", code], check=True)
+    time.sleep(0.3)
+    started = subprocess.run(["pgrep", "-f", "time.sleep\\(30\\)"], capture_output=True)
+    try:
+        _bundle.run_tool([sys.executable, "-c", "pass"], cwd=str(tmp_path), contain=True)
+        still = subprocess.run(["pgrep", "-f", "time.sleep\\(30\\)"], capture_output=True)
+        assert set(started.stdout.split()) <= set(still.stdout.split())
+    finally:
+        subprocess.run(["pkill", "-f", "time.sleep\\(30\\)"], check=False)
 
 
 @pytest.mark.skipif(
