@@ -225,6 +225,11 @@ class RunScreen(Screen[None]):
 
     async def on_mount(self) -> None:
         self.query_one("#run-repo", Input).focus()
+        # Let child widgets finish mounting before updating the Select options.
+        # In particular, Select needs its internal overlay mounted before set_options.
+        self.run_worker(self._load_initial_values(), name="load-run-defaults", group="run-setup")
+
+    async def _load_initial_values(self) -> None:
         repo = Path(self.query_one("#run-repo", Input).value)
         (choices, self.baselines, info), revision = await asyncio.gather(
             asyncio.to_thread(self._read_baselines), asyncio.to_thread(_current_revision, repo)
