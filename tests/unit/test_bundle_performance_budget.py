@@ -27,6 +27,7 @@ def lighthouse(
     form: str = "mobile",
     throttling: str = "simulate",
     version: str = "12.3.0",
+    url: str | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
     audit: dict[str, Any] = {"id": LCP, "numericUnit": "millisecond"}
@@ -42,6 +43,8 @@ def lighthouse(
         "categories": {"performance": {"score": score}},
         "configSettings": {"formFactor": form, "throttlingMethod": throttling},
     }
+    if url is not None:
+        body["finalUrl"] = url
     body.update(extra)
     return body
 
@@ -141,7 +144,7 @@ def test_an_exceeded_budget_is_a_finding_with_coverage_and_provenance(
     assert (found.rule_id, found.symbol, found.path) == (
         "budget/lighthouse",
         LCP,
-        "reports/lh.json",
+        "<performance-reports>",
     )
     assert found.severity.value == "medium" and found.confidence.value == "low"
     assert (
@@ -333,8 +336,11 @@ def test_a_benchmark_within_budget_passes(tmp_path: Path, repo: Path) -> None:
 
 @POSIX
 def test_benchmarks_from_different_machines_are_not_compared(tmp_path: Path, repo: Path) -> None:
-    write(repo, "a.json", benchmark(median=0.0035, node="laptop"))
-    write(repo, "b.json", benchmark(median=0.0010, node="ci-runner-1"))
+    laptop = benchmark(median=0.0035)
+    laptop["machine_info"]["processor"] = "arm"
+    laptop["machine_info"]["system"] = "Darwin"
+    write(repo, "a.json", laptop)
+    write(repo, "b.json", benchmark(median=0.0010))
     module = module_of(run_key(tmp_path, repo, KEY, settings(f"{BENCH} <= 0.002")))
     assert module.status is ModuleStatus.INCOMPLETE and not module.findings
     assert module.reason is not None and "different environments" in module.reason
@@ -361,3 +367,97 @@ def test_lighthouse_and_benchmark_reports_can_share_one_run(tmp_path: Path, repo
     )
     assert [f.rule_id for f in module.findings] == ["budget/benchmark"]
     assert module.coverage and module.coverage.analyzed == 2
+
+
+# ---- review findings ---------------------------------------------------------------------
+
+
+@POSIX
+def test_the_finding_identity_does_not_depend_on_the_name_of_the_report(
+    tmp_path: Path, repo: Path
+) -> None:
+    write(repo, "lh-2026-11-13.json", lighthouse(lcp=3200))
+    (first,) = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500"))).findings
+    (repo / "reports" / "lh-2026-11-13.json").unlink()
+    write(repo, "lh-2026-11-14.json", lighthouse(lcp=3200))
+    (second,) = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500"))).findings
+    assert first.fingerprint == second.fingerprint
+    assert "lh-2026-11-14.json" in second.message, "the evidence still names its report"
+
+
+@POSIX
+def test_runs_of_different_pages_are_judged_separately(tmp_path: Path, repo: Path) -> None:
+    for name, lcp, url in [
+        ("a.json", 1000, "https://example.org/"),
+        ("b.json", 9000, "https://example.org/checkout?token=secret#x"),
+        ("c.json", 1100, "https://example.org/"),
+    ]:
+        write(repo, name, lighthouse(lcp=lcp, url=url))
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
+    (found,) = module.findings
+    assert found.symbol == LCP and "on https://example.org/checkout is 9000" in found.message
+    assert "secret" not in found.message and "token" not in found.message
+    assert module.coverage and module.coverage.analyzed == 1
+
+
+@POSIX
+def test_lighthouse_reports_with_different_throttling_are_not_mixed(
+    tmp_path: Path, repo: Path
+) -> None:
+    for name, cpu in [("a.json", 4), ("b.json", 1)]:
+        body = lighthouse(lcp=3000)
+        body["configSettings"]["throttling"] = {"cpuSlowdownMultiplier": cpu, "rttMs": 150}
+        write(repo, name, body)
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert module.reason is not None and "different environments" in module.reason
+
+
+@POSIX
+def test_copies_of_one_report_are_not_extra_runs(tmp_path: Path, repo: Path) -> None:
+    for name in ("a.json", "b.json", "c.json"):
+        write(repo, name, lighthouse(lcp=3200))
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
+    (found,) = module.findings
+    assert "single sample" in found.message and found.confidence.value == "low"
+    assert module.coverage and "2 identical copy(ies) of a report ignored" in (
+        module.coverage.detail or ""
+    )
+
+
+@pytest.mark.parametrize("limit", ["9" * 400, "1" + "0" * 20])
+def test_a_limit_that_would_disable_a_budget_is_refused(limit: str) -> None:
+    with pytest.raises(CheckError, match="out of range"):
+        check.parse_budgets([f"{LCP} <= {limit}"])
+
+
+@POSIX
+def test_a_number_too_large_for_a_float_is_an_unusable_measurement_not_a_crash(
+    tmp_path: Path, repo: Path
+) -> None:
+    (repo / "reports" / "lh.json").write_text(
+        json.dumps(lighthouse()).replace("2000", "9" * 400), encoding="utf-8"
+    )
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
+    assert module.status is ModuleStatus.INCOMPLETE and "no measurement" in (module.reason or "")
+
+
+@POSIX
+def test_a_benchmark_without_a_spread_is_not_reported_with_high_confidence(
+    tmp_path: Path, repo: Path
+) -> None:
+    body = benchmark(median=0.0035, rounds=200)
+    del body["benchmarks"][0]["stats"]["iqr"]
+    write(repo, "bench.json", body)
+    (found,) = module_of(run_key(tmp_path, repo, KEY, settings(f"{BENCH} <= 0.002"))).findings
+    assert found.confidence.value == "medium"
+
+
+@POSIX
+def test_a_benchmark_machine_is_identified_by_its_hardware_not_its_hostname(
+    tmp_path: Path, repo: Path
+) -> None:
+    write(repo, "a.json", benchmark(median=0.0035, node="runner-17"))
+    write(repo, "b.json", benchmark(median=0.0036, node="runner-42"))
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{BENCH} <= 0.002")))
+    assert module.status is ModuleStatus.FINDINGS, module.reason

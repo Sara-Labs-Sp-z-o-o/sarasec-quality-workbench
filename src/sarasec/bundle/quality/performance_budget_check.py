@@ -26,6 +26,7 @@ import statistics
 import sys
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import _bundle
 from _bundle import Artifact, CheckError, Result
@@ -38,6 +39,8 @@ _BUDGET = re.compile(r"^(\S.*?)\s*(<=|>=)\s*([0-9]+(?:\.[0-9]+)?)$")
 _NOISY = 0.25
 _MIN_SAMPLES = 3
 MAX_METRIC = 200
+MAX_LIMIT = 1e15
+REPORTS_PATH = "<performance-reports>"
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,7 @@ class Series:
     spread: float | None  # relative spread inside the report, when it states one
     environment: str | None
     path: str
+    subject: str = ""  # the page a Lighthouse run measured; runs of different pages never mix
 
 
 def parse_budgets(entries: list[str]) -> list[Budget]:
@@ -68,7 +72,10 @@ def parse_budgets(entries: list[str]) -> list[Budget]:
                 f"invalid budget {_bundle.clean(entry, 80)!r}: use '<metric> <= <number>' "
                 "or '<metric> >= <number>'"
             )
-        budget = Budget(match.group(1), match.group(2), float(match.group(3)))
+        limit = float(match.group(3))
+        if not math.isfinite(limit) or limit > MAX_LIMIT:
+            raise CheckError(f"budget limit is out of range: {_bundle.clean(entry, 80)!r}")
+        budget = Budget(match.group(1), match.group(2), limit)
         if any(b.metric == budget.metric and b.op == budget.op for b in budgets):
             raise CheckError(f"budget declared twice: {_bundle.clean(budget.metric, 80)}")
         budgets.append(budget)
@@ -78,11 +85,29 @@ def parse_budgets(entries: list[str]) -> list[Budget]:
 def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _major(version: str) -> str:
     return version.split(".", 1)[0]
+
+
+def _subject(data: dict[str, Any]) -> str:
+    """The measured page without credentials, query or fragment, which can carry tokens."""
+    raw = data.get("finalUrl") or data.get("requestedUrl")
+    if not isinstance(raw, str):
+        return ""
+    try:
+        parts = urlsplit(raw)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return ""
+    return _bundle.clean(f"{parts.scheme}://{host}{port}{parts.path}", 200)
 
 
 def _lighthouse(
@@ -105,10 +130,20 @@ def _lighthouse(
     if form_factor != "any" and factor != form_factor:
         return {}, False
     throttling = settings.get("throttlingMethod")
+    limits = settings.get("throttling")
+    shaped = (
+        " ".join(
+            f"{key}={_bundle.clean(limits.get(key), 12)}"
+            for key in ("cpuSlowdownMultiplier", "rttMs", "throughputKbps")
+        )
+        if isinstance(limits, dict)
+        else "unknown"
+    )
     environment = (
         f"lighthouse {_major(version)} {_bundle.clean(factor, 20)} "
-        f"{_bundle.clean(throttling if isinstance(throttling, str) else 'unknown', 20)}"
+        f"{_bundle.clean(throttling if isinstance(throttling, str) else 'unknown', 20)} {shaped}"
     )
+    subject = _subject(data)
     out: dict[str, Series] = {}
     for metric in wanted:
         if metric == "performance-score":
@@ -124,7 +159,7 @@ def _lighthouse(
             raw = audit.get("numericUnit") if isinstance(audit, dict) else None
             unit = _bundle.clean(raw, 20) if isinstance(raw, str) and raw != "unitless" else ""
         if value is not None:
-            out[metric] = Series(value, unit, 1, None, environment, artifact.path)
+            out[metric] = Series(value, unit, 1, None, environment, artifact.path, subject)
     return out, True
 
 
@@ -132,10 +167,11 @@ def _benchmarks(artifact: Artifact, data: dict[str, Any], wanted: set[str]) -> d
     info = data.get("machine_info")
     environment = None
     if isinstance(info, dict):
+        cpu = info.get("cpu")
         parts = [
             str(info.get(key, ""))
-            for key in ("node", "system", "machine", "processor", "python_implementation")
-        ]
+            for key in ("system", "machine", "processor", "python_implementation")
+        ] + [str(cpu.get("brand_raw", "")) if isinstance(cpu, dict) else ""]
         python = str(info.get("python_version", "")).split(".")[:2]
         environment = _bundle.clean("benchmark " + " ".join(parts + [".".join(python)]), 200)
     benchmarks = data["benchmarks"]
@@ -157,7 +193,8 @@ def _benchmarks(artifact: Artifact, data: dict[str, Any], wanted: set[str]) -> d
         median, rounds, iqr = _number(stats.get("median")), stats.get("rounds"), stats.get("iqr")
         if median is None or median < 0 or not isinstance(rounds, int) or rounds < 1:
             raise CheckError(f"{artifact.path}: {_bundle.clean(name, 80)} has no usable statistics")
-        spread = (_number(iqr) or 0.0) / median if median > 0 else None
+        spread_iqr = _number(iqr)
+        spread = spread_iqr / median if spread_iqr is not None and median > 0 else None
         out[metric] = Series(median, "s", rounds, spread, environment, artifact.path)
     return out
 
@@ -182,10 +219,15 @@ def severity(value: float, budget: Budget) -> str:
 
 
 def judge(budget: Budget, series: list[Series]) -> tuple[dict[str, Any] | None, str | None]:
-    """Return a finding when the budget is exceeded, or the reason it could not be judged."""
+    """Return a finding when the budget is exceeded, or the reason it could not be judged.
+
+    ``series`` are measurements of one metric on one page (or benchmark).
+    """
     environments = {s.environment for s in series}
     if len(series) > 1 and (None in environments or len(environments) > 1):
         return None, f"{_bundle.clean(budget.metric, 60)}: reports come from different environments"
+    subject = series[0].subject
+    page = f" on {subject}" if subject else ""
     values = [s.value for s in series]
     value = statistics.median(values)
     samples = sum(s.samples for s in series)
@@ -204,17 +246,19 @@ def judge(budget: Budget, series: list[Series]) -> tuple[dict[str, Any] | None, 
         else "high"
     )
     unit = f" {series[0].unit}" if series[0].unit else ""
+    names = sorted({s.path for s in series})
+    sources = ", ".join(names[:2]) + (f" and {len(names) - 2} more" if len(names) > 2 else "")
     verb = "exceeds" if budget.op == "<=" else "is below"
     runs = f"median of {samples} sample(s)" if samples > 1 else "single sample"
     return (
         _bundle.finding(
             "budget/benchmark" if budget.metric.startswith("bench:") else "budget/lighthouse",
             severity(value, budget),
-            min(s.path for s in series),
-            f"{budget.metric} is {value:.6g}{unit} ({runs}) and {verb} the budget of "
-            f"{budget.limit:g}{unit}",
+            REPORTS_PATH,  # a report's file name can change every run and must not be the identity
+            f"{budget.metric}{page} is {value:.6g}{unit} ({runs}) and {verb} the budget of "
+            f"{budget.limit:.15g}{unit}; from {sources}",
             symbol=budget.metric,
-            context=f"budget {budget.metric} {budget.op} {budget.limit:g}",
+            context=f"budget {budget.metric} {budget.op} {budget.limit:.15g}{page}",
             confidence=confidence,
             guidance="Find what changed this metric, or revise the budget in the settings.",
         ),
@@ -231,9 +275,13 @@ def run(config: dict[str, Any]) -> Result:
     wanted = {b.metric for b in budgets}
     artifacts = _bundle.find_artifacts(patterns)
     versions = {"performance-reports": artifacts.fingerprint()} if artifacts.found else {}
+    distinct: dict[str, Artifact] = {}
+    for artifact in artifacts.found:  # a copy of a report is not another run
+        distinct.setdefault(artifact.digest, artifact)
+    duplicates = len(artifacts.found) - len(distinct)
     series: dict[str, list[Series]] = {}
     skipped = 0
-    for artifact in artifacts.found:
+    for artifact in distinct.values():
         measured, used = read_report(artifact, wanted, form_factor)
         skipped += not used
         for metric, one in measured.items():
@@ -245,16 +293,21 @@ def run(config: dict[str, Any]) -> Result:
         if not found:
             unjudged.append(f"{_bundle.clean(budget.metric, 60)}: no measurement in the reports")
             continue
-        finding, reason = judge(budget, found)
-        if reason:
-            unjudged.append(reason)
-        elif finding:
-            findings.append(finding)
+        pages: dict[str, list[Series]] = {}
+        for one in found:
+            pages.setdefault(one.subject, []).append(one)
+        for _, same_page in sorted(pages.items()):
+            finding, reason = judge(budget, same_page)
+            if reason:
+                unjudged.append(reason)
+            elif finding:
+                findings.append(finding)
     environments = sorted({s.environment or "unknown" for each in series.values() for s in each})
     if environments:
         digest = hashlib.sha256("\n".join(environments).encode()).hexdigest()[:16]
         versions["performance-environments"] = f"sha256:{digest}"
     extra = f"; {skipped} report(s) of another form factor excluded" if skipped else ""
+    extra += f"; {duplicates} identical copy(ies) of a report ignored" if duplicates else ""
     if artifacts.missing:
         return Result(
             findings=findings,
@@ -274,7 +327,7 @@ def run(config: dict[str, Any]) -> Result:
         findings=findings,
         analyzed=len(budgets),
         unit="budgets",
-        detail=f"{len(budgets)} budget(s) judged against {len(artifacts.found) - skipped} "
+        detail=f"{len(budgets)} budget(s) judged against {len(distinct) - skipped} "
         f"report(s) in {len(environments)} environment(s){extra}",
         versions=versions,
     )
