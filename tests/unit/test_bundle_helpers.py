@@ -374,7 +374,7 @@ def test_walk_source_stops_at_the_file_limit_and_says_so(
 
 
 def test_read_source_returns_none_for_text_that_is_not_utf8(cwd: Path) -> None:
-    (cwd / "ok.py").write_text("x = 'é'\n", encoding="utf-8")
+    (cwd / "ok.py").write_bytes("x = 'é'\n".encode())
     (cwd / "bad.py").write_bytes(b"x = '\xff'\n")
     assert _bundle.read_source("ok.py") == "x = 'é'\n"
     assert _bundle.read_source("bad.py") is None
