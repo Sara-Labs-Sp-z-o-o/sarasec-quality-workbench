@@ -306,7 +306,7 @@ checks:
           max_items: 64
           max_length: 512
           default: []
-          description: 'Rules of the form "from-glob -> to-glob": no matching file may import a matching file.'
+          description: 'Rules of the form "from -> to" (each a file, a directory or a glob): no matching file may import a matching file.'
         layers:
           type: string_list
           max_items: 32
@@ -328,13 +328,13 @@ checks:
           max_items: 32
           max_length: 256
           default: []
-          description: Repository-relative files, directories or globs to analyse; empty analyses every Python and TypeScript or JavaScript file.
+          description: Repository-relative files, directories or globs whose imports are checked; empty checks every Python and TypeScript or JavaScript file. Imports of files outside it are still seen.
         exclude:
           type: string_list
           max_items: 32
           max_length: 256
           default: []
-          description: Files, directories or globs to leave out.
+          description: Files, directories or globs whose imports are not checked. Imports of them are still seen.
     applicability:
       languages: [python, typescript]
       files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]

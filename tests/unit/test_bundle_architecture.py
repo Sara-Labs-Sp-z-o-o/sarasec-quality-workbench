@@ -103,6 +103,22 @@ def test_a_js_extension_resolves_to_the_typescript_source() -> None:
     assert arch.js_edges("src/m.ts", "import a from './a.js';\n", TS) == {"src/a.ts": 1}
 
 
+def test_a_type_declaration_does_not_hide_a_real_import_that_follows_it() -> None:
+    source = (
+        "export type Props = { a: number }\n"
+        'export { a } from "./a"\n'
+        "import type Default, { T } from './types'\n"
+        "export type * from './types'\n"
+        "export type * as ns from './types'\n"
+    )
+    assert arch.js_edges("src/m.ts", source, TS) == {"src/a.ts": 2}
+
+
+def test_dynamic_and_required_literal_paths_count_as_imports() -> None:
+    source = "async function f() {\n  return import('./a');\n}\nconst b = require('./b');\n"
+    assert arch.js_edges("src/m.ts", source, TS) == {"src/a.ts": 2, "src/b.tsx": 4}
+
+
 def test_comments_and_type_only_imports_are_ignored() -> None:
     source = (
         "// import a from './a';\n/* import b from './b';\n   import c from './c'; */\n"
@@ -134,6 +150,12 @@ def test_a_forbidden_direction_is_reported_at_the_importing_line() -> None:
     ]
     assert found[0]["severity"] == "high"
     assert "src/infra/db.py" in found[0]["message"]
+
+
+def test_a_directory_with_or_without_a_slash_names_everything_below_it() -> None:
+    graph = {"src/a/x.py": {"src/b/y.py": 1}, "src/b/y.py": {}}
+    for rule in (("src/a", "src/b"), ("src/a/", "src/b/"), ("src/a/x.py", "src/b/y.py")):
+        assert arch.verify(graph, [rule], [], False), rule
 
 
 def test_a_trailing_slash_names_a_directory() -> None:
@@ -273,3 +295,29 @@ def test_a_malformed_rule_is_an_error(tmp_path: Path, repo: Path) -> None:
     result = module_of(run_key(tmp_path, repo, "quality.architecture", {"forbidden": ["nope"]}))
     assert result.status is ModuleStatus.ERROR
     assert result.reason is not None and "from-glob -> to-glob" in result.reason
+
+
+@POSIX
+def test_limiting_paths_or_excluding_files_does_not_hide_an_import_into_them(
+    tmp_path: Path, repo: Path
+) -> None:
+    for settings in ({"paths": ["src/shop/domain"]}, {"exclude": ["src/shop/infra"]}):
+        result = module_of(run_key(tmp_path, repo, "quality.architecture", {**RULES, **settings}))
+        assert [(f.rule_id, f.path) for f in result.findings] == [
+            ("architecture/forbidden-import", "src/shop/domain/order.py")
+        ], settings
+
+
+@POSIX
+def test_a_rule_that_matches_no_file_is_named_in_the_detail(tmp_path: Path, repo: Path) -> None:
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "quality.architecture",
+            {"forbidden": ["src/shop/domian -> src/shop/infra"]},
+        )
+    )
+    assert result.status is ModuleStatus.PASSED
+    assert result.coverage and result.coverage.detail is not None
+    assert "matches no file: src/shop/domian" in result.coverage.detail

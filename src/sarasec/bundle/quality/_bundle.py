@@ -372,7 +372,7 @@ class Walk:
     truncated: bool  # more than MAX_SOURCE_FILES matched
 
 
-def _selected(rel: str, patterns: tuple[str, ...]) -> bool:
+def selected(rel: str, patterns: tuple[str, ...]) -> bool:
     """A pattern selects a path as a glob, as the path itself, or as a directory containing it."""
     for pattern in patterns:
         if glob_match(pattern, rel) or rel == pattern or rel.startswith(pattern.rstrip("/") + "/"):
@@ -383,7 +383,7 @@ def _selected(rel: str, patterns: tuple[str, ...]) -> bool:
 def _may_contain_selection(rel_dir: str, include: tuple[str, ...]) -> bool:
     """True when something under this directory can be selected by ``include``."""
     return not include or any(
-        _selected(rel_dir, (p,)) or p.startswith(rel_dir + "/") or _GLOB_CHARS & set(p)
+        selected(rel_dir, (p,)) or p.startswith(rel_dir + "/") or _GLOB_CHARS & set(p)
         for p in include
     )
 
@@ -409,7 +409,7 @@ def walk_source(
 
     def unreadable(error: OSError) -> None:
         rel = os.path.relpath(str(error.filename or root), root).replace(os.sep, "/")
-        if not _selected(rel, exc):
+        if not selected(rel, exc):
             skipped.append(Skip(rel, "directory cannot be listed"))
 
     for current, dirs, names in os.walk(root, followlinks=False, onerror=unreadable):
@@ -420,7 +420,7 @@ def walk_source(
                 continue
             rel_dir = d if base == "." else f"{base}/{d}"
             if os.path.islink(os.path.join(current, d)):
-                if not _selected(rel_dir, exc) and _may_contain_selection(rel_dir, inc):
+                if not selected(rel_dir, exc) and _may_contain_selection(rel_dir, inc):
                     skipped.append(Skip(rel_dir, "symbolic link to a directory is not followed"))
                 continue
             kept.append(d)
@@ -429,7 +429,7 @@ def walk_source(
             if not name.endswith(suffixes):
                 continue
             rel = name if base == "." else f"{base}/{name}"
-            if (inc and not _selected(rel, inc)) or _selected(rel, exc):
+            if (inc and not selected(rel, inc)) or selected(rel, exc):
                 continue
             try:
                 info = os.lstat(os.path.join(current, name))

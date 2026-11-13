@@ -14,8 +14,9 @@ clean.
 The graph is built from syntax, never by running code. Python files are parsed; only imports that
 run when the module is loaded count, so imports inside functions and under ``if TYPE_CHECKING:``
 are ignored. JavaScript and TypeScript files contribute their relative imports (``./`` and
-``../``, with extension and ``index`` resolution, ``import type`` ignored); package names and
-configured path aliases are not resolved. An import that does not resolve to a file in the
+``../``, with extension and ``index`` resolution, ``import type`` ignored). ``import()`` and
+``require()`` of a literal relative path count like any import, wherever they appear; package
+names and configured path aliases are not resolved. An import that does not resolve to a file in the
 checkout is external and is never reported.
 """
 
@@ -37,7 +38,8 @@ _ALIAS = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",), ".cjs": 
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT = re.compile(r"(?m)(^|[^:'\"`])//[^\n]*")
 _TYPE_ONLY = re.compile(
-    r"\b(?:import|export)\s+type\b[^;'\"]*?\bfrom\s*['\"][^'\"\n]+['\"]", re.DOTALL
+    r"\b(?:import|export)\s+type\s+(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)"
+    r"\s*from\s*['\"][^'\"\n]+['\"]"
 )
 _JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"])([^'"\n]+)\1""")
 Edge = tuple[str, int]  # (imported file, line of the import)
@@ -47,8 +49,8 @@ Edge = tuple[str, int]  # (imported file, line of the import)
 
 
 def pattern_match(pattern: str, path: str) -> bool:
-    """A glob over repository paths; a trailing slash means everything below that directory."""
-    return _bundle.glob_match(pattern + "**" if pattern.endswith("/") else pattern, path)
+    """A glob, a file or a directory (with or without a trailing slash) over repository paths."""
+    return _bundle.selected(path, (pattern,))
 
 
 def parse_forbidden(entries: list[str]) -> list[tuple[str, str]]:
@@ -324,10 +326,14 @@ def run(config: dict[str, Any]) -> Result:
         )
     extra = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "source_roots")]
     roots = list(dict.fromkeys(["", "src", *extra]))
-    walk = _bundle.walk_source(
-        (*PY, *JS), _bundle.option_paths(config, "paths"), _bundle.option_paths(config, "exclude")
-    )
-    files = frozenset(walk.files)
+    include = _bundle.option_paths(config, "paths")
+    exclude = _bundle.option_paths(config, "exclude")
+    suffixes = (*PY, *JS)
+    # Imports resolve against every file in the checkout, so an import into a file outside
+    # `paths` or inside `exclude` is still seen. Only the importing side is limited by them.
+    everything = _bundle.walk_source(suffixes)
+    walk = _bundle.walk_source(suffixes, include, exclude) if include or exclude else everything
+    files = frozenset(everything.files) | {s.path for s in everything.skipped}
     graph: dict[str, dict[str, int]] = {}
     unparsed: list[str] = []
     for rel in walk.files:
@@ -346,6 +352,14 @@ def run(config: dict[str, Any]) -> Result:
         return Result([], 0, "files", "no Python or TypeScript/JavaScript files found")
     edges = sum(len(v) for v in graph.values())
     detail = f"{len(graph)} files, {edges} internal imports"
+    unmatched = [
+        pattern
+        for pattern in [*(side for rule in forbidden for side in rule), *layers]
+        if not any(pattern_match(pattern, f) for f in everything.files)
+    ]
+    if unmatched:
+        shown = ", ".join(dict.fromkeys(_bundle.clean(p, 60) for p in unmatched))
+        detail += f"; matches no file: {shown}"
     return _bundle.scan_result(
         verify(graph, forbidden, layers, forbid_cycles), walk, len(graph), unparsed, detail=detail
     )
