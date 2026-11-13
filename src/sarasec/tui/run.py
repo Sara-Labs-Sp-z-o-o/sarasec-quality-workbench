@@ -31,6 +31,11 @@ from sarasec.policy.engine import evaluate
 from sarasec.tui.findings import ResultsScreen
 
 
+def _display(value: object, limit: int = 1000) -> str:
+    """Redact stored or scanner-derived text before rendering it in the terminal."""
+    return safe_text(redact(str(value), limit))
+
+
 def run_local_plan(
     plan: Plan,
     manifest: Manifest,
@@ -153,6 +158,8 @@ class RunScreen(Screen[None]):
     async def on_mount(self) -> None:
         self.query_one("#run-repo", Input).focus()
         choices, self.baselines, info = await asyncio.to_thread(self._read_baselines)
+        if not self.is_attached:
+            return
         self.query_one("#run-baseline", Select).set_options(choices)
         self.query_one("#run-baseline-info", Static).update(info)
 
@@ -173,7 +180,7 @@ class RunScreen(Screen[None]):
                 baselines[run_id] = record
                 revision = (record.head_sha or "revision unknown")[:12]
                 label = f"{started_at} · {status} · {revision} · {run_id[:12]}"
-                choices.append((safe_text(label), run_id))
+                choices.append((_display(label, 300), run_id))
             info = (
                 f"{len(baselines)} verified stored run(s) available for this target."
                 if baselines
@@ -182,7 +189,7 @@ class RunScreen(Screen[None]):
                 )
             )
         except (StoreError, sqlite3.Error, OSError) as exc:
-            info = f"Could not load stored runs: {safe_text(str(exc))}"
+            info = f"Could not load stored runs: {_display(exc)}"
         return choices, baselines, info
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -211,7 +218,7 @@ class RunScreen(Screen[None]):
             )
             return
         revision = record.head_sha or "unknown"
-        info = f"Baseline revision: {safe_text(revision)}. "
+        info = f"Baseline revision: {_display(revision, 128)}. "
         if record.head_sha and base_input.value.strip() == record.head_sha:
             info += "Declared base matches."
         elif record.head_sha:
@@ -324,9 +331,9 @@ class RunScreen(Screen[None]):
         )
         lines = ["", "MODULE RESULTS"]
         for module in record.modules:
-            note = f" — {safe_text(module.reason)}" if module.reason else ""
+            note = f" — {_display(module.reason)}" if module.reason else ""
             lines.append(
-                f"{safe_text(module.key)}: {safe_text(module.status.value)}"
+                f"{_display(module.key, 300)}: {_display(module.status.value, 100)}"
                 f" · {len(module.findings)} finding(s){note}"
             )
         if verdict is not None:
@@ -336,9 +343,9 @@ class RunScreen(Screen[None]):
                 f"Baseline: {safe_text(verdict.baseline.state)}"
             )
             if verdict.baseline.reason:
-                lines.append(f"Baseline detail: {safe_text(verdict.baseline.reason)}")
+                lines.append(f"Baseline detail: {_display(verdict.baseline.reason)}")
             for reason in verdict.incomplete:
-                lines.append(f"Incomplete: {safe_text(reason)}")
+                lines.append(f"Incomplete: {_display(reason)}")
         lines.append("\nF: inspect results and findings · Esc: return to the plan.")
         self.query_one("#run-result", Static).update("\n".join(lines))
 
