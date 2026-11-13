@@ -158,6 +158,11 @@ def test_list_runs_cursor_handles_equal_timestamps_and_newer_insertions(tmp_path
     first = store.list_runs(target_id="demo-app", limit=21)
     assert [row[0] for row in first[:20]] == [f"run-{i:02d}" for i in range(20)]
     cursor = (first[19][3], first[19][0])
+    # A cursor uses values, so deleting its originating row does not invalidate it.
+    import sqlite3
+
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("DELETE FROM runs WHERE run_id = ?", (first[19][0],))
     store.save_run(
         record(target="demo-app").model_copy(
             update={"run_id": "newer", "started_at": "2027-01-01T00:00:00+00:00"}
