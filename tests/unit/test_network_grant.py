@@ -1,0 +1,83 @@
+"""When the host grants network to a plugin check, and what the plan says when it does not."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from sarasec.config.schema import Manifest
+from sarasec.core.netgrant import NetworkGrant, network_grant
+
+
+def manifest(**over: Any) -> Manifest:
+    body: dict[str, Any] = {
+        "schema_version": 1,
+        "target": {
+            "id": "t",
+            "repository": "o/r",
+            "languages": ["python"],
+            "environments": ["isolated_test"],
+        },
+        "execution": {"network": "allowed"},
+        "network_tests": {
+            "allowed_environments": ["isolated_test"],
+            "allowed_hosts": ["127.0.0.1:8000"],
+        },
+    }
+    body.update(over)
+    return Manifest.model_validate(body)
+
+
+def test_a_complete_manifest_grants_its_environment_and_hosts() -> None:
+    grant = network_grant(manifest(), pull_request=False)
+    assert isinstance(grant, NetworkGrant)
+    assert grant.environments == ("isolated_test",) and grant.hosts == ("127.0.0.1:8000",)
+    assert (grant.max_requests, grant.max_duration_seconds, grant.max_concurrency) == (100, 120, 2)
+
+
+def test_the_grant_serializes_canonically() -> None:
+    grant = network_grant(manifest(), pull_request=False)
+    assert isinstance(grant, NetworkGrant)
+    assert grant.to_json() == grant.to_json() and '"hosts":["127.0.0.1:8000"]' in grant.to_json()
+
+
+def test_pull_requests_are_never_granted() -> None:
+    assert "pull_request" in str(network_grant(manifest(), pull_request=True))
+
+
+def test_network_must_be_allowed_by_the_execution_setting() -> None:
+    assert "denied" in str(
+        network_grant(manifest(execution={"network": "denied"}), pull_request=False)
+    )
+
+
+def test_hosts_must_be_named() -> None:
+    no_hosts = {"allowed_environments": ["isolated_test"], "allowed_hosts": []}
+    assert "allowed_hosts" in str(
+        network_grant(manifest(network_tests=no_hosts), pull_request=False)
+    )
+
+
+@pytest.mark.parametrize(
+    ("declared", "allowed"),
+    [([], ["isolated_test"]), (["staging"], ["isolated_test"]), (["isolated_test"], ["staging"])],
+)
+def test_the_environment_must_be_declared_by_the_target_and_allowed(
+    declared: list[str], allowed: list[str]
+) -> None:
+    target = {"id": "t", "repository": "o/r", "languages": ["python"], "environments": declared}
+    tests = {"allowed_environments": allowed, "allowed_hosts": ["127.0.0.1:8000"]}
+    found = network_grant(manifest(target=target, network_tests=tests), pull_request=False)
+    assert "environment" in str(found) and not isinstance(found, NetworkGrant)
+
+
+def test_production_is_not_an_environment_that_can_exist() -> None:
+    target = {
+        "id": "t",
+        "repository": "o/r",
+        "languages": ["python"],
+        "environments": ["production"],
+    }
+    with pytest.raises(ValueError):
+        manifest(target=target)

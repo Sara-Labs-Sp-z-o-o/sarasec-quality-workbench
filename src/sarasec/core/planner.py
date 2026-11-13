@@ -18,6 +18,7 @@ from sarasec.core.modules import (
     Mode,
     ModuleSpec,
 )
+from sarasec.core.netgrant import network_grant
 from sarasec.findings.models import PluginProvenance
 from sarasec.plugins.compat import HOST_API
 from sarasec.plugins.config import CheckConfigError, effective_check_config
@@ -126,6 +127,7 @@ def _plugin_entry(
     mode_source: str,
     settings: dict[str, Any],
     context: Context,
+    manifest: Manifest,
     ingest_on: bool = True,
 ) -> PlanEntry:
     """Plan one plugin check. Pure: availability and the descriptor come from the registry."""
@@ -173,10 +175,13 @@ def _plugin_entry(
             PlanStatus.NOT_APPLICABLE, f"check does not support the {context.value} context", ref
         )
     if network:
-        # Declared permissions are requests, never grants; the host grants no network yet.
-        return entry(
-            PlanStatus.BLOCKED_NETWORK, "plugin requests network access; the host grants none", ref
-        )
+        # Declared permissions are requests, never grants: the manifest has to name where the
+        # dynamic tests may go (see sarasec.core.netgrant).
+        grant = network_grant(manifest, pull_request=context is Context.PULL_REQUEST)
+        if isinstance(grant, str):
+            return entry(
+                PlanStatus.BLOCKED_NETWORK, f"plugin requests network access; {grant}", ref
+            )
     if check.entrypoint is None:
         return entry(
             PlanStatus.UNAVAILABLE, "check declares no entrypoint, so nothing can run it", ref
@@ -216,6 +221,7 @@ def build_plan(
                     "manifest" if plugin_cfg else "default",
                     dict(plugin_cfg.settings) if plugin_cfg else {},
                     context,
+                    manifest,
                     ingest_on,
                 )
             )
@@ -241,6 +247,7 @@ def build_plan(
                     source,
                     dict(alias_cfg.settings) if alias_cfg else {},
                     context,
+                    manifest,
                     ingest_on,
                 )
             )
