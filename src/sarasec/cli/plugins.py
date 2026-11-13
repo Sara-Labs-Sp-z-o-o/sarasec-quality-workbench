@@ -11,7 +11,7 @@ import yaml
 
 from sarasec.bundle import BundleError, compute, drift, load_lock
 from sarasec.core.store import Store, StoreError
-from sarasec.core.text import safe_text
+from sarasec.core.text import safe_text, tab_row
 from sarasec.plugins.compat import HOST_API
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import descriptor_json_schema
@@ -49,9 +49,8 @@ def _echo(text: str = "", *, err: bool = False) -> None:
 
 
 def _row(*fields: str, note: str = "") -> None:
-    """Print one tab-separated row. Each field is sanitised on its own, so the separators the
-    command itself writes stay readable while untrusted text cannot smuggle one in."""
-    typer.echo("\t".join(safe_text(f) for f in fields) + safe_text(note))
+    """Print one tab-separated row; see :func:`sarasec.core.text.tab_row`."""
+    typer.echo(tab_row(*fields, note=note))
 
 
 def _fail(message: str, problems: tuple[str, ...] = ()) -> typer.Exit:

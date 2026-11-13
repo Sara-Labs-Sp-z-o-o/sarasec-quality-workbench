@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app
@@ -101,3 +102,93 @@ def test_run_with_everything_disabled_is_incomplete(tmp_path: Path) -> None:
     repo.mkdir()
     r = runner.invoke(app, ["run", "--manifest", str(m), "--repo", str(repo), "--profile", "none"])
     assert r.exit_code == 2  # nothing was verified, so the run cannot pass
+
+
+def test_targets_list_neutralizes_a_hostile_manifest_path() -> None:
+    from sarasec.core.store import Store
+
+    hostile = Path("/work/d\x1b[2Jir\nforged\trow/sarasec.yaml")
+    Store().register_target("demo-app", "https://example.org/demo", hostile, "a" * 64)
+    out = runner.invoke(app, ["targets", "list"]).output
+    assert "\x1b" not in out
+    (line,) = out.splitlines()
+    assert line.split("\t")[:3] == ["demo-app", "https://example.org/demo", "a" * 12]
+    assert line.count("\t") == 3, "only the separators the command wrote"
+    expected = (
+        str(hostile).replace("\x1b", "\ufffd").replace("\n", "\ufffd").replace("\t", "\ufffd")
+    )
+    assert line.split("\t")[3] == expected
+
+
+def test_runs_list_neutralizes_stored_fields_and_keeps_columns() -> None:
+    from contextlib import closing
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    with closing(store._connect()) as conn:
+        conn.execute(
+            "INSERT INTO runs (run_id, target_id, status, started_at) VALUES (?, ?, ?, ?)",
+            ("run\x1b[31m1", "demo\tapp", "in\ncomplete\u202e", "2026-01-01T00:00:00+00:00"),
+        )
+    out = runner.invoke(app, ["runs", "list"]).output
+    assert "\x1b" not in out and "\u202e" not in out
+    (line,) = out.splitlines()
+    assert line.split("\t") == [
+        "run\ufffd[31m1",
+        "demo\ufffdapp",
+        "in\ufffdcomplete\ufffd",
+        "2026-01-01T00:00:00+00:00",
+    ]
+
+
+def test_run_output_neutralizes_stored_text(
+    demo_manifest: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sarasec.cli.app import _print_run
+    from sarasec.findings.models import RunRecord
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert runner.invoke(app, ["targets", "add", str(demo_manifest)]).exit_code == 0
+    stored = json.loads(
+        runner.invoke(app, ["run", "--target", "demo-app", "--repo", str(repo), "--json"]).output
+    )
+    stored["profile"] = "fa\x1b[2Jst"
+    stored["modules"][0]["key"] = "quality.ru\x1b]0;x\x07ff"
+    stored["modules"][0]["reason"] = "line\nforged"
+    stored["verdict"] = {
+        "status": "policy_failed",
+        "exit_code": 1,
+        "policy_digest": "d" * 64,
+        "evaluated_on": "2026-01-01",
+        "baseline": {"state": "none"},
+        "verdict_digest": "e" * 64,
+        "blocking": [
+            {
+                "module": "quality.ruff\x1b[31m",
+                "finding_id": "f1",
+                "fingerprint": "p" * 64,
+                "rule_id": "E501\x1b[0m",
+                "path": "src/a\nb.py",
+                "severity": "high",
+                "relation": "new",
+                "reason": "new finding\x1b[2J at or above the gate threshold",
+            }
+        ],
+        "waivers": [
+            {
+                "id": "w\x1b[1m1",
+                "module": "quality.ruff",
+                "state": "expired",
+                "matched": 0,
+                "approver": "someone",
+                "expires": "2026-01-01\x1b[0m",
+            }
+        ],
+    }
+    _print_run(RunRecord.model_validate(stored))
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out
+    assert "forged" in out and "BLOCKS quality.ruff�[31m E501�[0m src/a�b.py" in out
+    assert all(not line.startswith("forged") for line in out.splitlines())
