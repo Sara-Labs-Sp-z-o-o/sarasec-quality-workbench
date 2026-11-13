@@ -126,3 +126,35 @@ async def test_stored_policy_verdict_is_shown_separately(tmp_path: Path) -> None
         summary = str(app.screen.query_one("#results-summary", Static).render())
         assert "Policy: policy_failed (exit 1)" in summary
         assert "not evaluated" not in summary
+
+
+async def test_findings_list_resizes_with_terminal(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    store.save_run(record(module(findings=(finding(),)), target="demo-app"))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        listing = app.screen.query_one("#findings-list", ListView)
+        short_height = listing.region.height
+        await pilot.resize_terminal(100, 55)
+        await pilot.pause()
+        tall_height = listing.region.height
+        assert short_height >= 5
+        assert tall_height > short_height + 10
+        await pilot.resize_terminal(80, 10)
+        await pilot.pause()
+        assert listing.region.height >= 5
+        await pilot.press("tab", "enter")
+        assert isinstance(app.screen, FindingScreen)
+
+
+def test_finding_detail_preserves_multiline_evidence_and_sanitizes_text() -> None:
+    from sarasec.tui.findings import render_finding
+
+    item = finding(message="one\ntwo\x1b[2J").model_copy(
+        update={"evidence_excerpt": "first line\nsecond line\x1b[2J"}
+    )
+    text = render_finding("quality.example", item).plain
+    assert "first line\nsecond line" in text
+    assert "one\ntwo" in text
+    assert "\x1b" not in text
+    assert "Not provided" in text

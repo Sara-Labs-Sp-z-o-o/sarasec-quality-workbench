@@ -24,6 +24,64 @@ def clean(value: object) -> str:
     return safe_text(redact(str(value), 1000))
 
 
+def status_style(status: str) -> str:
+    if status == "passed":
+        return "green"
+    if status in {"error", "policy_failed", "failed_to_start"}:
+        return "bold red"
+    if status in {"incomplete", "findings", "cancelled"}:
+        return "yellow"
+    return "dim"
+
+
+def clean_block(value: str | None) -> str:
+    """Preserve line breaks in evidence without allowing terminal control sequences."""
+    if not value:
+        return "Not provided"
+    return "\n".join(safe_text(line) for line in redact(value, 4000).split("\n"))
+
+
+def render_finding(module: str, finding: Finding) -> Text:
+    """Group finding details with visual hierarchy while keeping text literal."""
+    f = finding
+    severity_style = {
+        "critical": "bold red",
+        "high": "bold red",
+        "medium": "bold yellow",
+        "low": "bold cyan",
+        "info": "dim",
+    }.get(f.severity.value, "bold")
+    text = Text()
+    text.append("FINDING  ", style="bold cyan")
+    text.append(clean(f.rule_id) + "\n\n", style="bold")
+    text.append("SEVERITY  ", style="dim")
+    text.append(clean(f.severity.value).upper(), style=severity_style)
+    text.append("    CONFIDENCE  ", style="dim")
+    text.append(clean(f.confidence.value) + "\n")
+    text.append("BASELINE  ", style="dim")
+    text.append(clean(f.baseline_relation.value))
+    text.append("    VERIFICATION  ", style="dim")
+    text.append(clean(f.verification_status.value) + "\n\n")
+    text.append("LOCATION  ", style="bold cyan")
+    text.append(location(f), style="bold")
+    text.append(f"    Occurrences: {f.occurrence_count}\n")
+    text.append("MODULE    ", style="dim")
+    text.append(f"{clean(module)}  ·  {clean(f.engine)} {clean(f.engine_version or 'unknown')}\n")
+    for title, body in (
+        ("MESSAGE", f.message),
+        ("EVIDENCE", f.evidence_excerpt),
+        ("REMEDIATION", f.remediation_guidance),
+    ):
+        text.append(f"\n{title}\n", style="bold cyan")
+        text.append(clean_block(body) + "\n")
+    text.append("\nFINDING ID  ", style="dim")
+    text.append(clean(f.finding_id) + "\n")
+    text.append("FINGERPRINT ", style="dim")
+    text.append(clean(f.fingerprint) + "\n\n", style="dim")
+    text.append("Read-only · Esc: back", style="dim")
+    return text
+
+
 def location(finding: Finding) -> str:
     path = clean(finding.path)
     return f"{path}:{finding.span.line_start}" if finding.span else path
@@ -110,7 +168,7 @@ class ResultsScreen(Screen[None]):
     CSS = """
     #results-content { height: 1fr; padding: 0 1; }
     #results-summary, #results-modules, #findings-heading { height: auto; }
-    #findings-list { height: 10; min-height: 3; border: solid $primary; }
+    #findings-list { height: 1fr; min-height: 5; border: solid $primary; }
     """
 
     def __init__(self, record: RunRecord) -> None:
@@ -130,30 +188,44 @@ class ResultsScreen(Screen[None]):
                 if verdict is not None
                 else "not evaluated"
             )
-            yield Static(
-                f"RUN RESULTS · {clean(self.record.target_id)}\n"
+            summary = Text()
+            summary.append("RUN RESULTS  ", style="bold cyan")
+            summary.append(clean(self.record.target_id) + "\n", style="bold")
+            summary.append(
                 f"Run: {clean(self.record.run_id)}  |  Profile: {clean(self.record.profile)}\n"
-                f"Recorded status: {clean(self.record.status.value)}  |  Policy: {policy}\n"
-                f"Started: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
-                "Stored results · Tab: findings · Enter: inspect · Esc: back",
-                id="results-summary",
-                markup=False,
             )
-            lines = ["\nMODULE RESULTS"]
+            summary.append("Recorded status: ", style="dim")
+            summary.append(
+                clean(self.record.status.value), style=status_style(self.record.status.value)
+            )
+            summary.append("  |  Policy: ", style="dim")
+            summary.append(
+                policy, style="yellow" if verdict is None else status_style(verdict.status.value)
+            )
+            summary.append(
+                f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
+            )
+            summary.append(
+                "Stored results · Tab: findings · Enter: inspect · Esc: back", style="dim"
+            )
+            yield Static(summary, id="results-summary", markup=False)
+            modules = Text("\nMODULE RESULTS\n", style="bold cyan")
             for module in self.record.modules:
-                reason = f" — {clean(module.reason)}" if module.reason else ""
+                modules.append(clean(module.key), style="bold")
+                modules.append("  |  ")
+                modules.append(clean(module.status.value), style=status_style(module.status.value))
                 coverage = (
                     f" · analyzed {module.coverage.analyzed} {clean(module.coverage.unit)}"
                     if module.coverage
                     else " · coverage not reported"
                 )
-                lines.append(
-                    f"{clean(module.key)}  |  {clean(module.status.value)}  |  "
-                    f"{len(module.findings)} finding(s){coverage}{reason}"
-                )
+                modules.append(f"  |  {len(module.findings)} finding(s){coverage}")
+                if module.reason:
+                    modules.append(f"\n  {clean(module.reason)}", style="yellow")
+                modules.append("\n")
             if not self.record.modules:
-                lines.append("No module results were recorded.")
-            yield Static("\n".join(lines), id="results-modules", markup=False)
+                modules.append("No module results were recorded.\n")
+            yield Static(modules, id="results-modules", markup=False)
             yield Static(
                 (
                     f"\nFINDINGS · showing first {len(self.findings)} of {self.finding_count}"
@@ -214,24 +286,10 @@ class FindingScreen(Screen[None]):
         self.finding = finding
 
     def compose(self) -> ComposeResult:
-        f = self.finding
         yield Header()
         with VerticalScroll(id="finding-content"):
             yield Static(
-                f"FINDING · {clean(f.rule_id)}\n\n"
-                f"Severity: {clean(f.severity.value)}  |  Confidence: {clean(f.confidence.value)}\n"
-                f"Baseline: {clean(f.baseline_relation.value)}  |  "
-                f"Verification: {clean(f.verification_status.value)}\n"
-                f"Module: {clean(self.module)}  |  Engine: {clean(f.engine)} "
-                f"{clean(f.engine_version or 'unknown')}\n"
-                f"Location: {location(f)}  |  Occurrences: {f.occurrence_count}\n\n"
-                f"MESSAGE\n{clean(f.message)}\n\n"
-                f"EVIDENCE\n{clean(f.evidence_excerpt or 'Not provided')}\n\n"
-                f"REMEDIATION\n{clean(f.remediation_guidance or 'Not provided')}\n\n"
-                f"Finding ID: {clean(f.finding_id)}\nFingerprint: {clean(f.fingerprint)}\n\n"
-                "Read-only · Esc: back",
-                id="finding-detail",
-                markup=False,
+                render_finding(self.module, self.finding), id="finding-detail", markup=False
             )
         yield Footer()
 
