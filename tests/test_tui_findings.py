@@ -204,6 +204,10 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
         await pilot.press("down", "enter", "h", "enter")
         assert isinstance(app.screen, ResultsScreen)
         screen = app.screen
+        for _ in range(50):
+            if len(screen.findings) == 50:
+                break
+            await pilot.pause(0.1)
         assert len(screen.findings) == 50
         assert "1–50 of 52" in str(screen.query_one("#findings-heading", Static).render())
         await pilot.press("right_square_bracket")

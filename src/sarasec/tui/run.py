@@ -1,30 +1,76 @@
-"""Launch a local plan using the shared runner and run store."""
+"""Launch a local plan, apply shared policy, and persist the evaluated run."""
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
+import subprocess
 import threading
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Literal
 
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Input, Static
+from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
+from sarasec.baseline.load import BaselineError, check_target, checkout_unusable_reason, verified
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
 from sarasec.core.planner import Plan, PlanStatus
-from sarasec.core.runner import execute_plan
-from sarasec.core.store import Store
+from sarasec.core.runner import compute_seal, execute_plan
+from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import RunRecord
+from sarasec.findings.models import CheckoutProvenance, RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
+from sarasec.policy.engine import evaluate
 from sarasec.tui.findings import ResultsScreen
+
+
+def _display(value: object, limit: int = 1000) -> str:
+    """Redact stored or scanner-derived text before rendering it in the terminal."""
+    return safe_text(redact(str(value), limit))
+
+
+def _current_revision(repo: Path) -> str | None:
+    """Read the checkout's current commit without a shell; tolerate non-git directories."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    revision = result.stdout.strip()
+    return revision if revision else None
+
+
+def _checkout_state(repo: Path) -> tuple[str | None, Literal["clean", "dirty", "unknown"]]:
+    """Observe Git state; ignored files and changes during a scan are not captured."""
+    revision = _current_revision(repo)
+    if revision is None:
+        return None, "unknown"
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=normal"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return revision, "unknown"
+    return revision, "dirty" if result.stdout else "clean"
 
 
 def run_local_plan(
@@ -34,12 +80,32 @@ def run_local_plan(
     store: Store,
     repo: Path,
     cancel: threading.Event,
+    *,
+    baseline: RunRecord | None = None,
+    baseline_source: str | None = None,
+    head_sha: str | None = None,
+    base_sha: str | None = None,
 ) -> RunRecord:
-    """Execute and persist a local plan, with the same lease lifecycle as the CLI."""
+    """Execute, evaluate and persist a local plan using shared backend services."""
     if not repo.is_dir():
         raise ValueError("Choose an existing repository directory")
     if any(e.network_active and e.status is PlanStatus.PLANNED for e in plan.entries):
         raise ValueError("Network-enabled checks cannot be launched from this screen yet")
+    if baseline is not None:
+        baseline = verified(baseline)
+        check_target(baseline, manifest.target.id, manifest.target.repository)
+        if baseline.head_sha is None:
+            raise BaselineError("Selected baseline does not record the revision it scanned")
+        if not base_sha:
+            raise BaselineError("Enter the base revision scanned by the selected baseline")
+        if baseline.head_sha != base_sha:
+            raise BaselineError(
+                f"Selected baseline scanned {baseline.head_sha[:12]}, not base revision "
+                f"{base_sha[:12]}"
+            )
+        if reason := checkout_unusable_reason(baseline):
+            raise BaselineError(reason)
+    observed_head, state_before = _checkout_state(repo)
     store.recover_interrupted()
     with ExitStack() as leases:
 
@@ -54,25 +120,48 @@ def run_local_plan(
             merged_adapters(default_adapters(), plan, manifest, registry),
             policy=CommandPolicy(allowed_binaries=frozenset()),
             cancel=cancel,
+            head_sha=head_sha,
+            base_sha=base_sha,
             on_start=on_start,
         )
+        head_after, state_after = _checkout_state(repo)
+        checkout = CheckoutProvenance(
+            observed_head=observed_head,
+            state_before=state_before,
+            state_after=state_after,
+            head_after=head_after,
+            revision_matches=(head_sha == observed_head) if head_sha and observed_head else None,
+        )
+        record = record.model_copy(update={"checkout": checkout})
+        record = record.model_copy(update={"integrity": compute_seal(record)})
+        record = evaluate(record, manifest, baseline=baseline, baseline_source=baseline_source)
         store.save_run(record)
         return record
 
 
 class RunScreen(Screen[None]):
-    """Collect a checkout path and run without blocking the terminal event loop."""
+    """Collect run settings and execute off the terminal event loop."""
 
     BINDINGS = [
         Binding("escape", "back", "Back", priority=True),
         Binding("q", "back", "Back"),
         Binding("ctrl+x", "cancel_run", "Cancel run", priority=True),
+        Binding("ctrl+enter", "start_run", "Start", priority=True),
+        Binding("enter", "setup_enter", show=False, priority=True),
+        Binding("down", "setup_next", show=False, priority=True),
+        Binding("up", "setup_previous", show=False, priority=True),
         Binding("f", "results", "Results"),
     ]
     CSS = """
-    #run-content { height: 1fr; padding: 0 1; }
-    #run-intro, #run-status, #run-result { height: auto; }
-    #run-repo { height: 3; }
+    #run-layout { height: 1fr; padding: 0 1; }
+    #run-content { height: 1fr; }
+    .run-section { height: auto; border: round $primary; padding: 0 1; margin-bottom: 1; }
+    .section-heading { height: auto; color: $text-accent; text-style: bold; margin-top: 1; }
+    .section-help { height: auto; color: $text-muted; margin-bottom: 1; }
+    #run-intro, #run-status, #run-result, #run-baseline-info, #run-head-info { height: auto; }
+    #run-repo, #run-head, #run-base { height: 3; }
+    #run-baseline { width: 100%; }
+    #run-start { height: 3; margin-top: 1; }
     """
 
     def __init__(
@@ -86,56 +175,313 @@ class RunScreen(Screen[None]):
         self.cancel_event = threading.Event()
         self.running = False
         self.finished = False
+        self.preparing = False
+        self.ready = False
+        self.head_default = ""
+        self.head_manually_edited = False
         self.record: RunRecord | None = None
+        self.baselines: dict[str, RunRecord] = {}
+        self.baseline_warning = ""
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with VerticalScroll(id="run-content"):
+        with Vertical(id="run-layout"):
+            with VerticalScroll(id="run-content"):
+                with Vertical(classes="run-section"):
+                    yield Static(
+                        f"RUN CHECKS · {safe_text(self.plan.target_id)} · "
+                        f"{safe_text(self.plan.profile)} profile",
+                        id="run-intro",
+                        classes="section-heading",
+                        markup=False,
+                    )
+                    yield Static(
+                        "Uses the saved manifest and plan. Session-only edits are not included. "
+                        "Network-enabled checks are refused here.",
+                        classes="section-help",
+                        markup=False,
+                    )
+                with Vertical(classes="run-section"):
+                    yield Static("1  CHECKOUT", classes="section-heading")
+                    yield Static(
+                        "Choose the local folder to analyze. Defaults to the directory where "
+                        "SaraSec was started. Press Enter or Down to continue.",
+                        classes="section-help",
+                        markup=False,
+                    )
+                    yield Label("Repository folder", id="run-repo-label")
+                    yield Input(value=str(Path.cwd().resolve()), id="run-repo")
+                with Vertical(classes="run-section"):
+                    yield Static("2  BASELINE (OPTIONAL)", classes="section-heading")
+                    yield Static(
+                        "Leave this as No baseline for a standalone run. To compare, choose a "
+                        "verified run for this target; its revision will fill the Base field "
+                        "below. Press Enter to open the choices; Down moves to Base.",
+                        classes="section-help",
+                        markup=False,
+                    )
+                    yield Select(
+                        [("No baseline · evaluate without comparison", "")],
+                        allow_blank=False,
+                        value="",
+                        id="run-baseline",
+                    )
+                    yield Static("Loading recent runs…", id="run-baseline-info", markup=False)
+                with Vertical(classes="run-section"):
+                    yield Static("3  REVISIONS", classes="section-heading")
+                    yield Static(
+                        "Head defaults to the current commit in the checkout above. Base is "
+                        "filled from the selected baseline and must match it exactly. Use Down "
+                        "through Base and Head to reach Start run. Head is declared metadata; "
+                        "checkout state is recorded before and after the scan.",
+                        classes="section-help",
+                        markup=False,
+                    )
+                    yield Label("Base revision", id="run-base-label")
+                    yield Input(placeholder="Only needed when you select a baseline", id="run-base")
+                    yield Label("Head revision", id="run-head-label")
+                    yield Input(placeholder="Reading current checkout…", id="run-head")
+                    yield Static("", id="run-head-info", markup=False)
+                yield Static(
+                    "Diff and rename-map files are available from the CLI. Ctrl+X cancels a run.",
+                    id="run-details",
+                    classes="section-help",
+                    markup=False,
+                )
+                yield Static("", id="run-result", markup=False)
+            yield Button("Start run  ·  Ctrl+Enter", id="run-start", disabled=True)
             yield Static(
-                f"LOCAL RUN — {safe_text(self.plan.target_id)} / {safe_text(self.plan.profile)}\n"
-                f"Plan: {self.plan.digest}\n"
-                "Enter the path to the checkout to analyze, then press Enter to start.\n"
-                "The saved plan is used; session-only module drafts are excluded.\n"
-                "Network-enabled checks cannot be launched here. Ctrl+X requests cancellation.",
-                id="run-intro",
+                "Ready · Review the checkout, then start the run.",
+                id="run-status",
                 markup=False,
             )
-            yield Input(placeholder="Checkout directory (required)", id="run-repo")
-            yield Static("No run started.", id="run-status", markup=False)
-            yield Static("", id="run-result", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#run-repo", Input).focus()
+        # Wait until the first refresh so Select's internal overlay is mounted before
+        # the async loader calls set_options (notably on Windows/Python 3.12).
+        self.call_after_refresh(self._start_initial_values)
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        if self.running or self.finished:
+    def _start_initial_values(self) -> None:
+        if self.is_attached:
+            self.run_worker(
+                self._load_initial_values(), name="load-run-defaults", group="run-setup"
+            )
+
+    async def _load_initial_values(self) -> None:
+        repo = Path(self.query_one("#run-repo", Input).value)
+        (choices, self.baselines, info), revision = await asyncio.gather(
+            asyncio.to_thread(self._read_baselines), asyncio.to_thread(_current_revision, repo)
+        )
+        if not self.is_attached:
             return
+        self.query_one("#run-baseline", Select).set_options(choices)
+        self.query_one("#run-baseline-info", Static).update(info)
+        self.head_default = revision or ""
+        self.query_one("#run-head", Input).value = self.head_default
+        self.query_one("#run-head-info", Static).update(
+            f"Defaulted to current commit {self.head_default[:12]}."
+            if revision
+            else (
+                "Could not read a Git commit here. Enter a revision if you have one; "
+                "it is optional."
+            )
+        )
+        self.ready = True
+        self.query_one("#run-start", Button).disabled = False
+        self.refresh_bindings()
+
+    def _read_baselines(self) -> tuple[list[tuple[str, str]], dict[str, RunRecord], str]:
+        choices: list[tuple[str, str]] = [("No baseline · evaluate without comparison", "")]
+        baselines: dict[str, RunRecord] = {}
+        rejected = 0
         try:
-            if not event.value.strip():
+            rows = self.store.list_runs(target_id=self.plan.target_id, limit=20)
+            for run_id, target_id, status, started_at in rows:
+                try:
+                    record = self.store.get_run(run_id)
+                    if record is None or target_id != self.plan.target_id:
+                        rejected += 1
+                        continue
+                    record = verified(record)
+                    check_target(record, self.plan.target_id, self.manifest.target.repository)
+                except (BaselineError, StoreError, sqlite3.Error, OSError, ValueError):
+                    rejected += 1
+                    continue
+                baselines[run_id] = record
+                revision = (record.head_sha or "revision unknown")[:12]
+                label = f"{started_at} · {status} · {revision} · {run_id[:12]}"
+                choices.append((_display(label, 300), run_id))
+            info = (
+                f"{len(baselines)} verified stored run(s) available for this target."
+                if baselines
+                else (
+                    "No verified stored runs for this target; you can still run without a baseline."
+                )
+            )
+            self.baseline_warning = (
+                f" {rejected} stored run(s) excluded: missing, invalid, or mismatched."
+                if rejected
+                else ""
+            )
+            info += self.baseline_warning
+        except (StoreError, sqlite3.Error, OSError) as exc:
+            info = f"Could not load stored runs: {_display(exc)}"
+            self.baseline_warning = f" {info}"
+        return choices, baselines, info
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "run-baseline":
+            return
+        selected = event.value
+        record = self.baselines.get(str(selected)) if selected else None
+        if record is not None and record.head_sha:
+            self.query_one("#run-base", Input).value = record.head_sha
+        self._update_baseline_info()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "run-base":
+            self._update_baseline_info()
+        elif event.input.id == "run-head":
+            self.head_manually_edited = event.value.strip() != self.head_default
+            if self.head_manually_edited:
+                self.query_one("#run-head-info", Static).update(
+                    "Manually entered head is unverified and may differ from the checkout. "
+                    "The observed Git HEAD is recorded when the run starts."
+                )
+            elif self.ready:
+                self.query_one("#run-head-info", Static).update(
+                    "Head will be refreshed from the selected checkout when the run starts."
+                )
+
+    def _update_baseline_info(self) -> None:
+        selected = self.query_one("#run-baseline", Select).value
+        run_id = str(selected) if selected else ""
+        base_input = self.query_one("#run-base", Input)
+        if not run_id:
+            self.query_one("#run-baseline-info", Static).update(
+                "No baseline selected. Gate findings that cannot be compared may make the run "
+                "incomplete." + self.baseline_warning
+            )
+            return
+        record = self.baselines.get(run_id)
+        if record is None:
+            self.query_one("#run-baseline-info", Static).update(
+                "Selected baseline is no longer available; reload the screen and choose again."
+            )
+            return
+        revision = record.head_sha or "unknown"
+        info = f"Baseline revision: {_display(revision, 128)}. "
+        if record.head_sha and base_input.value.strip() == record.head_sha:
+            info += "Declared base matches."
+        elif record.head_sha:
+            info += "Enter this exact revision as the base to enable comparison."
+        else:
+            info += "This run has no recorded revision and cannot be used as a baseline."
+        self.query_one("#run-baseline-info", Static).update(info + self.baseline_warning)
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "run-start":
+            await self.action_start_run()
+
+    async def action_start_run(self) -> None:
+        if not self.ready or self.running or self.preparing or self.finished:
+            return
+        self.preparing = True
+        self._set_setup_disabled(True)
+        self.query_one("#run-status", Static).update("Preparing checkout and baseline details…")
+        try:
+            repo_value = self.query_one("#run-repo", Input).value.strip()
+            if not repo_value:
                 raise ValueError("Enter a checkout directory")
-            repo = Path(event.value.strip()).expanduser().resolve()
+            repo = Path(repo_value).expanduser().resolve()
             if not repo.is_dir():
                 raise ValueError("Choose an existing repository directory")
-        except (OSError, RuntimeError, ValueError) as exc:
-            status = self.query_one("#run-status", Static)
-            status.update(f"Cannot start: {safe_text(str(exc))}")
-            status.scroll_visible(animate=False)
+            baseline_id = self.query_one("#run-baseline", Select).value
+            run_id = str(baseline_id) if baseline_id else None
+            baseline = await asyncio.to_thread(self._validated_baseline, run_id) if run_id else None
+            head_sha = self.query_one("#run-head", Input).value.strip() or None
+            if not self.head_manually_edited:
+                head_sha = await asyncio.to_thread(_current_revision, repo)
+                self.head_default = head_sha or ""
+                self.query_one("#run-head", Input).value = self.head_default
+                self.query_one("#run-head-info", Static).update(
+                    f"Defaulted to current commit {head_sha[:12]}."
+                    if head_sha
+                    else "No Git commit found for this folder; head revision left blank."
+                )
+            if not self.is_attached:
+                return
+            source: str | None = None
+            base_sha = self.query_one("#run-base", Input).value.strip() or None
+            if baseline is not None and run_id is not None:
+                if baseline.head_sha is None:
+                    raise BaselineError(
+                        "Selected baseline does not record a revision; choose another run"
+                    )
+                if not base_sha:
+                    raise BaselineError("Enter the base revision scanned by the selected baseline")
+                if baseline.head_sha != base_sha:
+                    raise BaselineError(
+                        f"Base revision must match selected baseline {baseline.head_sha[:12]}"
+                    )
+                source = f"run {run_id}"
+        except (OSError, RuntimeError, ValueError, StoreError, BaselineError, sqlite3.Error) as exc:
+            self.preparing = False
+            self._set_setup_disabled(False)
+            self.refresh_bindings()
+            self.query_one("#run-status", Static).update(
+                f"Cannot start: {safe_text(redact(str(exc), 300))}"
+            )
+            self.query_one("#run-status", Static).scroll_visible(animate=False)
             return
+        self.preparing = False
         self.running = True
         self.refresh_bindings()
-        self.query_one("#run-repo", Input).disabled = True
-        status = self.query_one("#run-status", Static)
-        status.update("Running… Ctrl+X requests cancellation. Live progress is not available yet.")
+        self.query_one("#run-status", Static).update(
+            "Running… Ctrl+X requests cancellation. Live progress is not available yet."
+        )
         self.query_one("#run-content", VerticalScroll).focus()
-        status.scroll_visible(animate=False)
-        self.run_in_background(repo)
+        self.query_one("#run-status", Static).scroll_visible(animate=False)
+        self.run_in_background(repo, baseline, source, head_sha, base_sha)
+
+    def _validated_baseline(self, run_id: str) -> RunRecord:
+        stored = self.store.get_run(run_id)
+        if stored is None:
+            raise BaselineError("Selected baseline is no longer available")
+        baseline = verified(stored)
+        check_target(baseline, self.plan.target_id, self.manifest.target.repository)
+        if reason := checkout_unusable_reason(baseline):
+            raise BaselineError(reason)
+        return baseline
+
+    def _set_setup_disabled(self, disabled: bool) -> None:
+        for selector in ("#run-repo", "#run-baseline", "#run-base", "#run-head", "#run-start"):
+            widget = self.query_one(selector)
+            widget.disabled = disabled
 
     @work(thread=True)
-    def run_in_background(self, repo: Path) -> None:
+    def run_in_background(
+        self,
+        repo: Path,
+        baseline: RunRecord | None,
+        baseline_source: str | None,
+        head_sha: str | None,
+        base_sha: str | None,
+    ) -> None:
         try:
             record = run_local_plan(
-                self.plan, self.manifest, self.registry, self.store, repo, self.cancel_event
+                self.plan,
+                self.manifest,
+                self.registry,
+                self.store,
+                repo,
+                self.cancel_event,
+                baseline=baseline,
+                baseline_source=baseline_source,
+                head_sha=head_sha,
+                base_sha=base_sha,
             )
         except Exception as exc:
             self.app.call_from_thread(self._finish, None, redact(str(exc), 300))
@@ -145,6 +491,7 @@ class RunScreen(Screen[None]):
     def _finish(self, record: RunRecord | None, error: str | None) -> None:
         self.running = False
         self.finished = True
+        self._set_setup_disabled(True)
         if error is not None:
             self.refresh_bindings()
             self.query_one("#run-status", Static).update(f"Run failed: {safe_text(error)}")
@@ -152,24 +499,77 @@ class RunScreen(Screen[None]):
         assert record is not None
         self.record = record
         self.refresh_bindings()
+        verdict = record.verdict
+        policy = f"Policy {verdict.status.value}" if verdict else "Policy not evaluated"
         self.query_one("#run-status", Static).update(
-            f"Run {safe_text(record.status.value)} · stored as {safe_text(record.run_id)}"
-            " · Policy not evaluated"
+            f"Run {safe_text(record.status.value)} · {safe_text(policy)} · "
+            f"stored as {safe_text(record.run_id)}"
         )
         lines = ["", "MODULE RESULTS"]
         for module in record.modules:
-            note = f" — {safe_text(module.note)}" if module.note else ""
+            note = f" — {_display(module.note)}" if module.note else ""
             lines.append(
-                f"{safe_text(module.key)}: {safe_text(module.status.value)}"
+                f"{_display(module.key, 300)}: {_display(module.status.value, 100)}"
                 f" · {len(module.findings)} finding(s){note}"
             )
+        if verdict is not None:
+            lines.append("")
+            lines.append(
+                f"POLICY: {safe_text(verdict.status.value)} · "
+                f"Baseline: {safe_text(verdict.baseline.state)}"
+            )
+            if verdict.baseline.reason:
+                lines.append(f"Baseline detail: {_display(verdict.baseline.reason)}")
+            for reason in verdict.incomplete:
+                lines.append(f"Incomplete: {_display(reason)}")
         lines.append("\nF: inspect results and findings · Esc: return to the plan.")
         self.query_one("#run-result", Static).update("\n".join(lines))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        focused_id = self.focused.id if self.focused is not None else None
+        select = self.query_one("#run-baseline", Select)
+        if action == "setup_enter":
+            return focused_id in {"run-repo", "run-base", "run-head"}
+        if action == "setup_next":
+            if focused_id == "run-baseline":
+                return not select.expanded
+            return focused_id in {"run-repo", "run-base", "run-head"}
+        if action == "setup_previous":
+            if focused_id == "run-baseline":
+                return not select.expanded
+            return focused_id in {"run-base", "run-head", "run-start"}
+        if action == "back":
+            return not select.expanded
         if action == "results":
             return self.record is not None and not self.running
+        if action == "start_run":
+            return self.ready and not self.running and not self.preparing and not self.finished
         return True
+
+    def action_setup_enter(self) -> None:
+        self.action_setup_next()
+
+    def action_setup_next(self) -> None:
+        focused_id = self.focused.id if self.focused is not None else None
+        next_id = {
+            "run-repo": "run-baseline",
+            "run-baseline": "run-base",
+            "run-base": "run-head",
+            "run-head": "run-start",
+        }.get(focused_id or "")
+        if next_id is not None:
+            self.query_one(f"#{next_id}").focus()
+
+    def action_setup_previous(self) -> None:
+        focused_id = self.focused.id if self.focused is not None else None
+        previous_id = {
+            "run-baseline": "run-repo",
+            "run-base": "run-baseline",
+            "run-head": "run-base",
+            "run-start": "run-head",
+        }.get(focused_id or "")
+        if previous_id is not None:
+            self.query_one(f"#{previous_id}").focus()
 
     def action_results(self) -> None:
         if self.record is not None and not self.running:
@@ -183,7 +583,11 @@ class RunScreen(Screen[None]):
             )
 
     def action_back(self) -> None:
-        if self.running:
+        if self.preparing:
+            self.query_one("#run-status", Static).update(
+                "Preparing run settings; please wait a moment."
+            )
+        elif self.running:
             self.query_one("#run-status", Static).update(
                 "Run is active. Press Ctrl+X to cancel, then wait for cleanup."
             )

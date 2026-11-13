@@ -7,14 +7,14 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Footer, Header, Label, ListItem, ListView, Select, Static
+from textual.widgets import Button, Footer, Header, Label, ListItem, ListView, Select, Static
 
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
-from sarasec.core.planner import Context, PlanError, build_plan
+from sarasec.core.planner import Context, Plan, PlanError, build_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
-from sarasec.plugins.registry import RegistryError, load_registry
+from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
 from sarasec.tui.findings import HistoryScreen
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import ModulesScreen
@@ -40,7 +40,7 @@ class HelpScreen(ModalScreen[None]):
             yield Static("Help", classes="heading")
             yield Static(
                 "Tab: move focus  |  Arrows: navigate  |  Enter: select\n"
-                "M: modules  |  P: plan (R: run)  |  H: run history\n"
+                "M: modules  |  P: preview plan  |  R: run selected target  |  H: history\n"
                 "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
                 "Register targets with sarasec targets add <manifest>. "
                 "Profile selection does not run or save a scan."
@@ -55,7 +55,10 @@ class WorkbenchApp(App[None]):
         Binding("question_mark", "help", "Help"),
         Binding("m", "modules", "Modules"),
         Binding("p", "plan", "Plan"),
+        Binding("r", "run", "Run"),
         Binding("h", "history", "History"),
+        Binding("down", "focus_run", show=False, priority=True),
+        Binding("up", "focus_profile", show=False, priority=True),
     ]
     CSS = """
     Screen { layout: vertical; }
@@ -66,6 +69,7 @@ class WorkbenchApp(App[None]):
     #profile-label { margin-top: 1; }
     #profile { width: 100%; max-width: 32; }
     #selection { height: auto; margin-top: 1; }
+    #run-target { margin-top: 1; }
     """
 
     def __init__(self, target_source: TargetSource | None = None) -> None:
@@ -85,11 +89,20 @@ class WorkbenchApp(App[None]):
             yield Static("Targets", classes="heading")
             yield Static("Loading targets…", id="status", markup=False)
             yield ListView(id="targets")
-            yield Label("Profile (selection only)", id="profile-label")
-            yield Select([("standard", "standard")], allow_blank=False, id="profile", disabled=True)
-            yield Static(
-                "Select a target, then press P to preview its plan.", id="selection", markup=False
+            yield Label("Profile for plan and run", id="profile-label")
+            yield Select(
+                [("standard", "standard")],
+                allow_blank=False,
+                type_to_search=False,
+                id="profile",
+                disabled=True,
             )
+            yield Static(
+                "Select a target, then press R to run or P to preview its plan.",
+                id="selection",
+                markup=False,
+            )
+            yield Button("Run selected target", id="run-target", disabled=True)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -128,6 +141,7 @@ class WorkbenchApp(App[None]):
         if target.error:
             details += f" | Invalid: {target.error}"
         self.query_one("#selection", Static).update(safe_text(details))
+        self.query_one("#run-target", Button).disabled = profile.disabled
         if not profile.disabled:
             profile.focus()
 
@@ -139,6 +153,25 @@ class WorkbenchApp(App[None]):
             self.query_one("#selection", Static).update("Select a target first.")
             return
         self.push_screen(HistoryScreen(self.store, self.selected_target.id))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "run-target":
+            self.action_run()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        profile = self.query_one("#profile", Select)
+        run_button = self.query_one("#run-target", Button)
+        if action == "focus_run":
+            return self.focused is profile and not profile.expanded and not run_button.disabled
+        if action == "focus_profile":
+            return self.focused is run_button and not run_button.disabled
+        return True
+
+    def action_focus_run(self) -> None:
+        self.query_one("#run-target", Button).focus()
+
+    def action_focus_profile(self) -> None:
+        self.query_one("#profile", Select).focus()
 
     def action_modules(self) -> None:
         loaded = self._selected_manifest("modules")
@@ -171,23 +204,41 @@ class WorkbenchApp(App[None]):
             return None
         return loaded
 
-    def action_plan(self) -> None:
-        loaded = self._selected_manifest("plan")
+    def _selected_plan(
+        self, destination: str
+    ) -> tuple[LoadedManifest, PluginRegistry, Plan] | None:
+        loaded = self._selected_manifest(destination)
         if loaded is None:
-            return
+            return None
         profile = self.query_one("#profile", Select).value
         if not isinstance(profile, str):
             self.query_one("#selection", Static).update("Select a profile first.")
-            return
+            return None
         try:
             registry = load_registry(self.store)
             plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
         except (PlanError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
-            self.query_one("#selection", Static).update(f"Cannot open plan: {safe_text(str(exc))}")
+            self.query_one("#selection", Static).update(
+                f"Cannot prepare {destination}: {safe_text(str(exc))}"
+            )
+            return None
+        return loaded, registry, plan
+
+    def action_plan(self) -> None:
+        selected = self._selected_plan("plan")
+        if selected is None:
             return
+        loaded, registry, plan = selected
         adapters = merged_adapters(default_adapters(), plan, loaded.manifest, registry)
 
         def launch() -> None:
             self.push_screen(RunScreen(plan, loaded.manifest, registry, self.store))
 
         self.push_screen(PlanScreen(plan, loaded.manifest, adapters.keys(), launch))
+
+    def action_run(self) -> None:
+        selected = self._selected_plan("run")
+        if selected is None:
+            return
+        loaded, registry, plan = selected
+        self.push_screen(RunScreen(plan, loaded.manifest, registry, self.store))

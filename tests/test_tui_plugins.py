@@ -251,7 +251,7 @@ async def test_registry_failure_does_not_open_modules_or_plan(
         )
         await pilot.press("p")
         assert not isinstance(app.screen, PlanScreen)
-        assert "Cannot open plan: registry unavailable" in str(
+        assert "Cannot prepare plan: registry unavailable" in str(
             app.query_one("#selection", Static).render()
         )
 

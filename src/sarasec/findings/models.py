@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -217,6 +217,16 @@ class Verdict(_Model):
     verdict_digest: str
 
 
+class CheckoutProvenance(_Model):
+    """Observations, not proof that the checkout stayed unchanged during the scan."""
+
+    observed_head: str | None
+    state_before: Literal["clean", "dirty", "unknown"]
+    state_after: Literal["clean", "dirty", "unknown"]
+    head_after: str | None
+    revision_matches: bool | None
+
+
 class RunRecord(_Model):
     run_id: str
     target_id: str
@@ -238,6 +248,7 @@ class RunRecord(_Model):
     report_digest: str
     integrity: str | None = None
     verdict: Verdict | None = None
+    checkout: CheckoutProvenance | None = None
 
     @property
     def module_status(self) -> dict[str, str]:
