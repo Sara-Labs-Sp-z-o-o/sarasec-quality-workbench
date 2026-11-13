@@ -307,3 +307,116 @@ def test_file_digest_is_short_and_stable(tmp_path: Path) -> None:
     assert digest is not None and digest.startswith("sha256:") and len(digest) == 19
     assert _bundle.file_digest(tmp_path / "missing") is None
     assert os.path.exists(f)
+
+
+# ---- source walking --------------------------------------------------------------------
+
+
+def _tree(root: Path, names: list[str]) -> None:
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n")
+
+
+def test_walk_source_lists_matching_files_sorted_and_skips_vendored_directories(cwd: Path) -> None:
+    _tree(cwd, ["b.py", "a.py", "pkg/c.py", "node_modules/d.py", ".venv/e.py", "pkg/n.txt"])
+    walk = _bundle.walk_source((".py",))
+    assert walk.files == ("a.py", "b.py", "pkg/c.py")
+    assert walk.skipped == () and not walk.truncated
+
+
+def test_walk_source_include_and_exclude_take_paths_directories_and_globs(cwd: Path) -> None:
+    _tree(cwd, ["src/a.py", "src/gen/b.py", "tests/t.py", "top.py"])
+    assert _bundle.walk_source((".py",), include=["src"]).files == ("src/a.py", "src/gen/b.py")
+    assert _bundle.walk_source((".py",), include=["src"], exclude=["src/gen"]).files == (
+        "src/a.py",
+    )
+    assert _bundle.walk_source((".py",), exclude=["**/t.py", "top.py"]).files == (
+        "src/a.py",
+        "src/gen/b.py",
+    )
+
+
+def test_walk_source_rejects_paths_that_leave_the_repository(cwd: Path) -> None:
+    with pytest.raises(CheckError):
+        _bundle.walk_source((".py",), include=["../outside"])
+
+
+def test_walk_source_reports_oversized_files_instead_of_reading_them(cwd: Path) -> None:
+    _tree(cwd, ["ok.py"])
+    (cwd / "big.py").write_bytes(b"#" * (_bundle.MAX_SOURCE_BYTES + 1))
+    walk = _bundle.walk_source((".py",))
+    assert walk.files == ("ok.py",)
+    assert walk.skipped == ("big.py: larger than 1 MiB",)
+
+
+@SYMLINKS
+def test_walk_source_never_follows_links(cwd: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_text("x = 1\n")
+    _tree(cwd, ["a.py"])
+    (cwd / "link.py").symlink_to(outside / "secret.py")
+    (cwd / "linkdir").symlink_to(outside, target_is_directory=True)
+    walk = _bundle.walk_source((".py",))
+    assert walk.files == ("a.py",)
+    assert walk.skipped == ("link.py: not a regular file",)
+
+
+def test_walk_source_stops_at_the_file_limit_and_says_so(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tree(cwd, [f"f{i}.py" for i in range(5)])
+    monkeypatch.setattr(_bundle, "MAX_SOURCE_FILES", 3)
+    walk = _bundle.walk_source((".py",))
+    assert len(walk.files) == 3 and walk.truncated
+
+
+def test_read_source_returns_none_for_text_that_is_not_utf8(cwd: Path) -> None:
+    (cwd / "ok.py").write_text("x = 'é'\n", encoding="utf-8")
+    (cwd / "bad.py").write_bytes(b"x = '\xff'\n")
+    assert _bundle.read_source("ok.py") == "x = 'é'\n"
+    assert _bundle.read_source("bad.py") is None
+    assert _bundle.read_source("missing.py") is None
+
+
+def test_scan_result_reports_coverage_only_when_every_file_was_examined() -> None:
+    walk = _bundle.Walk(("a.py", "b.py"), (), False)
+    full = _bundle.scan_result([], walk, 2)
+    assert (full.analyzed, full.unit) == (2, "files")
+
+    partial = _bundle.scan_result([], walk, 1, unparsed=["b.py"])
+    assert partial.analyzed == 0 and "b.py: could not be parsed" in (partial.detail or "")
+
+    skipped = _bundle.scan_result(
+        [], _bundle.Walk(("a.py",), ("big.py: larger than 1 MiB",), False), 1
+    )
+    assert skipped.analyzed == 0 and "big.py" in (skipped.detail or "")
+
+    cut = _bundle.scan_result([], _bundle.Walk(("a.py",), (), True), 1)
+    assert cut.analyzed == 0 and "narrow the paths" in (cut.detail or "")
+
+
+def test_scan_result_keeps_the_findings_it_was_given() -> None:
+    found = [_bundle.finding("r", "low", "a.py", "m")]
+    result = _bundle.scan_result(found, _bundle.Walk((), ("x.py: cannot be read",), False), 0)
+    assert result.findings == found and result.analyzed == 0
+
+
+# ---- tool options ----------------------------------------------------------------------
+
+
+def test_run_tool_runs_in_the_given_directory_with_the_given_environment(tmp_path: Path) -> None:
+    code = "import os,sys;sys.stdout.write(os.getcwd()+'|'+os.environ.get('X',''))"
+    done = _bundle.run_tool(
+        [sys.executable, "-c", code], cwd=str(tmp_path), env={**os.environ, "X": "1"}, timeout=30
+    )
+    assert done.stdout.decode().endswith("|1")
+    assert os.path.realpath(done.stdout.decode().split("|")[0]) == os.path.realpath(tmp_path)
+
+
+def test_run_tool_timeouts_have_their_own_error_type() -> None:
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+    assert issubclass(_bundle.ToolTimeout, CheckError)

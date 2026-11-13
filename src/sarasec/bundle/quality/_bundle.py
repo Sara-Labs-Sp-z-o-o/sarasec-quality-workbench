@@ -47,6 +47,10 @@ class CheckError(Exception):
     """The check cannot give a trustworthy answer; the host reports ``error``."""
 
 
+class ToolTimeout(CheckError):
+    """A tool ran past its time limit and was killed."""
+
+
 @dataclass
 class Result:
     findings: list[dict[str, Any]] = field(default_factory=list)
@@ -171,6 +175,8 @@ def run_tool(
     timeout: float = TOOL_TIMEOUT_S,
     max_stdout: int = MAX_TOOL_OUTPUT_BYTES,
     max_stderr: int = MAX_TOOL_STDERR_BYTES,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run a tool with a fixed argument list. The host sandbox applies; no shell is involved.
 
@@ -180,7 +186,12 @@ def run_tool(
     name = clean(argv[0], 64)
     try:
         proc = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            env=env,
         )
     except FileNotFoundError as exc:
         raise CheckError(f"required tool not found: {name}") from exc
@@ -216,7 +227,7 @@ def run_tool(
     if over.is_set():
         raise CheckError(f"{name} produced more output than allowed and was stopped")
     if timed_out:
-        raise CheckError(f"{name} timed out after {timeout:g}s")
+        raise ToolTimeout(f"{name} timed out after {timeout:g}s")
     return subprocess.CompletedProcess(argv, proc.returncode, bytes(out), bytes(err))
 
 
@@ -312,6 +323,128 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
 def glob_match(pattern: str, path: str) -> bool:
     """``*`` and ``?`` stay inside a path segment; ``**`` crosses segments."""
     return _glob_regex(pattern.replace("\\", "/")).match(path) is not None
+
+
+# ---- source files ----------------------------------------------------------------------
+
+MAX_SOURCE_FILES = 5000
+MAX_SOURCE_BYTES = 1024 * 1024
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".eggs",
+        ".mypy_cache",
+        ".nox",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        "__pycache__",
+        "node_modules",
+        "site-packages",
+        "venv",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Walk:
+    """The source files a check will read, and why anything it would have read is missing."""
+
+    files: tuple[str, ...]  # repository-relative POSIX paths, sorted
+    skipped: tuple[str, ...]  # "path: reason" for files that cannot be analysed
+    truncated: bool  # more than MAX_SOURCE_FILES matched
+
+
+def _selected(rel: str, patterns: tuple[str, ...]) -> bool:
+    """A pattern selects a path as a glob, as the path itself, or as a directory containing it."""
+    for pattern in patterns:
+        if glob_match(pattern, rel) or rel == pattern or rel.startswith(pattern.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def walk_source(
+    suffixes: tuple[str, ...],
+    include: Iterable[str] = (),
+    exclude: Iterable[str] = (),
+) -> Walk:
+    """List the checkout's files with the given suffixes, bounded and without following links.
+
+    ``include`` and ``exclude`` are repository-relative paths, directories or globs. Symbolic
+    links, special files and files over ``MAX_SOURCE_BYTES`` are never read; they are reported
+    in ``skipped`` so a check can say it did not see them instead of reporting full coverage.
+    """
+    root = os.getcwd()
+    inc = tuple(safe_relative(p) for p in include)
+    exc = tuple(safe_relative(p) for p in exclude)
+    files: list[str] = []
+    skipped: list[str] = []
+    truncated = False
+    for current, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        base = os.path.relpath(current, root).replace(os.sep, "/")
+        for name in sorted(names):
+            if not name.endswith(suffixes):
+                continue
+            rel = name if base == "." else f"{base}/{name}"
+            if (inc and not _selected(rel, inc)) or _selected(rel, exc):
+                continue
+            try:
+                info = os.lstat(os.path.join(current, name))
+            except OSError:
+                skipped.append(f"{clean(rel, 120)}: cannot be read")
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                skipped.append(f"{clean(rel, 120)}: not a regular file")
+            elif info.st_size > MAX_SOURCE_BYTES:
+                skipped.append(f"{clean(rel, 120)}: larger than 1 MiB")
+            elif len(files) >= MAX_SOURCE_FILES:
+                truncated = True
+            else:
+                files.append(rel)
+    return Walk(tuple(sorted(files)), tuple(skipped), truncated)
+
+
+def read_source(rel: str) -> str | None:
+    """The text of a file from :func:`walk_source`, or ``None`` when it is not valid UTF-8."""
+    try:
+        with open(rel, "rb") as handle:
+            data = handle.read(MAX_SOURCE_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > MAX_SOURCE_BYTES:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def scan_result(
+    findings: list[dict[str, Any]],
+    walk: Walk,
+    analyzed: int,
+    unparsed: Iterable[str] = (),
+    *,
+    detail: str = "",
+) -> Result:
+    """Coverage for a scan of source files. Anything not examined makes the result incomplete.
+
+    A check that reads files itself must not report coverage for files it skipped or could not
+    parse: the findings are kept, but coverage is zero with the reason, which the host reads as
+    ``incomplete``. A scan that examined every selected file reports them as the coverage.
+    """
+    problems = [*walk.skipped, *(f"{clean(p, 120)}: could not be parsed" for p in unparsed)]
+    if walk.truncated:
+        problems.append(f"more than {MAX_SOURCE_FILES} files; narrow the paths")
+    if problems:
+        shown = "; ".join(problems[:3])
+        more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
+        return Result(findings, 0, "files", f"not fully analysed: {shown}{more}")
+    return Result(findings, analyzed, "files", detail or f"{analyzed} files analysed")
 
 
 # ---- report artifacts ------------------------------------------------------------------
