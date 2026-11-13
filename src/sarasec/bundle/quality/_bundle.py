@@ -13,6 +13,7 @@ non-zero exit with a message (the host reports ``error``). A check never invents
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -24,7 +25,6 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -178,7 +178,6 @@ def _drain(stream: IO[bytes], cap: int, sink: bytearray, over: threading.Event) 
 
 
 _POSIX = os.name == "posix"
-_TAG = "SARASEC_TOOL_RUN"
 
 
 class _ExitWatch:
@@ -269,44 +268,84 @@ def _kill(watch: _ExitWatch) -> None:
         pass
 
 
-def _tagged(token: str) -> list[int]:
-    """Processes that carry ``token`` in their environment, however they were detached.
+_PR_SET_CHILD_SUBREAPER = 36
 
-    Only Linux can answer: ``/proc/<pid>/environ``, which in the host sandbox lists just the
-    private PID namespace. Anywhere else a process that left the tool's group cannot be found
-    reliably, so the answer is an error rather than a guess.
-    """
-    if not (sys.platform.startswith("linux") and os.path.isdir("/proc/self")):
-        raise CheckError("stopping every process a test command started needs Linux (/proc)")
-    needle = f"{_TAG}={token}".encode()
-    found = []
+
+def _process_table() -> dict[int, tuple[int, str]]:
+    """Every visible process as ``pid -> (parent pid, state)``, from ``/proc``."""
+    table: dict[int, tuple[int, str]] = {}
     for name in os.listdir("/proc"):
-        if not name.isdigit() or int(name) == os.getpid():
+        if not name.isdigit():
             continue
         try:
-            with open(f"/proc/{name}/environ", "rb") as handle:
-                if needle in handle.read():
-                    found.append(int(name))
+            with open(f"/proc/{name}/stat", "rb") as handle:
+                data = handle.read().decode("utf-8", "replace")
         except OSError:
-            continue  # gone, or not ours to read
+            continue  # gone between the listing and the read
+        fields = data.rpartition(")")[2].split()  # the command name may hold spaces and ")"
+        if len(fields) >= 2 and fields[1].isdigit():
+            table[int(name)] = (int(fields[1]), fields[0])
+    return table
+
+
+def _descendants() -> dict[int, str]:
+    """This process's descendants by ancestry, as ``pid -> state``."""
+    table = _process_table()
+    children: dict[int, list[int]] = {}
+    for pid, (parent, _) in table.items():
+        children.setdefault(parent, []).append(pid)
+    found: dict[int, str] = {}
+    stack = [os.getpid()]
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in found:
+                found[child] = table[child][1]
+                stack.append(child)
     return found
 
 
-def _contain(token: str) -> None:
-    """Kill every process still carrying ``token``; fail when one cannot be stopped.
+class _Containment:
+    """Stops every process a tool started, however it detached, once the tool is done.
 
-    A test command may start a process that leaves the tool's process group (a new session).
-    Left running it could keep changing the workspace while the next mutant is judged.
+    The check marks itself a child subreaper (``PR_SET_CHILD_SUBREAPER``): a descendant whose
+    parent exits is adopted by this process instead of by init, so the whole tree stays reachable
+    by ancestry. That does not depend on the process group, the session or the environment, all
+    of which a test command can change. Processes that existed before the run are left alone.
+    Needs Linux; elsewhere it refuses to start rather than guess that nothing is left running.
     """
-    for _ in range(6):
-        pids = _tagged(token)
-        if not pids:
-            return
-        for pid in pids:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL)
-        time.sleep(0.05)
-    raise CheckError("a process started by the tool could not be stopped")
+
+    def __init__(self) -> None:
+        if not (sys.platform.startswith("linux") and os.path.isdir("/proc/self")):
+            raise CheckError("stopping every process a test command started needs Linux (/proc)")
+        try:
+            self._prctl = ctypes.CDLL(None, use_errno=True).prctl
+            adopted = self._prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+        except (OSError, AttributeError):
+            adopted = False
+        if not adopted:
+            raise CheckError("cannot adopt orphaned processes, so they could not be stopped")
+        self._before = set(_descendants())
+
+    def sweep(self) -> None:
+        """Kill what the tool left behind and reap it; fail if something will not die."""
+        for _ in range(60):
+            left = {p for p, state in _descendants().items() if state not in "ZX"} - self._before
+            if not left:
+                break
+            for pid in left:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+            time.sleep(0.025)
+        else:
+            raise CheckError("a process started by the tool could not be stopped")
+        for pid, state in _descendants().items():
+            if state == "Z" and pid not in self._before:
+                with contextlib.suppress(ChildProcessError):
+                    os.waitpid(pid, os.WNOHANG)  # an adopted zombie; others are not ours
+
+    def release(self) -> None:
+        with contextlib.suppress(OSError):
+            self._prctl(_PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
 
 
 def run_tool(
@@ -324,14 +363,11 @@ def run_tool(
     Both output streams are capped while they are read, and the tool is killed the moment either
     cap is exceeded, so a noisy or runaway tool cannot exhaust memory before being rejected.
     With ``contain`` every process the tool started is also stopped, even one that left its
-    process group, before this returns; where that cannot be done it is an error.
+    process group, session or environment, before this returns; where that cannot be done it
+    is an error.
     """
     name = clean(argv[0], 64)
-    token = ""
-    if contain:
-        token = uuid.uuid4().hex
-        _tagged(token)  # fail before starting anything where containment is impossible
-        env = {**(os.environ if env is None else env), _TAG: token}
+    guard = _Containment() if contain else None  # fails before anything starts if it cannot work
     try:
         proc = subprocess.Popen(
             argv,
@@ -342,9 +378,11 @@ def run_tool(
             env=env,
             start_new_session=_POSIX,  # its own process group, so descendants can be killed too
         )
-    except FileNotFoundError as exc:
-        raise CheckError(f"required tool not found: {name}") from exc
     except OSError as exc:
+        if guard:
+            guard.release()
+        if isinstance(exc, FileNotFoundError):
+            raise CheckError(f"required tool not found: {name}") from exc
         raise CheckError(f"{name} failed to start: {clean(exc, 100)}") from exc
     assert proc.stdout is not None and proc.stderr is not None
     out, err = bytearray(), bytearray()
@@ -371,13 +409,15 @@ def run_tool(
         watch.close()
         proc.wait()
         try:
-            if contain:  # before the readers are joined: a detached holder of the pipes ends here
-                _contain(token)
+            if guard:  # before the readers are joined: a detached holder of the pipes ends here
+                guard.sweep()
         finally:
             for reader in readers:
                 reader.join(timeout=5)
             proc.stdout.close()
             proc.stderr.close()
+            if guard:
+                guard.release()
     if watch.failed:
         raise CheckError(f"{name} was stopped: {watch.failed}")
     if over.is_set():
