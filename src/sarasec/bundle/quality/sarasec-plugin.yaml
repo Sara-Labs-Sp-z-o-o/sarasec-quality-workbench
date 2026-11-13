@@ -245,3 +245,44 @@ checks:
     resources: {timeout_s: 300, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: complexity_check.py}
+  - id: duplication
+    title: Duplicated code blocks
+    description: >-
+      Finds runs of identical source lines that appear in two or more places. Whitespace is
+      ignored, names are not normalised, and comments, imports and generated files never match,
+      so it reports copies rather than similar code. Findings are baseline-aware.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.duplication]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to compare; empty compares every supported file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out, for example tests or vendored code.
+        min_lines:
+          type: integer
+          minimum: 3
+          maximum: 200
+          default: 12
+          description: Smallest number of identical significant lines that counts as a duplicate block.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: duplication_check.py}
