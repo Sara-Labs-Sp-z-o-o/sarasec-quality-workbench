@@ -1,6 +1,7 @@
 """Exercise stored results and finding navigation using synthetic data."""
 
 from pathlib import Path
+from typing import Any
 
 from policy_support import finding, module, record
 from textual.containers import VerticalScroll
@@ -398,9 +399,20 @@ async def test_history_paginates_and_opens_older_runs(tmp_path: Path) -> None:
         assert "left_square_bracket" not in app.active_bindings
 
 
+async def footer_key(pilot: Any, screen: Any, key: str) -> Any:
+    """The footer composes after the screen is shown; wait for its key instead of racing it."""
+    from textual.widgets._footer import FooterKey
+
+    for _ in range(100):
+        found = [k for k in screen.query(FooterKey) if k.key == key]
+        if found:
+            return found[0]
+        await pilot.pause(0.05)
+    raise AssertionError(f"the footer never showed {key}")
+
+
 async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> None:
     import pytest
-    from textual.widgets._footer import FooterKey
 
     from sarasec.core.store import StoreError
 
@@ -416,11 +428,7 @@ async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> Non
         )
         with pytest.raises(StoreError, match="Cannot change the start time"):
             store.save_run(replacement)
-        next_button = next(
-            key for key in history.query(FooterKey) if key.key == "right_square_bracket"
-        )
-        await pilot.click(next_button)
+        await pilot.click(await footer_key(pilot, history, "right_square_bracket"))
         assert history.page == 1 and history.run_ids == [f"run-{i:02d}" for i in range(20, 25)]
-        previous = next(key for key in history.query(FooterKey) if key.key == "left_square_bracket")
-        await pilot.click(previous)
+        await pilot.click(await footer_key(pilot, history, "left_square_bracket"))
         assert history.page == 0 and history.run_ids[0] == "run-00"
