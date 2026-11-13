@@ -9,7 +9,8 @@ Lighthouse (``lighthouse --output json``, one report per run) and pytest-benchma
 test, in seconds).
 
 Measurements are interpreted, not compared raw. Several runs of one metric are reduced to their
-median, and the confidence of a finding says how much to trust it: low below three samples, medium
+median, and the confidence of a finding says how much to trust it: low below the minimum
+number of samples (three by default), medium
 when the samples disagree by more than a quarter of the median, otherwise high. Numbers from
 different environments are never mixed: reports for one metric must share a Lighthouse major
 version, form factor and throttling method, or a benchmark machine, else the budget is not judged
@@ -97,7 +98,11 @@ def _major(version: str) -> str:
 
 
 def _subject(data: dict[str, Any]) -> str:
-    """The measured page without credentials, query or fragment, which can carry tokens."""
+    """The measured page without credentials, query values or fragment, which can carry tokens.
+
+    A query can still tell two pages apart (``/shop?page=fast``), so a short digest of it stays
+    in the name while its content never reaches the output.
+    """
     raw = data.get("finalUrl") or data.get("requestedUrl")
     if not isinstance(raw, str):
         return ""
@@ -107,7 +112,11 @@ def _subject(data: dict[str, Any]) -> str:
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return ""
-    return _bundle.clean(f"{parts.scheme}://{host}{port}{parts.path}", 200)
+    page = _bundle.clean(f"{parts.scheme}://{host}{port}{parts.path}", 200)
+    if parts.query:
+        digest = hashlib.sha256(parts.query.encode("utf-8", "replace")).hexdigest()[:8]
+        page += f" [query {digest}]"
+    return page
 
 
 def _lighthouse(
@@ -251,7 +260,7 @@ def judge(
         return None, thin
     confidence = (
         "low"
-        if samples < _MIN_SAMPLES
+        if samples < min_samples
         else "medium"
         if spread is None or spread > _NOISY
         else "high"

@@ -10,9 +10,11 @@ from typing import Any
 import performance_budget_check as check
 import pytest
 from _bundle import CheckError
-from bundle_support import PLUGIN_ID, module_of, run_key
+from bundle_support import PLUGIN_ID, manifest, module_of, run_key
+from policy_support import sealed
 
 from sarasec.findings.models import ModuleStatus, RunStatus
+from sarasec.policy.engine import evaluate
 
 POSIX = pytest.mark.skipif(
     sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
@@ -146,7 +148,7 @@ def test_an_exceeded_budget_is_a_finding_with_coverage_and_provenance(
         LCP,
         "<performance-reports>",
     )
-    assert found.severity.value == "medium" and found.confidence.value == "low"
+    assert found.severity.value == "medium" and found.confidence.value == "medium"
     assert (
         "3200 millisecond (single sample)" in found.message and "2500 millisecond" in found.message
     )
@@ -194,7 +196,9 @@ def test_confidence_reflects_the_sample_count_and_their_agreement(
 ) -> None:
     for i, lcp in enumerate(values):
         write(repo, f"lh{i}.json", lighthouse(lcp=lcp))
-    (found,) = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500"))).findings
+    (found,) = module_of(
+        run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500", min_samples=3))
+    ).findings
     assert found.confidence.value == confidence
     assert f"median of {len(values)} sample(s)" in found.message
 
@@ -395,7 +399,8 @@ def test_runs_of_different_pages_are_judged_separately(tmp_path: Path, repo: Pat
         write(repo, name, lighthouse(lcp=lcp, url=url))
     module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
     (found,) = module.findings
-    assert found.symbol == LCP and "on https://example.org/checkout is 9000" in found.message
+    assert found.symbol == LCP and "on https://example.org/checkout [query " in found.message
+    assert "is 9000" in found.message
     assert "secret" not in found.message and "token" not in found.message
     assert module.coverage and module.coverage.analyzed == 1
 
@@ -417,7 +422,7 @@ def test_lighthouse_reports_with_different_throttling_are_not_mixed(
 def test_copies_of_one_report_are_not_extra_runs(tmp_path: Path, repo: Path) -> None:
     for name in ("a.json", "b.json", "c.json"):
         write(repo, name, lighthouse(lcp=3200))
-    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500")))
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500", min_samples=3)))
     (found,) = module.findings
     assert "single sample" in found.message and found.confidence.value == "low"
     assert module.coverage and "2 identical copy(ies) of a report ignored" in (
@@ -518,3 +523,56 @@ def test_benchmark_rounds_count_as_samples(tmp_path: Path, repo: Path) -> None:
     key = "bench:tests/test_a.py::test_parse <= 0.002"
     module = module_of(run_key(tmp_path, repo, KEY, settings(key, min_samples=5)))
     assert module.status is ModuleStatus.PASSED
+
+
+@POSIX
+def test_pages_that_differ_only_by_query_are_judged_separately(tmp_path: Path, repo: Path) -> None:
+    for number, (lcp, query) in enumerate([(1000, "fast")] * 3 + [(4000, "slow")] * 3):
+        body = lighthouse(lcp=lcp, url=f"https://example.org/shop?page={query}")
+        body["fetchTime"] = str(number)  # distinct runs
+        write(repo, f"r{number}.json", body)
+    module = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500", min_samples=3)))
+    (found,) = module.findings
+    assert "4000" in found.message and "on https://example.org/shop [query " in found.message
+    assert "slow" not in found.message and "fast" not in found.message
+    assert "page=" not in found.message
+
+
+@POSIX
+def test_the_query_digest_keeps_the_identity_stable_without_revealing_it(
+    tmp_path: Path, repo: Path
+) -> None:
+    write(repo, "a.json", lighthouse(lcp=9000, url="https://example.org/shop?page=slow&t=1"))
+    (first,) = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500"))).findings
+    write(repo, "a.json", lighthouse(lcp=9500, url="https://example.org/shop?page=slow&t=1"))
+    (again,) = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500"))).findings
+    write(repo, "a.json", lighthouse(lcp=9000, url="https://example.org/shop?page=other"))
+    (other,) = module_of(run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500"))).findings
+    assert first.fingerprint == again.fingerprint != other.fingerprint
+    assert "slow" not in first.message
+
+
+@POSIX
+def test_a_judged_budget_over_its_limit_fails_a_gate(tmp_path: Path, repo: Path) -> None:
+    config = settings(f"{LCP} <= 2500", min_samples=1)
+    write(repo, "lh.json", lighthouse(lcp=2000))
+    baseline = run_key(tmp_path, repo, KEY, config, mode="gate")
+    write(repo, "lh.json", lighthouse(lcp=9000))
+    head = run_key(tmp_path, repo, KEY, config, mode="gate")
+    (found,) = module_of(head).findings
+    assert found.confidence.value != "low"
+    base_sha = "b" * 40
+    baseline = sealed(baseline.model_copy(update={"head_sha": base_sha}))
+    head = sealed(head.model_copy(update={"base_sha": base_sha}))
+    verdict = evaluate(head, manifest(KEY, config, mode="gate"), baseline=baseline)
+    assert verdict.status is RunStatus.POLICY_FAILED
+
+
+@POSIX
+def test_confidence_follows_the_configured_minimum(tmp_path: Path, repo: Path) -> None:
+    write(repo, "lh.json", lighthouse(lcp=9000))
+    for minimum, expected in [(1, "medium"), (2, "low")]:
+        (found,) = module_of(
+            run_key(tmp_path, repo, KEY, settings(f"{LCP} <= 2500", min_samples=minimum))
+        ).findings
+        assert found.confidence == expected
