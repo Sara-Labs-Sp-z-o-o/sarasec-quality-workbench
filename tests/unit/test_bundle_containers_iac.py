@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -65,13 +66,17 @@ def output(results: list[dict[str, Any]] | None = None, schema: int = 2) -> byte
 # ---- parsing ---------------------------------------------------------------------------
 
 
-def test_a_misconfiguration_keeps_rule_location_severity_and_guidance_but_not_the_source(
-    tmp_path: Path,
-) -> None:
-    findings, examined = check.parse_report(
-        output([target(failures=[misconfiguration()])]), str(tmp_path)
-    )
-    assert dict(examined) == {"dockerfile": 1}
+def parse(
+    raw: bytes, base: str = ".", is_dir: bool = True
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Findings and the examined targets counted by type."""
+    misconfigurations, examined = check.parse_report(raw, base, is_dir)
+    return check.to_findings(misconfigurations), dict(Counter(kind for _, kind in examined))
+
+
+def test_a_misconfiguration_keeps_rule_location_severity_and_guidance_but_not_the_source() -> None:
+    findings, examined = parse(output([target(failures=[misconfiguration()])]))
+    assert examined == {"dockerfile": 1}
     (found,) = findings
     assert (found["rule_id"], found["path"], found["severity"]) == (
         "DS-0001",
@@ -90,8 +95,8 @@ def test_examined_targets_are_counted_by_the_type_trivy_reported() -> None:
         target("Dockerfile.dev", "dockerfile"),
         target("k8s/pod.yaml", "kubernetes", [misconfiguration("KSV001")]),
     ]
-    findings, examined = check.parse_report(output(results), "/nowhere")
-    assert dict(examined) == {"dockerfile": 2, "kubernetes": 1}
+    findings, examined = parse(output(results))
+    assert examined == {"dockerfile": 2, "kubernetes": 1}
     assert "terraform" not in examined, "coverage is never claimed for what was not seen"
     assert len(findings) == 1
 
@@ -101,29 +106,78 @@ def test_examined_targets_are_counted_by_the_type_trivy_reported() -> None:
     [("CRITICAL", "critical"), ("HIGH", "high"), ("LOW", "low"), ("UNKNOWN", "medium")],
 )
 def test_severity_follows_trivy(level: str, severity: str) -> None:
-    (found,) = check.parse_report(
-        output([target(failures=[misconfiguration(Severity=level)])]), "/nowhere"
-    )[0]
+    (found,) = parse(output([target(failures=[misconfiguration(Severity=level)])]))[0]
     assert found["severity"] == severity
 
 
 def test_a_check_that_did_not_fail_is_not_a_finding() -> None:
     results = [target(failures=[misconfiguration(Status="PASS"), misconfiguration("DS-0002")])]
-    findings, _ = check.parse_report(output(results), "/nowhere")
-    assert [f["rule_id"] for f in findings] == ["DS-0002"]
+    assert [f["rule_id"] for f in parse(output(results))[0]] == ["DS-0002"]
 
 
 def test_no_results_means_nothing_was_examined() -> None:
-    assert check.parse_report(output(None), "/nowhere") == ([], {})
+    assert parse(output(None)) == ([], {})
 
 
 def test_a_line_outside_the_file_is_left_out_of_the_finding() -> None:
     cause = {"StartLine": 0, "EndLine": 0}
-    (found,) = check.parse_report(
-        output([target("main.tf", "terraform", [misconfiguration(CauseMetadata=cause)])]),
-        "/nowhere",
-    )[0]
+    results = [target("main.tf", "terraform", [misconfiguration(CauseMetadata=cause)])]
+    (found,) = parse(output(results))[0]
     assert "span" not in found
+
+
+@pytest.mark.parametrize(
+    ("base", "is_dir", "expected"),
+    [
+        (".", True, "k8s/pod.yaml"),
+        ("deploy", True, "deploy/k8s/pod.yaml"),
+        ("deploy/a.yaml", False, "deploy/a.yaml"),
+    ],
+)
+def test_results_are_placed_relative_to_the_path_trivy_was_given(
+    base: str, is_dir: bool, expected: str
+) -> None:
+    target_name = "k8s/pod.yaml" if is_dir else "a.yaml"
+    (found,) = parse(
+        output([target(target_name, "kubernetes", [misconfiguration()])]), base, is_dir
+    )[0]
+    assert found["path"] == expected
+
+
+def test_a_result_that_climbs_out_of_its_path_is_not_placed_in_the_repository() -> None:
+    (found,) = parse(output([target("../../x.yaml", "kubernetes", [misconfiguration()])]), "a")[0]
+    assert found["path"] == "<outside-repository>"
+
+
+def test_findings_that_differ_only_by_resource_or_position_keep_distinct_identities() -> None:
+    from sarasec.findings.normalizer import fingerprint
+
+    def cause(resource: str | None, line: int) -> dict[str, Any]:
+        return {"StartLine": line, "EndLine": line, "Resource": resource}
+
+    failures = [
+        misconfiguration("AWS-0086", CauseMetadata=cause("aws_s3_bucket.b", 1)),
+        misconfiguration("AWS-0086", CauseMetadata=cause("aws_s3_bucket.c", 4)),
+        misconfiguration("DS-0017", CauseMetadata=cause(None, 2)),
+        misconfiguration("DS-0017", CauseMetadata=cause(None, 4)),
+    ]
+    findings, _ = parse(output([target("main.tf", "terraform", failures)]))
+    prints = {
+        fingerprint(f["rule_id"], f["path"], f.get("symbol"), f["context"], f["message"], "e")
+        for f in findings
+    }
+    assert len(findings) == len(prints) == 4
+
+
+def test_the_identity_survives_a_line_moving_but_not_a_second_occurrence_vanishing() -> None:
+    def prints(first: int, second: int) -> list[str]:
+        failures = [
+            misconfiguration("DS-0017", CauseMetadata={"StartLine": first, "EndLine": first}),
+            misconfiguration("DS-0017", CauseMetadata={"StartLine": second, "EndLine": second}),
+        ]
+        return [f["context"] for f in parse(output([target(failures=failures)]))[0]]
+
+    assert prints(2, 4) == prints(10, 20)
 
 
 @pytest.mark.parametrize(
@@ -141,7 +195,16 @@ def test_a_line_outside_the_file_is_left_out_of_the_finding() -> None:
 )
 def test_unexpected_output_is_refused(raw: bytes) -> None:
     with pytest.raises(CheckError):
-        check.parse_report(raw, "/nowhere")
+        check.parse_report(raw)
+
+
+def test_trivy_errors_that_mean_something_was_not_examined_are_read_from_the_log() -> None:
+    log = (
+        b"2026-01-01T00:00:00Z\tINFO\t[misconfig] Misconfiguration scanning is enabled\n"
+        b"2026-01-01T00:00:00Z\tERROR\t[misconfig] Falling back to embedded checks\terr=x\n"
+        b"2026-01-01T00:00:00Z\tERROR\t[terraform evaluator] Failed to load module\tmodule=m\n"
+    )
+    assert check.trivy_errors(log) == ["[terraform evaluator] Failed to load module"]
 
 
 # ---- through the host, with a synthetic tool ---------------------------------------------
@@ -225,14 +288,22 @@ def test_a_failing_scan_or_a_changed_report_schema_is_an_error(tmp_path: Path, r
 
 
 @POSIX
-def test_paths_limit_the_scan(tmp_path: Path, repo: Path) -> None:
-    body = """
+def test_each_path_is_scanned_on_its_own_and_results_are_placed_in_the_repository(
+    tmp_path: Path, repo: Path
+) -> None:
+    (repo / "deploy").mkdir()
+    (repo / "deploy" / "pod.yaml").write_text("kind: Pod\n")
+    pod = json.dumps(
+        output([target("pod.yaml", "kubernetes", [misconfiguration("KSV001")])]).decode()
+    )
+    docker = json.dumps(output([target(failures=[misconfiguration()])]).decode())
+    body = f"""
 args = sys.argv[1:]
 if args == ["--version"]:
     print("Version: 0.76.2")
 else:
-    assert args[-2:] == ["deploy", "Dockerfile"], args
-    print('{"SchemaVersion": 2}')
+    assert args[-1] in ("deploy", "Dockerfile"), args
+    print({{"deploy": {pod}, "Dockerfile": {docker}}}[args[-1]])
 """
     fake_tool(tmp_path / "bin", "trivy", body)
     module = module_of(
@@ -244,8 +315,89 @@ else:
             bin_dir=tmp_path / "bin",
         )
     )
-    assert module.status is ModuleStatus.INCOMPLETE, "nothing examined"
-    assert module.reason is not None and "no Dockerfile" in module.reason
+    assert module.status is ModuleStatus.FINDINGS, module.reason
+    assert {f.path for f in module.findings} == {"deploy/pod.yaml", "Dockerfile"}
+    assert module.coverage and module.coverage.analyzed == 2
+
+
+@POSIX
+def test_a_missing_path_or_one_through_a_symbolic_link_is_an_error(
+    tmp_path: Path, repo: Path
+) -> None:
+    fake_tool(tmp_path / "bin", "trivy", fake())
+    (repo / "link").symlink_to(tmp_path)
+    for path in ("absent", "link"):
+        module = module_of(
+            run_key(
+                tmp_path,
+                repo,
+                "security.containers_iac",
+                {"paths": [path]},
+                bin_dir=tmp_path / "bin",
+            )
+        )
+        assert module.status is ModuleStatus.ERROR, path
+
+
+@POSIX
+def test_a_terraform_file_in_an_examined_module_counts_once(tmp_path: Path, repo: Path) -> None:
+    (repo / "main.tf").write_text('resource "aws_s3_bucket" "b" {}\n')
+    results = [
+        target(".", "terraform"),
+        target("main.tf", "terraform", [misconfiguration("AWS-0086", Resource="x")]),
+        target(),
+    ]
+    fake_tool(tmp_path / "bin", "trivy", fake(body=output(results)))
+    module = module_of(run_key(tmp_path, repo, "security.containers_iac", bin_dir=tmp_path / "bin"))
+    assert module.coverage and module.coverage.analyzed == 2
+    assert "1 dockerfile, 1 terraform" in (module.coverage.detail or "")
+
+
+@POSIX
+def test_a_dockerfile_trivy_did_not_recognise_is_named_and_the_result_is_incomplete(
+    tmp_path: Path, repo: Path
+) -> None:
+    (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
+    fake_tool(tmp_path / "bin", "trivy", fake(body=output([target(failures=[misconfiguration()])])))
+    module = module_of(run_key(tmp_path, repo, "security.containers_iac", bin_dir=tmp_path / "bin"))
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert module.reason is not None and "not examined by trivy: Dockerfile-prod" in module.reason
+    assert len(module.findings) == 1, "what was found is still reported"
+
+
+@POSIX
+def test_a_trivy_error_such_as_an_unloadable_module_is_not_a_pass(
+    tmp_path: Path, repo: Path
+) -> None:
+    log = "2026-01-01T00:00:00Z\\tERROR\\t[terraform evaluator] Failed to load module\\n"
+    report = output([target()]).decode()
+    body = f"""
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("Version: 0.76.2")
+else:
+    sys.stderr.write("{log}")
+    print({report!r})
+"""
+    fake_tool(tmp_path / "bin", "trivy", body)
+    module = module_of(run_key(tmp_path, repo, "security.containers_iac", bin_dir=tmp_path / "bin"))
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert module.reason is not None and "Failed to load module" in module.reason
+
+
+@POSIX
+def test_an_inline_suppression_comment_is_a_finding_of_its_own(tmp_path: Path, repo: Path) -> None:
+    (repo / "Dockerfile").write_text("#trivy:ignore:DS-0001\nFROM ubuntu:latest\n")
+    fake_tool(tmp_path / "bin", "trivy", fake(body=output([target()])))
+    module = module_of(run_key(tmp_path, repo, "security.containers_iac", bin_dir=tmp_path / "bin"))
+    (found,) = module.findings
+    assert found.span is not None
+    assert (found.rule_id, found.path, found.span.line_start) == (
+        "suppression/inline",
+        "Dockerfile",
+        1,
+    )
+    assert module.status is ModuleStatus.FINDINGS
 
 
 @POSIX
@@ -300,3 +452,40 @@ def test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_sa
         "deploy",
         "node_modules",
     ]
+
+
+TERRAFORM = (
+    'resource "aws_s3_bucket" "b" {\n  acl = "public-read"\n}\n'
+    'resource "aws_s3_bucket" "c" {\n  acl = "public-read"\n}\n'
+)
+
+
+@POSIX
+@pytest.mark.skipif(shutil.which("trivy") is None, reason="trivy is not installed")
+def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "infra").mkdir(parents=True)
+    (repo / "k8s").mkdir()
+    (repo / "infra" / "main.tf").write_text(TERRAFORM)
+    (repo / "k8s" / "pod.yaml").write_text(POD)
+    (repo / "docker").mkdir()
+    (repo / "docker" / "Dockerfile").write_text("#trivy:ignore:DS-0002\n" + DOCKERFILE)
+    scoped = module_of(
+        run_key(tmp_path, repo, "security.containers_iac", {"paths": ["infra", "k8s"]})
+    )
+    assert scoped.status is ModuleStatus.FINDINGS, scoped.reason
+    assert {f.path for f in scoped.findings} == {"infra/main.tf", "k8s/pod.yaml"}
+    buckets = {f.symbol for f in scoped.findings if f.path == "infra/main.tf"}
+    assert buckets == {"aws_s3_bucket.b", "aws_s3_bucket.c"}
+    prints = {f.fingerprint for f in scoped.findings}
+    assert len(prints) == len(scoped.findings), "no two findings share an identity"
+    assert scoped.coverage and "1 terraform" in (scoped.coverage.detail or "")
+    assert "dockerfile" not in (scoped.coverage.detail or ""), "outside the chosen paths"
+    (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
+    whole = module_of(run_key(tmp_path, repo, "security.containers_iac"))
+    assert whole.status is ModuleStatus.INCOMPLETE
+    assert whole.reason is not None and "Dockerfile-prod" in whole.reason
+    assert any(f.rule_id == "suppression/inline" for f in whole.findings)
+    assert whole.findings, "what was found is kept"

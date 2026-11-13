@@ -8,7 +8,7 @@
       "version": "0.1.0"
     },
     {
-      "digest": "sha256:43c73c8513eb907586e6b1fbbef764b15b37ece2e9672b62f83cbdef34f6eb17",
+      "digest": "sha256:acda1c37c1f143a7ce7dac3f70cc5b96084b56a2594efcc5c5a8543dc774796e",
       "directory": "security",
       "plugin_id": "org.sarasec.security",
       "version": "0.1.0"
