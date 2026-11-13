@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with six independently configurable checks, and `org.sarasec.security` with three (see [Security checks](#security-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with eleven independently configurable checks (six that run or read a tool, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks)), and `org.sarasec.security` with three (see [Security checks](#security-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -59,6 +59,59 @@ Limitations specific to the security checks:
 - Dependency results are as old as the report; the check cannot tell when the advisory database was queried. Unmatched ecosystems or lockfiles OSV does not support are absent from the report, and therefore from the coverage.
 - The rule pack is deliberately small. It is not a complete SAST ruleset, the "auth and ownership indicators" are limited to JWT verification and TLS verification, and Semgrep's constant folding means a command built only from known constants is not flagged. A clean result means these ten rules found nothing in the files scanned.
 - Semgrep and TruffleHog run in the host's `PATH` and Python environment; their own versions are recorded, their configuration files in the target are not read (Semgrep is given only the shipped rules).
+
+## Structure and test-quality checks
+
+Five more checks in `org.sarasec.quality` analyse the source directly instead of running or reading an external tool: they use only the Python standard library, need nothing on the `PATH`, and execute no target code, except `mutation_smoke`, which runs a test command you configure. Each takes over its built-in key.
+
+| Check | Alias | Default | What it reports | Coverage reported |
+|---|---|---|---|---|
+| `org.sarasec.quality/complexity` | `quality.complexity` | off | Python functions over a limit for cyclomatic complexity, length or nesting depth | Files measured |
+| `org.sarasec.quality/duplication` | `quality.duplication` | off | Identical runs of source lines in two or more places | Files compared |
+| `org.sarasec.quality/architecture` | `quality.architecture` | audit | Violations of boundaries the target declares: forbidden imports, layers, cycles | Files whose imports were read |
+| `org.sarasec.quality/test_integrity` | `quality.test_integrity` | audit | Tests that cannot fail or never run | Tests examined |
+| `org.sarasec.quality/mutation_smoke` | `quality.mutation_smoke` | off, scheduled and manual runs only | Mutants of chosen modules that the tests still pass | Mutants tested |
+
+All five treat anything they could not examine (a file that does not parse or is not UTF-8, a file over 1 MiB, more than 5000 files, a link or special file) as `incomplete` with the reason, keeping the findings: they never report coverage for files they skipped. Symbolic links are never followed, and `.git`, `node_modules`, virtual environments and caches are not read.
+
+```yaml
+plugin_checks:
+  org.sarasec.quality/architecture:
+    mode: gate
+    settings:
+      forbidden: ["src/domain/** -> src/infra/**"]
+      layers: ["src/api/**", "src/service/**", "src/db/**"]
+      forbid_cycles: true
+  org.sarasec.quality/complexity:
+    mode: audit
+    settings: {max_cyclomatic: 12, max_function_lines: 100, exclude: [src/generated]}
+  org.sarasec.quality/mutation_smoke:
+    mode: audit
+    settings:
+      targets: [src/pricing.py]
+      test_command: ["python3", "-m", "pytest", "-x", "-q", "tests/test_pricing.py"]
+      max_mutants: 30
+      min_score_percent: 80
+```
+
+**Complexity.** Per function, from the syntax tree: cyclomatic complexity (1 plus each `if`, conditional expression, loop, `except` clause, `match` case, extra boolean operand and comprehension loop or condition), length in lines and nesting depth. A nested function is measured on its own and not added to its parent; lambda bodies are not counted. Limits are per target (`max_cyclomatic` 10, `max_function_lines` 80, `max_nesting` 4 by default). A function over a limit is one finding per measure, identified by function and measure rather than value, with severity rising from low (over the limit) to medium (twice) and high (three times), so the baseline treats a function that becomes markedly worse as a regression and a slightly worse one as unchanged. Only Python is measured; for TypeScript, ingest ESLint's complexity rules through `quality.eslint`.
+
+**Duplication.** Compares source lines after collapsing whitespace. Comments, imports, lines with no letters or digits and files marked as generated (`@generated`, `DO NOT EDIT`, `Code generated`) are left out, and names are not normalised, so it finds copies and not similar code. A block needs at least `min_lines` (12 by default) identical significant lines. Each location gets a finding that names the other locations, and its identity is the file and the start of the block, so growing a duplicate raises its severity (medium from three times the minimum) without making it a new finding. Tests are compared unless excluded, and Python, JavaScript and TypeScript files are read.
+
+**Architecture.** SaraSec invents no rules. `forbidden` entries (`"from-glob -> to-glob"`), `layers` (outermost first; a file may import its own layer and later ones, never an earlier one) and `forbid_cycles` are verified against the import graph. With none declared the check is `incomplete`. Python module-level imports are followed (imports inside functions and under `if TYPE_CHECKING:` are ignored, `source_roots` adds import roots beside the repository root and `src`), as are relative TypeScript and JavaScript imports (`import type` ignored). Package names, tsconfig path aliases and dynamic imports are not resolved; an import that does not resolve to a file in the checkout is external and never reported.
+
+**Test integrity.** Static signs that tests cannot fail, each with a confidence, because a heuristic proves nothing: tests with no recognisable assertion (medium confidence; name your own helpers in `assertion_helpers`), empty tests, `assert True`, a broad `except` that does nothing, unconditional skips, non-strict `xfail`, files named like tests that define none, an all-skipped suite (high severity), suppression through `collect_ignore` or pytest `--ignore`/`--deselect`, and for JavaScript and TypeScript a committed `.only` (high severity, because the runner then skips every other test), skipped tests and test files with no `expect` or `assert`. No tests found is `incomplete`. A clean result does not show the tests are good, and coverage trends are judged by `quality.coverage` and the baseline, not here.
+
+**Mutation smoke.** Mutation testing asks whether tests notice when code is wrong. This check breaks the configured Python `targets` one small change at a time (comparison swaps, `and`/`or`, `+`/`-`, `True`/`False`, an integer plus one, a removed `not`, a returned value replaced by `None`) and runs `test_command` against each copy; a mutant the tests still pass is a `survived` finding. Because it runs the target's own tests it is the one check that executes target code, so it is contained:
+
+- It is off by default and offered only in `scheduled` and `manual` contexts, never in a local or pull request run.
+- The checkout is never modified. Regular files are copied (no links, no VCS or dependency directories, at most 20 000 files and 256 MiB) into the host's private workspace, the only place the sandbox allows writes, and mutants are written there. The network is denied, and Windows is refused like every plugin check because no sandbox exists there.
+- The command is an argument list started without a shell from a bare program name found on `PATH` (a path or a shell as the first element is refused). It runs in the copy, with the sandbox's `PATH`, so the tools it needs must be installed where `sarasec` runs.
+- The tests must pass on the unmodified copy first; if not the result is `incomplete`, since a failing suite cannot judge a mutant.
+- Each run is limited by `mutant_timeout_s` and the whole check by `time_budget_s`; a mutant that makes the tests hang is killed and counts as caught, and mutants not reached are reported as not run. Mutants are numbered in source order and spread evenly up to `max_mutants`, so the same code gets the same mutants.
+- Docstrings, annotations, `assert` statements and lines marked `# pragma: no mutate` are never mutated. Some surviving mutants change nothing observable (equivalent mutants), so findings are medium confidence, and `min_score_percent` declares a per-target minimum share of killed mutants (a shortfall is a high severity finding). A score is a sample from the tested mutants, not a measure of the whole suite.
+
+Settings, besides the ones in the example: `paths` and `exclude` (all but `mutation_smoke`) take repository-relative files, directories or globs; `min_lines` (`duplication`), `max_nesting` (`complexity`), `source_roots` (`architecture`), `assertion_helpers` (`test_integrity`) and `mutant_timeout_s`, `time_budget_s` (`mutation_smoke`) are described in each check's descriptor (`sarasec-plugin.yaml`); `sarasec plugins config <plugin-id>/<check-id>` validates settings and prints the effective values.
 
 ## Producing the inputs
 
@@ -138,4 +191,5 @@ The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-imple
 - Flaky detection recognizes duplicate results within one report and the retry markers some runners write. It cannot see retries a runner does not report.
 - Ruff's and mypy's version constraints are not enforced by the host, and mypy runs in the host's Python environment.
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.
+- The structure checks read source text and syntax only. They do not resolve package aliases, dynamic imports or generated code, cannot see behaviour, and Python is the only language measured for complexity and mutation. Heuristics (no assertion, equivalent mutants, near-copies with renamed identifiers) are reported with their confidence, or not at all, rather than as certainties.
 - The license field of the descriptor is `UNLICENSED` until the project chooses one.
