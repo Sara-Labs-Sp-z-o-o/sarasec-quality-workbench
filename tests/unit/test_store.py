@@ -146,3 +146,46 @@ def test_simultaneous_first_connections_all_succeed(tmp_path: Path) -> None:
         for thread in threads:
             thread.join()
     assert errors == []
+
+
+def test_list_runs_cursor_handles_equal_timestamps_and_newer_insertions(tmp_path: Path) -> None:
+    from policy_support import record
+
+    store = Store(tmp_path / "state")
+    for index in range(25):
+        store.save_run(record(target="demo-app").model_copy(update={"run_id": f"run-{index:02d}"}))
+    store.save_run(record(target="another-target").model_copy(update={"run_id": "other"}))
+    first = store.list_runs(target_id="demo-app", limit=21)
+    assert [row[0] for row in first[:20]] == [f"run-{i:02d}" for i in range(20)]
+    cursor = (first[19][3], first[19][0])
+    # A cursor uses values, so deleting its originating row does not invalidate it.
+    import sqlite3
+
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("DELETE FROM runs WHERE run_id = ?", (first[19][0],))
+    store.save_run(
+        record(target="demo-app").model_copy(
+            update={"run_id": "newer", "started_at": "2027-01-01T00:00:00+00:00"}
+        )
+    )
+    second = store.list_runs(target_id="demo-app", limit=21, before=cursor)
+    assert [row[0] for row in second] == [f"run-{i:02d}" for i in range(20, 25)]
+    assert all(row[1] == "demo-app" for row in second)
+
+
+def test_save_run_preserves_start_time_and_rolls_back_replacement(tmp_path: Path) -> None:
+    from policy_support import module, record
+
+    store = Store(tmp_path / "state")
+    original = record(module(), target="demo-app")
+    store.begin_run(original.run_id, original.target_id, original.started_at)
+    store.save_run(original)
+    replacement = original.model_copy(update={"started_at": "2000-01-01T00:00:00+00:00"})
+    with pytest.raises(StoreError, match="Cannot change the start time"):
+        store.save_run(replacement)
+    assert store.get_run(original.run_id) == original
+    assert store.list_runs(target_id="demo-app")[0][3] == original.started_at
+    # A replacement with the original timestamp still works.
+    updated = original.model_copy(update={"profile": "fast"})
+    store.save_run(updated)
+    assert store.get_run(original.run_id) == updated

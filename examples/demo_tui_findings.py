@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from sarasec.config.loader import load_manifest
@@ -24,6 +26,11 @@ from sarasec.tui.models import RegistryTargetSource
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--history-pages", action="store_true", help="seed additional synthetic history runs"
+    )
+    args = parser.parse_args()
     manifest_path = Path(__file__).parent / "targets/demo/sarasec.yaml"
     manifest_path = manifest_path.resolve()
     loaded = load_manifest(manifest_path)
@@ -100,6 +107,19 @@ def main() -> None:
         store = Store(Path(directory))
         store.register_target(record.target_id, record.repository, manifest_path, loaded.digest)
         store.save_run(record)
+        if args.history_pages:
+            original = datetime.fromisoformat(timestamp)
+            for index in range(1, 25):
+                instant = (original - timedelta(minutes=index)).isoformat()
+                store.save_run(
+                    record.model_copy(
+                        update={
+                            "run_id": f"SYNTHETIC-DEMO-{index:02d}",
+                            "started_at": instant,
+                            "finished_at": instant,
+                        }
+                    )
+                )
         WorkbenchApp(RegistryTargetSource(store)).run()
 
 

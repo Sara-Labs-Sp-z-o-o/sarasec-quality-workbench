@@ -409,6 +409,11 @@ class Store:
         with closing(self._connect()) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT started_at FROM runs WHERE run_id = ?", (record.run_id,)
+                ).fetchone()
+                if existing is not None and existing[0] != record.started_at:
+                    raise StoreError("Cannot change the start time of an existing run")
                 conn.execute("DELETE FROM runs WHERE run_id = ?", (record.run_id,))
                 conn.execute(
                     "INSERT INTO runs (run_id, target_id, status, started_at, finished_at,"
@@ -459,7 +464,7 @@ class Store:
                             ),
                         )
                 conn.execute("COMMIT")
-            except sqlite3.Error:
+            except (sqlite3.Error, StoreError):
                 conn.execute("ROLLBACK")
                 raise
 
@@ -471,14 +476,28 @@ class Store:
         return RunRecord.model_validate_json(row[0]) if row and row[0] else None
 
     def list_runs(
-        self, target_id: str | None = None, limit: int = 20
+        self,
+        target_id: str | None = None,
+        limit: int = 20,
+        *,
+        before: tuple[str, str] | None = None,
     ) -> list[tuple[str, str, str, str]]:
-        """Return (run_id, target_id, status, started_at), newest first."""
+        """Return (run_id, target_id, status, started_at), newest first.
+
+        A cursor is (started_at, run_id); equal timestamps are ordered by run ID.
+        """
         query = "SELECT run_id, target_id, status, started_at FROM runs"
-        args: tuple[object, ...] = ()
+        conditions: list[str] = []
+        args: list[object] = []
         if target_id is not None:
-            query += " WHERE target_id = ?"
-            args = (target_id,)
+            conditions.append("target_id = ?")
+            args.append(target_id)
+        if before is not None:
+            started_at, run_id = before
+            conditions.append("(started_at < ? OR (started_at = ? AND run_id > ?))")
+            args.extend((started_at, started_at, run_id))
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
         query += " ORDER BY started_at DESC, run_id LIMIT ?"
         with closing(self._connect()) as conn:
             rows = conn.execute(query, (*args, limit)).fetchall()
