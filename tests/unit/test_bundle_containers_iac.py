@@ -244,6 +244,8 @@ def test_containers_iac_reports_findings_coverage_and_provenance(
         target(failures=[misconfiguration()]),
         target("deploy/pod.yaml", "kubernetes"),
     ]
+    (repo / "deploy").mkdir()
+    (repo / "deploy" / "pod.yaml").write_text("kind: Pod\n")
     fake_tool(tmp_path / "bin", "trivy", fake(body=output(results)))
     record = run_key(tmp_path, repo, "security.containers_iac", bin_dir=tmp_path / "bin")
     module = module_of(record)
@@ -489,3 +491,51 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     assert whole.reason is not None and "Dockerfile-prod" in whole.reason
     assert any(f.rule_id == "suppression/inline" for f in whole.findings)
     assert whole.findings, "what was found is kept"
+
+
+def test_a_suppression_deep_in_a_large_module_is_still_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = tmp_path / "infra"
+    module.mkdir()
+    for number in range(501):
+        (module / f"f{number:03d}.tf").write_text('resource "a" "b" {}\n')
+    (module / "f500.tf").write_text("#trivy:ignore:AVD-AWS-0086\n")
+    monkeypatch.chdir(tmp_path)
+    findings, gaps = check.suppressions({("infra", "terraform")})
+    assert [f["path"] for f in findings] == ["infra/f500.tf"]
+    assert gaps == []
+
+
+def test_a_suppression_scan_that_stops_early_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = tmp_path / "infra"
+    module.mkdir()
+    for number in range(5):
+        (module / f"f{number}.tf").write_text("\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(check, "MAX_SUPPRESSION_SCANS", 3)
+    _, gaps = check.suppressions({("infra", "terraform")})
+    assert gaps == ["suppression scan stopped after 3 of 5 files"]
+
+
+def test_a_file_that_cannot_be_read_for_suppressions_is_a_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "Dockerfile").write_bytes(b"FROM ubuntu\n\xff\xfe\n")
+    monkeypatch.chdir(tmp_path)
+    findings, gaps = check.suppressions({("Dockerfile", "dockerfile")})
+    assert findings == []
+    assert len(gaps) == 1 and "1 file(s) not scanned for inline suppressions" in gaps[0]
+
+
+@POSIX
+def test_an_unreadable_examined_file_makes_the_result_incomplete(
+    tmp_path: Path, repo: Path
+) -> None:
+    (repo / "Dockerfile").write_bytes(b"FROM ubuntu:latest\n\xff\xfe\n")
+    fake_tool(tmp_path / "bin", "trivy", fake(body=output([target()])))
+    module = module_of(run_key(tmp_path, repo, "security.containers_iac", bin_dir=tmp_path / "bin"))
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert module.reason is not None and "not scanned for inline suppressions" in module.reason

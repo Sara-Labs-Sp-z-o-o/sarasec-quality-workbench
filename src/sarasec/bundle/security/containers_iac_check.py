@@ -37,7 +37,7 @@ from _bundle import CheckError, Result
 
 SUPPORTED_MAJOR = 0
 SCHEMA_VERSION = 2
-MAX_SUPPRESSION_SCANS = 500
+MAX_SUPPRESSION_SCANS = 5000
 _SEVERITY = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
 _VERSION = re.compile(r"Version:\s*(\d+)\.(\d+)\.(\d+)")
 _SUPPRESSION = re.compile(r"(?i)\b(?:trivy|tfsec):ignore\S*")
@@ -196,24 +196,35 @@ def unexamined(paths: list[str], examined: Examined) -> list[str]:
     return missing
 
 
-def suppressions(examined: Examined) -> list[dict[str, Any]]:
-    """One finding for each inline suppression comment in an examined file."""
+def suppressions(examined: Examined) -> tuple[list[dict[str, Any]], list[str]]:
+    """One finding per inline suppression comment in an examined file, and what could not be read.
+
+    A file that was not scanned for suppressions could hide a check Trivy never reported, so
+    every file left out is named instead of silently passing.
+    """
     files: list[str] = []
+    gaps: list[str] = []
     for path, kind in sorted(examined):
         if os.path.isdir(path):
-            if kind == "terraform":
-                files += sorted(
-                    os.path.join(path, n) if path != "." else n
-                    for n in os.listdir(path)
-                    if n.endswith(".tf")
-                )
+            if kind != "terraform":
+                continue
+            try:
+                names = sorted(n for n in os.listdir(path) if n.endswith(".tf"))
+            except OSError:
+                gaps.append(f"suppression scan could not list {_bundle.clean(path, 60)}")
+                continue
+            files += [os.path.join(path, n) if path != "." else n for n in names]
         else:
             files.append(path)
     out: list[dict[str, Any]] = []
+    unreadable: list[str] = []
     for rel in files[:MAX_SUPPRESSION_SCANS]:
         rel = rel.replace(os.sep, "/")
         text = _bundle.read_source(rel) if os.path.isfile(rel) and not os.path.islink(rel) else None
-        for number, line in enumerate((text or "").splitlines(), 1):
+        if text is None:
+            unreadable.append(rel)
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
             match = _SUPPRESSION.search(line)
             if match:
                 out.append(
@@ -227,7 +238,15 @@ def suppressions(examined: Examined) -> list[dict[str, Any]]:
                         context=f"suppression {number} {match.group(0).lower()}"[:200],
                     )
                 )
-    return out
+    if len(files) > MAX_SUPPRESSION_SCANS:
+        gaps.append(f"suppression scan stopped after {MAX_SUPPRESSION_SCANS} of {len(files)} files")
+    if unreadable:
+        names = ", ".join(_bundle.clean(u, 60) for u in unreadable[:2])
+        gaps.append(
+            f"{len(unreadable)} file(s) not scanned for inline suppressions "
+            f"(unreadable, not UTF-8 or too large): {names}"
+        )
+    return out, gaps
 
 
 def _is_dir(path: str) -> bool:
@@ -300,11 +319,13 @@ def run(config: dict[str, Any]) -> Result:
         for path, kind in examined
         if path == "." or (posixpath.dirname(path) or ".", kind) not in examined
     }
-    findings = to_findings(raw) + suppressions(examined)
+    ignored, unscanned = suppressions(examined)
+    findings = to_findings(raw) + ignored
     gaps = [f"trivy error: {p}" for p in problems[:3]]
     missed = unexamined(paths if paths != ["."] else [], examined)
     if missed:
         gaps.append(f"not examined by trivy: {', '.join(missed[:3])}")
+    gaps += unscanned
     if not units:
         gaps.insert(0, "no Dockerfile or infrastructure configuration was found to examine")
         return Result(
