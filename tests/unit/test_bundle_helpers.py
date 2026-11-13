@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -666,7 +665,7 @@ def test_best_effort_containment_leaves_an_unrelated_new_orphan_alone(tmp_path: 
         guard.sweep()
         assert _alive(pid), "a process the tool did not start was killed"
     finally:
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, 9)  # SIGKILL, which Windows does not define
 
 
 @MACOS_ONLY
@@ -685,7 +684,7 @@ def test_each_sign_alone_is_enough_to_find_an_orphan(sign: str, tmp_path: Path) 
         try:
             assert pid in {ident[0] for ident in guard._left()}, f"not found by {sign}"
         finally:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, 9)  # SIGKILL, which Windows does not define
     finally:
         os.close(read_end)
         os.close(write_end)
