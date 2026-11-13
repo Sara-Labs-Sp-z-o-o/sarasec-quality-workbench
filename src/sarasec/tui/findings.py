@@ -90,7 +90,11 @@ def location(finding: Finding) -> str:
 class HistoryScreen(Screen[None]):
     """Browse recent runs for one target without changing the run store."""
 
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("q", "back", "Back"),
+        Binding("h", "stay_on_history", show=False),
+    ]
     CSS = """
     #history-content { height: 1fr; padding: 0 1; }
     #history-title, #history-status { height: auto; }
@@ -108,7 +112,8 @@ class HistoryScreen(Screen[None]):
         with VerticalScroll(id="history-content"):
             yield Static(
                 f"RUN HISTORY · {clean(self.target_id)}\n"
-                "Most recent 20 runs · Enter: inspect · Esc: back",
+                "Most recent 20 runs · Arrows: select · Enter: open run results\n"
+                "In results: Tab focuses findings, then Enter opens a finding · Esc: back",
                 id="history-title",
                 markup=False,
             )
@@ -156,6 +161,9 @@ class HistoryScreen(Screen[None]):
             self.query_one("#history-status", Static).update("Run target does not match selection.")
             return
         self.app.push_screen(ResultsScreen(record))
+
+    def action_stay_on_history(self) -> None:
+        """Keep the app-level history shortcut from reopening this screen."""
 
     def action_back(self) -> None:
         self.app.pop_screen()

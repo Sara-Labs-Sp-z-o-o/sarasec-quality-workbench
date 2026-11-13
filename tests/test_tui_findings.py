@@ -45,6 +45,12 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         await pilot.press("down", "enter", "h")
         assert isinstance(app.screen, HistoryScreen)
         assert app.screen.run_ids == [run.run_id]
+        history = app.screen
+        instructions = str(history.query_one("#history-title", Static).render())
+        assert "Tab focuses findings" in instructions and "Enter opens a finding" in instructions
+        await pilot.press("h")
+        assert app.screen is history
+        assert not app.active_bindings["h"].binding.show
         await pilot.press("enter")
         assert isinstance(app.screen, ResultsScreen)
         summary = str(app.screen.query_one("#results-summary", Static).render())
