@@ -338,12 +338,14 @@ def _load_renames(path: Path | None) -> dict[str, str]:
 
 
 def _print_run(record: RunRecord) -> None:
-    typer.echo(f"run {record.run_id}  {record.status.value}  target {record.target_id}")
-    typer.echo(f"profile {record.profile}  report {record.report_digest[:12]}")
+    typer.echo(safe_text(f"run {record.run_id}  {record.status.value}  target {record.target_id}"))
+    typer.echo(safe_text(f"profile {record.profile}  report {record.report_digest[:12]}"))
     for m in record.modules:
-        note = f"  ({safe_text(m.reason)})" if m.reason else ""
+        note = f"  ({m.reason})" if m.reason else ""
         via = f"  [{m.plugin.plugin_id} {m.plugin.plugin_version}]" if m.plugin else ""
-        typer.echo(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{via}{note}")
+        typer.echo(
+            safe_text(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{via}{note}")
+        )
     if record.verdict is not None:
         _print_verdict(record)
 
@@ -353,17 +355,19 @@ def _print_verdict(record: RunRecord) -> None:
     assert v is not None
     counts = " ".join(f"{k}={n}" for k, n in v.counts.items()) or "no findings"
     typer.echo(
-        f"verdict {v.status.value} (exit {v.exit_code})  baseline {v.baseline.state}  {counts}"
+        safe_text(
+            f"verdict {v.status.value} (exit {v.exit_code})  baseline {v.baseline.state}  {counts}"
+        )
     )
     if v.baseline.reason:
         typer.echo(f"  baseline not used: {safe_text(v.baseline.reason)}")
     for b in v.blocking:
-        typer.echo(f"  BLOCKS {b.module} {safe_text(b.rule_id)} {safe_text(b.path)}: {b.reason}")
+        typer.echo(safe_text(f"  BLOCKS {b.module} {b.rule_id} {b.path}: {b.reason}"))
     for line in v.incomplete:
         typer.echo(f"  INCOMPLETE {safe_text(line)}")
     for w in v.waivers:
         if w.state != "applied":
-            typer.echo(f"  waiver {w.id} {w.state} (expires {w.expires})")
+            typer.echo(safe_text(f"  waiver {w.id} {w.state} (expires {w.expires})"))
 
 
 @runs_app.command("list")

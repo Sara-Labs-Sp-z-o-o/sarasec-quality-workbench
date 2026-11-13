@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app
@@ -136,3 +137,55 @@ def test_runs_list_neutralizes_stored_fields_and_keeps_columns() -> None:
         "in\ufffdcomplete\ufffd",
         "2026-01-01T00:00:00+00:00",
     ]
+
+
+def test_run_output_neutralizes_stored_text(
+    demo_manifest: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sarasec.cli.app import _print_run
+    from sarasec.findings.models import RunRecord
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert runner.invoke(app, ["targets", "add", str(demo_manifest)]).exit_code == 0
+    stored = json.loads(
+        runner.invoke(app, ["run", "--target", "demo-app", "--repo", str(repo), "--json"]).output
+    )
+    stored["profile"] = "fa\x1b[2Jst"
+    stored["modules"][0]["key"] = "quality.ru\x1b]0;x\x07ff"
+    stored["modules"][0]["reason"] = "line\nforged"
+    stored["verdict"] = {
+        "status": "policy_failed",
+        "exit_code": 1,
+        "policy_digest": "d" * 64,
+        "evaluated_on": "2026-01-01",
+        "baseline": {"state": "none"},
+        "verdict_digest": "e" * 64,
+        "blocking": [
+            {
+                "module": "quality.ruff\x1b[31m",
+                "finding_id": "f1",
+                "fingerprint": "p" * 64,
+                "rule_id": "E501\x1b[0m",
+                "path": "src/a\nb.py",
+                "severity": "high",
+                "relation": "new",
+                "reason": "new finding\x1b[2J at or above the gate threshold",
+            }
+        ],
+        "waivers": [
+            {
+                "id": "w\x1b[1m1",
+                "module": "quality.ruff",
+                "state": "expired",
+                "matched": 0,
+                "approver": "someone",
+                "expires": "2026-01-01\x1b[0m",
+            }
+        ],
+    }
+    _print_run(RunRecord.model_validate(stored))
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out
+    assert "forged" in out and "BLOCKS quality.ruff�[31m E501�[0m src/a�b.py" in out
+    assert all(not line.startswith("forged") for line in out.splitlines())
