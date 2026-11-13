@@ -15,7 +15,7 @@ from api_support import Api, serve
 from bundle_support import SECURITY_ID, fake_tool, module_of, run_key
 
 from sarasec.core.planner import Context
-from sarasec.findings.models import ModuleStatus
+from sarasec.findings.models import ModuleStatus, RunRecord
 
 POSIX = pytest.mark.skipif(
     sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
@@ -106,13 +106,28 @@ def grant(api: Api, **over: Any) -> dict[str, Any]:
     return {"environments": ["isolated_test"], "network_tests": tests}
 
 
-def run(tmp_path: Path, repo: Path, api: Api, config: dict[str, Any] | None = None, **over: Any):  # type: ignore[no-untyped-def]
+def stub_tool(tmp_path: Path) -> Path:
+    """A schemathesis stand-in for tests that must fail before the tool would do anything."""
+    bin_dir = tmp_path / "stub-bin"
+    fake_tool(bin_dir, "schemathesis", "print('schemathesis, version 4.0.0')")
+    return bin_dir
+
+
+def run(
+    tmp_path: Path,
+    repo: Path,
+    api: Api,
+    config: dict[str, Any] | None = None,
+    stub: bool = False,
+    **over: Any,
+) -> RunRecord:
     return run_key(
         tmp_path,
         repo,
         KEY,
         config if config is not None else settings(api),
         dynamic=grant(api, **over),
+        bin_dir=stub_tool(tmp_path) if stub else None,
     )
 
 
@@ -194,7 +209,11 @@ def test_the_request_budget_makes_the_run_incomplete_without_invented_failures(
 def test_an_unlisted_host_is_refused_before_any_request(tmp_path: Path, repo: Path) -> None:
     with serve() as api:
         record = run(
-            tmp_path, repo, api, settings(api, base_url=api.url.replace("127.0.0.1", "localhost"))
+            tmp_path,
+            repo,
+            api,
+            settings(api, base_url=api.url.replace("127.0.0.1", "localhost")),
+            stub=True,
         )
     assert module_of(record).status is ModuleStatus.ERROR and api.seen == []
 
@@ -204,7 +223,9 @@ def test_a_public_target_is_refused_because_only_isolated_fixtures_are_tested(
     tmp_path: Path, repo: Path
 ) -> None:
     with serve() as api:
-        record = run(tmp_path, repo, api, settings(api, base_url="https://api.example.test"))
+        record = run(
+            tmp_path, repo, api, settings(api, base_url="https://api.example.test"), stub=True
+        )
     assert module_of(record).status is ModuleStatus.ERROR and api.seen == []
 
 
@@ -224,7 +245,7 @@ def test_without_a_manifest_grant_nothing_runs(tmp_path: Path, repo: Path) -> No
 def test_a_missing_contract_file_is_an_error(tmp_path: Path, repo: Path) -> None:
     (repo / "openapi.json").unlink()
     with serve() as api:
-        record = run(tmp_path, repo, api)
+        record = run(tmp_path, repo, api, stub=True)
     assert module_of(record).status is ModuleStatus.ERROR and api.seen == []
 
 
@@ -346,7 +367,7 @@ def test_a_remote_reference_in_the_contract_never_reaches_the_network(
     with serve() as api, serve() as elsewhere:
         spec = {**SPEC, "x-ref": {"$ref": f"{elsewhere.url}/leak.json"}}
         (repo / "openapi.json").write_text(json.dumps(spec), encoding="utf-8")
-        record = run(tmp_path, repo, api)
+        record = run(tmp_path, repo, api, stub=True)
     module = module_of(record)
     assert module.status is ModuleStatus.ERROR
     assert "refers outside itself" in (module.reason or "")
