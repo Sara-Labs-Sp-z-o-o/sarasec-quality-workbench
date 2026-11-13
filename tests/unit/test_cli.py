@@ -101,3 +101,38 @@ def test_run_with_everything_disabled_is_incomplete(tmp_path: Path) -> None:
     repo.mkdir()
     r = runner.invoke(app, ["run", "--manifest", str(m), "--repo", str(repo), "--profile", "none"])
     assert r.exit_code == 2  # nothing was verified, so the run cannot pass
+
+
+def test_targets_list_neutralizes_a_hostile_manifest_path() -> None:
+    from sarasec.core.store import Store
+
+    hostile = Path("/work/d\x1b[2Jir\nforged\trow/sarasec.yaml")
+    Store().register_target("demo-app", "https://example.org/demo", hostile, "a" * 64)
+    out = runner.invoke(app, ["targets", "list"]).output
+    assert "\x1b" not in out
+    (line,) = out.splitlines()
+    assert line.split("\t")[:3] == ["demo-app", "https://example.org/demo", "a" * 12]
+    assert line.count("\t") == 3, "only the separators the command wrote"
+    assert line.split("\t")[3] == "/work/d\ufffd[2Jir\ufffdforged\ufffdrow/sarasec.yaml"
+
+
+def test_runs_list_neutralizes_stored_fields_and_keeps_columns() -> None:
+    from contextlib import closing
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    with closing(store._connect()) as conn:
+        conn.execute(
+            "INSERT INTO runs (run_id, target_id, status, started_at) VALUES (?, ?, ?, ?)",
+            ("run\x1b[31m1", "demo\tapp", "in\ncomplete\u202e", "2026-01-01T00:00:00+00:00"),
+        )
+    out = runner.invoke(app, ["runs", "list"]).output
+    assert "\x1b" not in out and "\u202e" not in out
+    (line,) = out.splitlines()
+    assert line.split("\t") == [
+        "run\ufffd[31m1",
+        "demo\ufffdapp",
+        "in\ufffdcomplete\ufffd",
+        "2026-01-01T00:00:00+00:00",
+    ]

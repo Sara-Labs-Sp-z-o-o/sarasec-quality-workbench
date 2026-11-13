@@ -21,7 +21,7 @@ from sarasec.core.modules import MODULES
 from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
-from sarasec.core.text import safe_text
+from sarasec.core.text import safe_text, tab_row
 from sarasec.findings.export import ExportError, ExportFormat, export, summary_markdown
 from sarasec.findings.models import RunRecord
 from sarasec.plugins.adapter import merged_adapters
@@ -132,7 +132,7 @@ def targets_list(
         typer.echo("no targets registered")
         return
     for r in rows:
-        typer.echo(f"{r.id}\t{r.repository}\t{r.manifest_digest[:12]}\t{r.manifest_path}")
+        typer.echo(tab_row(r.id, r.repository, r.manifest_digest[:12], r.manifest_path))
 
 
 @config_app.command("validate")
@@ -374,7 +374,7 @@ def runs_list(target: TargetOpt = None, limit: int = 20) -> None:
     except StoreError as exc:
         raise _fail(str(exc)) from exc
     for run_id, tid, status, started in rows:
-        typer.echo(f"{run_id}\t{tid}\t{status}\t{started}")
+        typer.echo(tab_row(run_id, tid, status, started))
     if not rows:
         typer.echo("no runs recorded")
 
