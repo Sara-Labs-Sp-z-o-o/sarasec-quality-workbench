@@ -409,6 +409,11 @@ class Store:
         with closing(self._connect()) as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT started_at FROM runs WHERE run_id = ?", (record.run_id,)
+                ).fetchone()
+                if existing is not None and existing[0] != record.started_at:
+                    raise StoreError("Cannot change the start time of an existing run")
                 conn.execute("DELETE FROM runs WHERE run_id = ?", (record.run_id,))
                 conn.execute(
                     "INSERT INTO runs (run_id, target_id, status, started_at, finished_at,"
@@ -459,7 +464,7 @@ class Store:
                             ),
                         )
                 conn.execute("COMMIT")
-            except sqlite3.Error:
+            except (sqlite3.Error, StoreError):
                 conn.execute("ROLLBACK")
                 raise
 

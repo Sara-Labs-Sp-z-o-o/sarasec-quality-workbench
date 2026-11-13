@@ -171,3 +171,21 @@ def test_list_runs_cursor_handles_equal_timestamps_and_newer_insertions(tmp_path
     second = store.list_runs(target_id="demo-app", limit=21, before=cursor)
     assert [row[0] for row in second] == [f"run-{i:02d}" for i in range(20, 25)]
     assert all(row[1] == "demo-app" for row in second)
+
+
+def test_save_run_preserves_start_time_and_rolls_back_replacement(tmp_path: Path) -> None:
+    from policy_support import module, record
+
+    store = Store(tmp_path / "state")
+    original = record(module(), target="demo-app")
+    store.begin_run(original.run_id, original.target_id, original.started_at)
+    store.save_run(original)
+    replacement = original.model_copy(update={"started_at": "2000-01-01T00:00:00+00:00"})
+    with pytest.raises(StoreError, match="Cannot change the start time"):
+        store.save_run(replacement)
+    assert store.get_run(original.run_id) == original
+    assert store.list_runs(target_id="demo-app")[0][3] == original.started_at
+    # A replacement with the original timestamp still works.
+    updated = original.model_copy(update={"profile": "fast"})
+    store.save_run(updated)
+    assert store.get_run(original.run_id) == updated
