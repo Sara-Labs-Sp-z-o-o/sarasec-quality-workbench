@@ -344,3 +344,67 @@ def test_cli_run_of_mutation_smoke_is_confined_to_the_workspace(tmp_path: Path) 
     ]
     after = {p.relative_to(repo).as_posix(): p.read_bytes() for p in repo.rglob("*") if p.is_file()}
     assert after == before
+
+
+@needs_sandbox
+@pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="test process containment needs Linux"
+)
+def test_cli_mutation_smoke_stops_a_detached_process_with_a_clean_environment(
+    tmp_path: Path,
+) -> None:
+    """The first test run starts a process in a new session with an empty environment and no
+    shared pipes; every later run fails if it is still alive, which would hide the one surviving
+    mutant."""
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "calc.py").write_text("def is_adult(age):\n    return age >= 18\n")
+    (repo / "tests" / "test_calc.py").write_text(
+        "import os, subprocess, sys, unittest\n"
+        "from calc import is_adult\n\n"
+        "PROBE = 'stray-probe-9f3a'\n\n\n"
+        "def alive():\n"
+        "    for n in os.listdir('/proc'):\n"
+        "        try:\n"
+        "            cmd = open(f'/proc/{n}/cmdline', 'rb').read()\n"
+        "        except OSError:\n"
+        "            continue\n"
+        "        if n.isdigit() and PROBE.encode() in cmd:\n"
+        "            return True\n"
+        "    return False\n\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_adult(self):\n        self.assertTrue(is_adult(30))\n\n"
+        "    def test_earlier_run_left_nothing(self):\n"
+        "        if os.path.exists('started'):\n"
+        "            self.assertFalse(alive())\n"
+        "        else:\n"
+        "            open('started', 'w').close()\n"
+        "            code = 'import time;time.sleep(60)  # ' + PROBE\n"
+        "            quiet = subprocess.DEVNULL\n"
+        "            subprocess.Popen([sys.executable, '-c', code], stdin=quiet, stdout=quiet,\n"
+        "                             stderr=quiet, start_new_session=True, env={})\n"
+    )
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(
+        "schema_version: 1\n"
+        "target: {id: demo, repository: example-org/demo, languages: [python]}\n"
+        "profiles: {p: [quality.mutation_smoke]}\n"
+        "plugin_checks:\n"
+        "  org.sarasec.quality/mutation_smoke:\n"
+        "    mode: audit\n"
+        "    settings:\n"
+        "      targets: [calc.py]\n"
+        '      test_command: ["python3", "-m", "unittest", "discover", "-s", "tests"]\n'
+    )
+    assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
+    result = runner.invoke(
+        app,
+        ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p"]
+        + ["--context", "manual", "--json"],
+    )
+    (module,) = json.loads(result.output)["modules"]
+    assert module["status"] == "findings", module
+    assert [f["message"] for f in module["findings"]] == [
+        "mutant survived: `18` replaced by `19`; the tests still passed"
+    ]
