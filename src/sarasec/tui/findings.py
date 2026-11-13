@@ -15,7 +15,7 @@ from textual.widgets import Footer, Header, Label, ListItem, ListView, Static
 
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import Finding, RunRecord
+from sarasec.findings.models import Finding, ModuleResult, RunRecord
 from sarasec.findings.redaction import redact
 
 
@@ -32,6 +32,44 @@ def status_style(status: str) -> str:
     if status in {"incomplete", "findings", "cancelled"}:
         return "yellow"
     return "dim"
+
+
+def render_modules(modules: tuple[ModuleResult, ...]) -> Text:
+    """Align short check names in columns without truncating long ones."""
+    text = Text()
+    text.append("\nMODULE RESULTS\n", style="bold cyan")
+    if not modules:
+        text.append("No module results were recorded.\n")
+        return text
+    names = [clean(module.key) for module in modules]
+    name_width = min(max(5, *(Text(name).cell_len for name in names)), 28)
+    status_width = max(6, *(len(module.status.value) for module in modules))
+    text.append(
+        f"{'CHECK':<{name_width}}  {'STATUS':<{status_width}}  FINDINGS  COVERAGE\n",
+        style="dim",
+    )
+    for module, name in zip(modules, names, strict=True):
+        name_cells = Text(name).cell_len
+        if name_cells > name_width:
+            # Keep the full name readable; place the values on the following line.
+            text.append(name + "\n", style="bold")
+            text.append(" " * name_width)
+        else:
+            text.append(name, style="bold")
+            text.append(" " * (name_width - name_cells))
+        text.append("  ")
+        state = clean(module.status.value)
+        text.append(state, style=status_style(module.status.value))
+        text.append(" " * (status_width - len(state)))
+        coverage = (
+            f"analyzed {module.coverage.analyzed} {clean(module.coverage.unit)}"
+            if module.coverage
+            else "not reported"
+        )
+        text.append(f"  {len(module.findings):<8}  {coverage}\n")
+        if module.reason:
+            text.append(f"  {clean(module.reason)}\n", style="yellow")
+    return text
 
 
 def clean_block(value: str | None) -> str:
@@ -228,23 +266,7 @@ class ResultsScreen(Screen[None]):
             )
 
             yield Static(summary, id="results-summary", markup=False)
-            modules = Text("\nMODULE RESULTS\n", style="bold cyan")
-            for module in self.record.modules:
-                modules.append(clean(module.key), style="bold")
-                modules.append("  |  ")
-                modules.append(clean(module.status.value), style=status_style(module.status.value))
-                coverage = (
-                    f" · analyzed {module.coverage.analyzed} {clean(module.coverage.unit)}"
-                    if module.coverage
-                    else " · coverage not reported"
-                )
-                modules.append(f"  |  {len(module.findings)} finding(s){coverage}")
-                if module.reason:
-                    modules.append(f"\n  {clean(module.reason)}", style="yellow")
-                modules.append("\n")
-            if not self.record.modules:
-                modules.append("No module results were recorded.\n")
-            yield Static(modules, id="results-modules", markup=False)
+            yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
             yield Static(
                 (
                     f"\nFINDINGS · showing first {len(self.findings)} of {self.finding_count}"

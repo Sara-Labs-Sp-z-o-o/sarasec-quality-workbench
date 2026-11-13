@@ -102,7 +102,7 @@ async def test_untrusted_stored_text_is_safe_and_no_findings_is_not_a_pass(tmp_p
         assert isinstance(app.screen, ResultsScreen)
         text = str(app.screen.query_one("#results-modules", Static).render())
         assert "\x1b" not in text and "unsafe" in text and "bad�reason" in text
-        assert "coverage not reported" in text
+        assert "COVERAGE" in text and "not reported" in text
         assert "Check module statuses" in str(
             app.screen.query_one("#findings-heading", Static).render()
         )
@@ -163,3 +163,18 @@ def test_finding_detail_preserves_multiline_evidence_and_sanitizes_text() -> Non
     assert "one\ntwo" in text
     assert "\x1b" not in text
     assert "Not provided" in text
+
+
+def test_module_results_align_columns_and_keep_long_names() -> None:
+    from sarasec.tui.findings import render_modules
+
+    first = module(key="quality.example", status=ModuleStatus.FINDINGS)
+    second = module(key="security.example", status=ModuleStatus.INCOMPLETE, analyzed=0)
+    long_name = "org.example." + "long-name-" * 5
+    third = module(key=long_name, status=ModuleStatus.ERROR, reason="unavailable")
+    lines = render_modules((first, second, third)).plain.splitlines()
+    one = next(line for line in lines if line.startswith("quality.example"))
+    two = next(line for line in lines if line.startswith("security.example"))
+    assert one.index("findings") == two.index("incomplete")
+    assert long_name in lines
+    assert "unavailable" in "\n".join(lines)
