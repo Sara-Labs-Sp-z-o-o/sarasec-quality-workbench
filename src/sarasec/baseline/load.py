@@ -75,6 +75,14 @@ def check_target(baseline: RunRecord, target_id: str, repository: str) -> None:
 def unusable_reason(baseline: RunRecord, head: RunRecord) -> str | None:
     """Why this baseline cannot stand for the base of ``head``; raises if it is the wrong target."""
     check_target(baseline, head.target_id, head.repository)
+    checkout = baseline.checkout
+    if checkout is not None and (
+        checkout.state_before != "clean"
+        or checkout.state_after != "clean"
+        or checkout.revision_matches is not True
+        or checkout.observed_head != checkout.head_after
+    ):
+        return "the baseline checkout was dirty or its revision could not be verified"
     if head.base_sha is None:
         return "the base revision of this run is unknown (pass --base)"
     if baseline.head_sha is None:

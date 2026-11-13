@@ -334,6 +334,18 @@ class ResultsScreen(Screen[None]):
             summary.append(
                 f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
             )
+            checkout = self.record.checkout
+            if checkout is not None:
+                head_match = checkout.revision_matches
+                summary.append(
+                    f"Declared head: {clean(self.record.head_sha or 'none')}  |  "
+                    f"Observed Git HEAD: {clean(checkout.observed_head or 'unknown')}\n"
+                    f"Git HEAD after scan: {clean(checkout.head_after or 'unknown')}\n"
+                    f"Checkout: {checkout.state_before} before, {checkout.state_after} after; "
+                    f"head match: {head_match if head_match is not None else 'unknown'}. "
+                    "Git status excludes ignored files and cannot prove the tree "
+                    "stayed unchanged.\n"
+                )
 
             yield Static(summary, id="results-summary", markup=False)
             if verdict is not None:

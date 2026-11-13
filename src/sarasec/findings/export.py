@@ -83,7 +83,7 @@ def _revision(sha: str | None) -> str:
 
 
 def _headline(record: RunRecord, v: Verdict) -> list[str]:
-    return [
+    lines = [
         f"**Verdict: {v.status.value}** (exit code {v.exit_code})",
         "",
         f"Target {code(record.target_id)} in {md(record.repository)},"
@@ -94,6 +94,17 @@ def _headline(record: RunRecord, v: Verdict) -> list[str]:
         + (f", not used: {md(v.baseline.reason)}" if v.baseline.reason else "")
         + ".",
     ]
+    if record.checkout is not None:
+        checkout = record.checkout
+        match = "unknown" if checkout.revision_matches is None else str(checkout.revision_matches)
+        lines.append(
+            f"Head is declared metadata. Git HEAD observed: {_revision(checkout.observed_head)}; "
+            f"after scan: {_revision(checkout.head_after)}; "
+            f"checkout {checkout.state_before} before and {checkout.state_after} after; "
+            f"declared head matches: {match}. Git status excludes ignored files and does not "
+            "prove the tree stayed unchanged during the scan."
+        )
+    return lines
 
 
 def _counts(v: Verdict) -> str:

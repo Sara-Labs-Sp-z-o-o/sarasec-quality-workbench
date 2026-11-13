@@ -1,5 +1,6 @@
 """Run launcher delegates to the shared runner and persists truthful results."""
 
+import subprocess
 import threading
 from pathlib import Path
 
@@ -15,6 +16,30 @@ from sarasec.plugins.registry import PluginRegistry
 from sarasec.tui.run import run_local_plan
 
 
+def _git_checkout(tmp_path: Path) -> tuple[Path, str]:
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "tracked.txt").write_text("test\n", encoding="utf-8")
+    subprocess.run(["git", "add", "tracked.txt"], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    return repo, sha
+
+
 def test_local_run_persists_incomplete_result_without_adapters(tmp_path: Path) -> None:
     loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
     plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
@@ -28,19 +53,52 @@ def test_local_run_persists_incomplete_result_without_adapters(tmp_path: Path) -
     assert stored is not None and stored.report_digest == record.report_digest
 
 
+@pytest.mark.parametrize("condition", ["clean", "dirty", "mismatch"])
+def test_local_run_records_and_seals_checkout_provenance(tmp_path: Path, condition: str) -> None:
+    from sarasec.baseline.load import unusable_reason, verified
+
+    repo, revision = _git_checkout(tmp_path)
+    if condition == "dirty":
+        (repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
+    declared = "other-revision" if condition == "mismatch" else revision
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    record = run_local_plan(
+        plan, loaded.manifest, PluginRegistry(), store, repo, threading.Event(), head_sha=declared
+    )
+    assert record.checkout is not None
+    assert record.checkout.observed_head == revision
+    assert record.checkout.state_before == ("dirty" if condition == "dirty" else "clean")
+    assert record.checkout.state_after == record.checkout.state_before
+    assert record.checkout.revision_matches is (condition != "mismatch")
+    stored = store.get_run(record.run_id)
+    assert stored == record
+    assert verified(record) == record
+    next_run = record.model_copy(update={"base_sha": declared})
+    reason = unusable_reason(record, next_run)
+    assert (reason is None) is (condition == "clean")
+    altered = record.model_copy(
+        update={"checkout": record.checkout.model_copy(update={"state_before": "unknown"})}
+    )
+    with pytest.raises(BaselineError, match="integrity seal"):
+        verified(altered)
+
+
 def test_local_run_uses_verified_matching_stored_baseline(tmp_path: Path) -> None:
     loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
     plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
     store = Store(tmp_path / "state")
     registry = PluginRegistry()
+    repo, revision = _git_checkout(tmp_path)
     baseline = run_local_plan(
         plan,
         loaded.manifest,
         registry,
         store,
-        tmp_path,
+        repo,
         threading.Event(),
-        head_sha="base-revision",
+        head_sha=revision,
     )
 
     record = run_local_plan(
@@ -48,18 +106,18 @@ def test_local_run_uses_verified_matching_stored_baseline(tmp_path: Path) -> Non
         loaded.manifest,
         registry,
         store,
-        tmp_path,
+        repo,
         threading.Event(),
         baseline=baseline,
         baseline_source=f"run {baseline.run_id}",
-        base_sha="base-revision",
+        base_sha=revision,
         head_sha="head-revision",
     )
 
     assert record.verdict is not None
     assert record.verdict.baseline.state == "used"
     assert record.verdict.baseline.source == f"run {baseline.run_id}"
-    assert record.verdict.baseline.base_sha == "base-revision"
+    assert record.verdict.baseline.base_sha == revision
     assert store.get_run(record.run_id) == record
 
 
@@ -168,7 +226,8 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         await pilot.press("enter")
         await pilot.pause()
         assert not screen.running and not store.list_runs()
-        await pilot.press("ctrl+enter")
+        screen.query_one("#run-start", Button).focus()
+        await pilot.press("enter")
         for _ in range(50):
             if screen.finished:
                 break
@@ -207,14 +266,15 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
     store.register_target(
         loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
     )
+    repo, revision = _git_checkout(tmp_path)
     baseline = run_local_plan(
         plan,
         loaded.manifest,
         PluginRegistry(),
         store,
-        tmp_path,
+        repo,
         threading.Event(),
-        head_sha="base-revision",
+        head_sha=revision,
     )
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 24)) as pilot:
@@ -235,11 +295,11 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
         selector.value = baseline.run_id
         screen.query_one("#run-head", Input).value = "head-revision"
         await pilot.pause()
-        assert screen.query_one("#run-base", Input).value == "base-revision"
+        assert screen.query_one("#run-base", Input).value == revision
         assert "Declared base matches" in str(
             screen.query_one("#run-baseline-info", Static).render()
         )
-        screen.query_one("#run-repo", Input).value = str(tmp_path)
+        screen.query_one("#run-repo", Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(50):
             if screen.finished:
@@ -250,6 +310,177 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
         assert screen.record.verdict.baseline.state == "used"
         assert screen.record.verdict.baseline.source == f"run {baseline.run_id}"
         assert "Policy incomplete" in str(screen.query_one("#run-status", Static).render())
+
+
+@pytest.mark.parametrize("failure", ["missing", "corrupt", "wrong_target"])
+async def test_selected_baseline_is_revalidated_before_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from textual.widgets import Input, Select, Static
+
+    from sarasec.core.runner import compute_seal
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    baseline = run_local_plan(
+        plan, loaded.manifest, PluginRegistry(), store, tmp_path, threading.Event(), head_sha="base"
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "r")
+        assert isinstance(app.screen, RunScreen)
+        screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert baseline.run_id in screen.baselines
+        screen.query_one("#run-baseline", Select).value = baseline.run_id
+        await pilot.pause()
+        screen.query_one("#run-repo", Input).value = str(tmp_path)
+        replacement = None
+        if failure == "corrupt":
+            replacement = baseline.model_copy(update={"integrity": "invalid"})
+        elif failure == "wrong_target":
+            replacement = baseline.model_copy(update={"repository": "different"})
+            replacement = replacement.model_copy(update={"integrity": compute_seal(replacement)})
+        monkeypatch.setattr(store, "get_run", lambda _: replacement)
+        await pilot.press("ctrl+enter")
+        for _ in range(50):
+            if not screen.preparing:
+                break
+            await pilot.pause(0.1)
+        assert "Cannot start:" in str(screen.query_one("#run-status", Static).render())
+        assert not screen.running and not screen.finished
+        assert len(store.list_runs()) == 1
+
+
+async def test_invalid_baseline_load_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Static
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    baseline = run_local_plan(
+        plan, loaded.manifest, PluginRegistry(), store, tmp_path, threading.Event()
+    )
+    corrupt = baseline.model_copy(update={"integrity": "invalid"})
+    monkeypatch.setattr(store, "get_run", lambda _: corrupt)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "r")
+        assert isinstance(app.screen, RunScreen)
+        screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert not screen.baselines
+        assert "1 stored run(s) excluded" in str(
+            screen.query_one("#run-baseline-info", Static).render()
+        )
+
+
+async def test_baseline_store_failure_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Static
+
+    from sarasec.core.store import StoreError
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise StoreError("synthetic load failure")
+
+    monkeypatch.setattr(store, "list_runs", fail)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "r")
+        assert isinstance(app.screen, RunScreen)
+        screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert "Could not load stored runs: synthetic load failure" in str(
+            screen.query_one("#run-baseline-info", Static).render()
+        )
+
+
+async def test_policy_blocking_run_is_persisted_and_displayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from policy_support import finding, module, record, sealed
+    from textual.widgets import Input, Select, Static
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    target, repository = loaded.manifest.target.id, loaded.manifest.target.repository
+    baseline = sealed(record(module(), head="base", target=target, repository=repository))
+    store.save_run(baseline)
+    scan = sealed(
+        record(
+            module(findings=(finding("new"),)), base="base", target=target, repository=repository
+        )
+    )
+    scan = scan.model_copy(update={"run_id": "new-run"})
+    monkeypatch.setattr("sarasec.tui.run.execute_plan", lambda *args, **kwargs: scan)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "r")
+        assert isinstance(app.screen, RunScreen)
+        screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        screen.query_one("#run-baseline", Select).value = baseline.run_id
+        await pilot.pause()
+        screen.query_one("#run-repo", Input).value = str(tmp_path)
+        await pilot.press("ctrl+enter")
+        for _ in range(100):
+            if screen.finished:
+                break
+            await pilot.pause(0.1)
+        assert screen.record is not None and screen.record.status is RunStatus.POLICY_FAILED
+        assert screen.record.verdict is not None and screen.record.verdict.blocking
+        assert store.get_run(screen.record.run_id) == screen.record
+        assert "policy" in str(screen.query_one("#run-status", Static).render()).lower()
 
 
 async def test_run_setup_enter_and_down_follow_form_order(tmp_path: Path) -> None:
@@ -428,6 +659,10 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
         assert "cancelled" in str(screen.query_one("#run-status", Static).render())
+        assert screen.record is not None and screen.record.status is RunStatus.CANCELLED
+        assert screen.record.verdict is not None
+        assert screen.record.verdict.status is RunStatus.CANCELLED
+        assert store.get_run(screen.record.run_id) == screen.record
 
 
 def test_network_enabled_plan_is_refused_before_running(tmp_path: Path) -> None:

@@ -95,7 +95,7 @@ def compute_seal(record: RunRecord) -> str:
     classification are outside it: policy sets those after the scan. The seal detects edits; it
     does not authenticate who produced the report.
     """
-    body = {
+    body: dict[str, object] = {
         "report_digest": record.report_digest,
         "target_id": record.target_id,
         "repository": record.repository,
@@ -106,6 +106,8 @@ def compute_seal(record: RunRecord) -> str:
         "plan_digest": record.plan_digest,
         "manifest_digest": record.manifest_digest,
     }
+    if record.checkout is not None:
+        body["checkout"] = record.checkout.model_dump(mode="json")
     return f"v{SEAL_VERSION}:" + hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
 
 

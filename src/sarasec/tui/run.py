@@ -8,6 +8,7 @@ import subprocess
 import threading
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Literal
 
 from textual import work
 from textual.app import ComposeResult
@@ -21,10 +22,10 @@ from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
 from sarasec.core.planner import Plan, PlanStatus
-from sarasec.core.runner import execute_plan
+from sarasec.core.runner import compute_seal, execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import RunRecord
+from sarasec.findings.models import CheckoutProvenance, RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
@@ -52,6 +53,24 @@ def _current_revision(repo: Path) -> str | None:
         return None
     revision = result.stdout.strip()
     return revision if revision else None
+
+
+def _checkout_state(repo: Path) -> tuple[str | None, Literal["clean", "dirty", "unknown"]]:
+    """Observe Git state; ignored files and changes during a scan are not captured."""
+    revision = _current_revision(repo)
+    if revision is None:
+        return None, "unknown"
+    try:
+        result = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=normal"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return revision, "unknown"
+    return revision, "dirty" if result.stdout else "clean"
 
 
 def run_local_plan(
@@ -84,6 +103,7 @@ def run_local_plan(
                 f"Selected baseline scanned {baseline.head_sha[:12]}, not base revision "
                 f"{base_sha[:12]}"
             )
+    observed_head, state_before = _checkout_state(repo)
     store.recover_interrupted()
     with ExitStack() as leases:
 
@@ -102,6 +122,16 @@ def run_local_plan(
             base_sha=base_sha,
             on_start=on_start,
         )
+        head_after, state_after = _checkout_state(repo)
+        checkout = CheckoutProvenance(
+            observed_head=observed_head,
+            state_before=state_before,
+            state_after=state_after,
+            head_after=head_after,
+            revision_matches=(head_sha == observed_head) if head_sha and observed_head else None,
+        )
+        record = record.model_copy(update={"checkout": checkout})
+        record = record.model_copy(update={"integrity": compute_seal(record)})
         record = evaluate(record, manifest, baseline=baseline, baseline_source=baseline_source)
         store.save_run(record)
         return record
@@ -149,6 +179,7 @@ class RunScreen(Screen[None]):
         self.head_manually_edited = False
         self.record: RunRecord | None = None
         self.baselines: dict[str, RunRecord] = {}
+        self.baseline_warning = ""
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -199,7 +230,8 @@ class RunScreen(Screen[None]):
                     yield Static(
                         "Head defaults to the current commit in the checkout above. Base is "
                         "filled from the selected baseline and must match it exactly. Use Down "
-                        "through Base and Head to reach Start run.",
+                        "through Base and Head to reach Start run. Head is declared metadata; "
+                        "checkout state is recorded before and after the scan.",
                         classes="section-help",
                         markup=False,
                     )
@@ -261,16 +293,19 @@ class RunScreen(Screen[None]):
     def _read_baselines(self) -> tuple[list[tuple[str, str]], dict[str, RunRecord], str]:
         choices: list[tuple[str, str]] = [("No baseline · evaluate without comparison", "")]
         baselines: dict[str, RunRecord] = {}
+        rejected = 0
         try:
             rows = self.store.list_runs(target_id=self.plan.target_id, limit=20)
             for run_id, target_id, status, started_at in rows:
                 try:
                     record = self.store.get_run(run_id)
                     if record is None or target_id != self.plan.target_id:
+                        rejected += 1
                         continue
                     record = verified(record)
                     check_target(record, self.plan.target_id, self.manifest.target.repository)
                 except (BaselineError, StoreError, sqlite3.Error, OSError, ValueError):
+                    rejected += 1
                     continue
                 baselines[run_id] = record
                 revision = (record.head_sha or "revision unknown")[:12]
@@ -283,8 +318,15 @@ class RunScreen(Screen[None]):
                     "No verified stored runs for this target; you can still run without a baseline."
                 )
             )
+            self.baseline_warning = (
+                f" {rejected} stored run(s) excluded: missing, invalid, or mismatched."
+                if rejected
+                else ""
+            )
+            info += self.baseline_warning
         except (StoreError, sqlite3.Error, OSError) as exc:
             info = f"Could not load stored runs: {_display(exc)}"
+            self.baseline_warning = f" {info}"
         return choices, baselines, info
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -309,7 +351,7 @@ class RunScreen(Screen[None]):
         if not run_id:
             self.query_one("#run-baseline-info", Static).update(
                 "No baseline selected. Gate findings that cannot be compared may make the run "
-                "incomplete."
+                "incomplete." + self.baseline_warning
             )
             return
         record = self.baselines.get(run_id)
@@ -326,7 +368,7 @@ class RunScreen(Screen[None]):
             info += "Enter this exact revision as the base to enable comparison."
         else:
             info += "This run has no recorded revision and cannot be used as a baseline."
-        self.query_one("#run-baseline-info", Static).update(info)
+        self.query_one("#run-baseline-info", Static).update(info + self.baseline_warning)
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "run-start":
@@ -374,7 +416,7 @@ class RunScreen(Screen[None]):
                         f"Base revision must match selected baseline {baseline.head_sha[:12]}"
                     )
                 source = f"run {run_id}"
-        except (OSError, RuntimeError, ValueError, StoreError, BaselineError) as exc:
+        except (OSError, RuntimeError, ValueError, StoreError, BaselineError, sqlite3.Error) as exc:
             self.preparing = False
             self._set_setup_disabled(False)
             self.refresh_bindings()
