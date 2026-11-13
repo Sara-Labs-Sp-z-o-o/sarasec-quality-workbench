@@ -116,6 +116,10 @@ def summary_markdown(record: RunRecord) -> str:
     if v.incomplete:
         lines += ["", f"### Incomplete ({len(v.incomplete)})", ""]
         lines += [f"- {md(line)}" for line in v.incomplete[:20]]
+    caveats = [m for m in record.modules if not m.reason and m.note]
+    if caveats:
+        lines += ["", "### Caveats", ""]
+        lines += [f"- {code(m.key)}: {md(m.note or '')}" for m in caveats[:20]]
     unavailable = [w for w in v.waivers if w.state in ("expired", "not_yet_valid")]
     if unavailable:
         lines += ["", "### Waivers not in force", ""]
@@ -130,7 +134,7 @@ def _module_rows(record: RunRecord) -> list[str]:
         engine = f"{m.engine} {m.engine_version}" if m.engine and m.engine_version else m.engine
         rows.append(
             f"| {code(m.key)} | {md(m.mode)} | {m.status.value} | {len(m.findings)}"
-            f" | {md(engine or '')} | {md(m.reason or '')} |"
+            f" | {md(engine or '')} | {md(m.note or '')} |"
         )
     return rows
 
@@ -260,6 +264,10 @@ def _sarif_run(m: ModuleResult, v: Verdict) -> dict[str, Any]:
     if m.reason:
         invocation["toolExecutionNotifications"] = [
             {"level": "error", "message": {"text": f"{m.status.value}: {m.reason}"}}
+        ]
+    elif m.note:
+        invocation["toolExecutionNotifications"] = [
+            {"level": "note", "message": {"text": f"{m.status.value}: {m.note}"}}
         ]
     return {
         "tool": {"driver": driver},
