@@ -42,12 +42,25 @@ def manifest(
     mode: str = "audit",
     ingest: str = "on",
     languages: tuple[str, ...] = ("python", "typescript"),
+    dynamic: dict[str, Any] | None = None,
 ) -> Manifest:
+    """``dynamic`` opts the target into network tests: ``environments`` and ``network_tests``."""
     group, local = key.split(".", 1)
+    extra: dict[str, Any] = {}
+    target: dict[str, Any] = {
+        "id": "demo",
+        "repository": "example-org/demo",
+        "languages": languages,
+    }
+    if dynamic is not None:
+        target["environments"] = dynamic["environments"]
+        extra["execution"] = {"network": "allowed"}
+        extra["network_tests"] = dynamic["network_tests"]
     return Manifest.model_validate(
         {
             "schema_version": 1,
-            "target": {"id": "demo", "repository": "example-org/demo", "languages": languages},
+            "target": target,
+            **extra,
             "profiles": {"p": [key]},
             "plugin_checks": {
                 f"{PLUGINS[group]}/{local}": {"mode": mode, "settings": settings or {}}
@@ -69,9 +82,10 @@ def run_key(
     search_path: str | None = None,
     registry: PluginRegistry | None = None,
     context: Context = Context.LOCAL,
+    dynamic: dict[str, Any] | None = None,
 ) -> RunRecord:
     registry = registry or registry_with_bundle(tmp_path)
-    m = manifest(key, settings, mode=mode, ingest=ingest)
+    m = manifest(key, settings, mode=mode, ingest=ingest, dynamic=dynamic)
     plan = build_plan(m, "0" * 64, "p", context, registry)
     search = search_path or os.environ.get("PATH", os.defpath)
     if bin_dir is not None and search_path is None:
