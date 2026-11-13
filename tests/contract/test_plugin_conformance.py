@@ -45,5 +45,5 @@ def test_runnable_plugin_is_valid_and_declares_an_entrypoint() -> None:
     assert descriptor.plugin_id == "org.example.synthlint"
     (check,) = descriptor.checks
     assert check.entrypoint is not None and check.entrypoint.script == "synthlint_check.py"
-    assert check.aliases == ("quality.performance_budget",)
+    assert check.aliases == ("security.containers_iac",)
     assert descriptor.host_api.min_minor >= 1, "an entrypoint needs host API 1.1"
