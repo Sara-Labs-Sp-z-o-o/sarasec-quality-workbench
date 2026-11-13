@@ -31,7 +31,7 @@ uv run sarasec plan --target demo-app --profile standard --dry-run
 uv run sarasec tui
 ```
 
-In the TUI, select the target with the arrow keys and Enter. Press `M` for modules, `P` for the saved-manifest plan, `?` for help, and `Q` to quit. Module edits are session-only and are not included in the plan preview. From the plan, `R` opens the local run screen. Press `H` on a selected target for its recent run history; in results, select a finding with the arrow keys and press Enter to inspect it. After a local run, `F` opens its results. Runs without a policy verdict are labeled as not evaluated. Press `/` to search findings by rule, path, message, module, severity or baseline relation; Enter applies the search and an empty search clears it. Use `[` and `]` to move between pages.
+In the TUI, select the target with the arrow keys and Enter. Press `M` for modules, `P` for the saved-manifest plan, `?` for help, and `Q` to quit. Module edits are session-only and are not included in the plan preview. From the plan, `R` opens the local run screen. Press `H` on a selected target for its recent run history; in results, select a finding with the arrow keys and press Enter to inspect it. After a local run, `F` opens its results. Runs without a policy verdict are labeled as not evaluated. Press `/` to search findings by rule, path, message, module, severity or baseline relation; Enter applies the search; use `C` or the Clear search action to clear it. Use `[` and `]` to move between pages.
 
 For a visual walkthrough with an isolated, synthetic finding and no scanner execution, run `uv run python examples/demo_tui_findings.py`. Select the demo target, press `H`, then Enter to open the saved synthetic run.
 

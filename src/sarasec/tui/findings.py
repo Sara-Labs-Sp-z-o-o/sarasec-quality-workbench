@@ -223,6 +223,7 @@ class ResultsScreen(Screen[None]):
         Binding("q", "back", "Back"),
         Binding("enter", "open_finding", "Open finding", priority=True),
         Binding("slash", "search_findings", "Search"),
+        Binding("c", "clear_search", "Clear search"),
         Binding("left_square_bracket", "previous_page", "Previous page"),
         Binding("right_square_bracket", "next_page", "Next page"),
     ]
@@ -315,7 +316,7 @@ class ResultsScreen(Screen[None]):
         if not self.all_findings:
             heading.update("\nNo findings recorded. Check module statuses and coverage above.")
         elif not self.matches:
-            heading.update("\nNo findings match the search. Press / to change or clear it.")
+            heading.update("\nNo findings match the search. Press / to change it or C to clear it.")
         else:
             last = start + len(self.findings)
             suffix = f" · search: {clean(self.search_query)}" if self.search_query else ""
@@ -351,6 +352,8 @@ class ResultsScreen(Screen[None]):
             return bool(self.findings) and not editing
         if action == "search_findings":
             return bool(self.all_findings) and not editing
+        if action == "clear_search":
+            return bool(self.search_query) and not editing
         if action == "previous_page":
             return self.page > 0 and not editing
         if action == "next_page":
@@ -390,6 +393,13 @@ class ResultsScreen(Screen[None]):
         ]
         self.page = 0
         event.input.display = False
+        await self._show_page()
+
+    async def action_clear_search(self) -> None:
+        self.search_query = ""
+        self.query_one("#findings-search", Input).value = ""
+        self.matches = self.all_findings[:]
+        self.page = 0
         await self._show_page()
 
     async def action_previous_page(self) -> None:

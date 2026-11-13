@@ -229,10 +229,14 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
         await pilot.press("enter")
         assert "No findings match" in str(screen.query_one("#findings-heading", Static).render())
         assert not screen.query_one("#findings-list", ListView).display
-        await pilot.press("slash")
-        search.value = ""
-        await pilot.press("enter")
+        assert app.active_bindings["c"].binding.description == "Clear search"
+        from textual.widgets._footer import FooterKey
+
+        clear = next(key for key in screen.query(FooterKey) if key.key == "c")
+        await pilot.click(clear)
         assert len(screen.findings) == 50 and len(screen.matches) == 52
+        assert screen.search_query == "" and search.value == ""
+        assert "c" not in app.active_bindings
 
 
 async def test_cancel_search_keeps_selection_and_filter(tmp_path: Path) -> None:
@@ -245,8 +249,8 @@ async def test_cancel_search_keeps_selection_and_filter(tmp_path: Path) -> None:
         assert isinstance(app.screen, ResultsScreen)
         screen = app.screen
         field = screen.query_one("#findings-search", Input)
-        await pilot.press("q", "p", "left_square_bracket")
-        assert field.value == "qp["
+        await pilot.press("q", "p", "c", "left_square_bracket")
+        assert field.value == "qpc["
         await pilot.press("escape")
         assert app.screen is screen and not field.display
         assert screen.search_query == "" and len(screen.findings) == 1
