@@ -243,6 +243,57 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
         assert "Policy incomplete" in str(screen.query_one("#run-status", Static).render())
 
 
+async def test_run_setup_enter_and_down_follow_form_order(tmp_path: Path) -> None:
+    from textual.widgets import Button, Input, Select
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "r")
+        assert isinstance(app.screen, RunScreen)
+        screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+
+        repo = screen.query_one("#run-repo", Input)
+        baseline = screen.query_one("#run-baseline", Select)
+        base = screen.query_one("#run-base", Input)
+        head = screen.query_one("#run-head", Input)
+        start = screen.query_one("#run-start", Button)
+        assert repo.has_focus
+        assert start.variant == "default"
+
+        await pilot.press("enter")
+        assert baseline.has_focus and not baseline.expanded
+        assert not screen.running and not store.list_runs()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert baseline.expanded
+        await pilot.press("escape")
+        await pilot.press("down")
+        assert base.has_focus
+        await pilot.press("down")
+        assert head.has_focus
+        await pilot.press("down")
+        assert start.has_focus
+
+        await pilot.press("up")
+        assert head.has_focus
+        await pilot.press("enter")
+        assert start.has_focus
+
+
 async def test_main_screen_runs_selected_target_without_opening_plan_preview(
     tmp_path: Path,
 ) -> None:

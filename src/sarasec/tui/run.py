@@ -115,6 +115,9 @@ class RunScreen(Screen[None]):
         Binding("q", "back", "Back"),
         Binding("ctrl+x", "cancel_run", "Cancel run", priority=True),
         Binding("ctrl+enter", "start_run", "Start", priority=True),
+        Binding("enter", "setup_enter", show=False, priority=True),
+        Binding("down", "setup_next", show=False, priority=True),
+        Binding("up", "setup_previous", show=False, priority=True),
         Binding("f", "results", "Results"),
     ]
     CSS = """
@@ -169,7 +172,7 @@ class RunScreen(Screen[None]):
                     yield Static("1  CHECKOUT", classes="section-heading")
                     yield Static(
                         "Choose the local folder to analyze. Defaults to the directory where "
-                        "SaraSec was started.",
+                        "SaraSec was started. Press Enter or Down to continue.",
                         classes="section-help",
                         markup=False,
                     )
@@ -180,7 +183,7 @@ class RunScreen(Screen[None]):
                     yield Static(
                         "Leave this as No baseline for a standalone run. To compare, choose a "
                         "verified run for this target; its revision will fill the Base field "
-                        "below.",
+                        "below. Press Enter to open the choices; Down moves to Base.",
                         classes="section-help",
                         markup=False,
                     )
@@ -195,7 +198,8 @@ class RunScreen(Screen[None]):
                     yield Static("3  REVISIONS", classes="section-heading")
                     yield Static(
                         "Head defaults to the current commit in the checkout above. Base is "
-                        "filled from the selected baseline and must match it exactly.",
+                        "filled from the selected baseline and must match it exactly. Use Down "
+                        "through Base and Head to reach Start run.",
                         classes="section-help",
                         markup=False,
                     )
@@ -211,9 +215,7 @@ class RunScreen(Screen[None]):
                     markup=False,
                 )
                 yield Static("", id="run-result", markup=False)
-            yield Button(
-                "Start run  ·  Ctrl+Enter", variant="primary", id="run-start", disabled=True
-            )
+            yield Button("Start run  ·  Ctrl+Enter", id="run-start", disabled=True)
             yield Static(
                 "Ready · Review the checkout, then start the run.",
                 id="run-status",
@@ -458,11 +460,50 @@ class RunScreen(Screen[None]):
         self.query_one("#run-result", Static).update("\n".join(lines))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        focused_id = self.focused.id if self.focused is not None else None
+        select = self.query_one("#run-baseline", Select)
+        if action == "setup_enter":
+            return focused_id in {"run-repo", "run-base", "run-head"}
+        if action == "setup_next":
+            if focused_id == "run-baseline":
+                return not select.expanded
+            return focused_id in {"run-repo", "run-base", "run-head"}
+        if action == "setup_previous":
+            if focused_id == "run-baseline":
+                return not select.expanded
+            return focused_id in {"run-base", "run-head", "run-start"}
+        if action == "back":
+            return not select.expanded
         if action == "results":
             return self.record is not None and not self.running
         if action == "start_run":
             return self.ready and not self.running and not self.preparing and not self.finished
         return True
+
+    def action_setup_enter(self) -> None:
+        self.action_setup_next()
+
+    def action_setup_next(self) -> None:
+        focused_id = self.focused.id if self.focused is not None else None
+        next_id = {
+            "run-repo": "run-baseline",
+            "run-baseline": "run-base",
+            "run-base": "run-head",
+            "run-head": "run-start",
+        }.get(focused_id or "")
+        if next_id is not None:
+            self.query_one(f"#{next_id}").focus()
+
+    def action_setup_previous(self) -> None:
+        focused_id = self.focused.id if self.focused is not None else None
+        previous_id = {
+            "run-baseline": "run-repo",
+            "run-base": "run-baseline",
+            "run-head": "run-base",
+            "run-start": "run-head",
+        }.get(focused_id or "")
+        if previous_id is not None:
+            self.query_one(f"#{previous_id}").focus()
 
     def action_results(self) -> None:
         if self.record is not None and not self.running:
