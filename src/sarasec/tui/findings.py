@@ -151,6 +151,8 @@ class HistoryScreen(Screen[None]):
         Binding("escape", "back", "Back"),
         Binding("q", "back", "Back"),
         Binding("enter", "open_run", "Open run", priority=True),
+        Binding("left_square_bracket", "previous_history", "Previous page"),
+        Binding("right_square_bracket", "next_history", "Next page"),
         Binding("h", "stay_on_history", show=False),
     ]
     CSS = """
@@ -164,12 +166,15 @@ class HistoryScreen(Screen[None]):
         self.store = store
         self.target_id = target_id
         self.run_ids: list[str] = []
+        self.page_cursors: list[tuple[str, str] | None] = [None]
+        self.page = 0
+        self.next_cursor: tuple[str, str] | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="history-content"):
             yield Static(
-                f"RUN HISTORY · {clean(self.target_id)} · Most recent 20 runs",
+                f"RUN HISTORY · {clean(self.target_id)}",
                 id="history-title",
                 markup=False,
             )
@@ -178,26 +183,63 @@ class HistoryScreen(Screen[None]):
         yield Footer()
 
     async def on_mount(self) -> None:
-        status = self.query_one("#history-status", Static)
+        await self._load_page(0)
+
+    async def _load_page(self, page: int) -> None:
         try:
-            rows = self.store.list_runs(target_id=self.target_id, limit=20)
+            rows = self.store.list_runs(
+                target_id=self.target_id, limit=21, before=self.page_cursors[page]
+            )
         except (StoreError, sqlite3.Error, OSError) as exc:
-            status.update(f"Cannot load runs: {clean(exc)}")
+            self._show_status(f"Cannot load runs: {clean(exc)}")
             return
-        if not rows:
-            status.update("No stored runs for this target yet.")
-            return
-        status.display = False
+        visible = rows[:20]
+        self.page = page
+        self.run_ids = [row[0] for row in visible]
+        self.next_cursor = (visible[-1][3], visible[-1][0]) if len(rows) > 20 else None
+        title = self.query_one("#history-title", Static)
+        title.update(f"RUN HISTORY · {clean(self.target_id)} · Page {page + 1}")
+        status = self.query_one("#history-status", Static)
         listing = self.query_one("#history-list", ListView)
-        for run_id, _target_id, state, started in rows:
-            self.run_ids.append(run_id)
-            await listing.append(
+        await listing.clear()
+        if not visible:
+            status.update(
+                "No stored runs for this target yet." if page == 0 else "No runs on this page."
+            )
+            status.display = True
+            listing.display = False
+        else:
+            status.display = False
+            listing.display = True
+            items = [
                 ListItem(
                     Label(f"{clean(started)}  |  {clean(state)}  |  {clean(run_id)}", markup=False)
                 )
-            )
-        listing.index = 0
-        listing.focus()
+                for run_id, _target_id, state, started in visible
+            ]
+            await listing.extend(items)
+            listing.index = 0
+            listing.focus()
+        self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "open_run":
+            return bool(self.run_ids)
+        if action == "previous_history":
+            return self.page > 0
+        if action == "next_history":
+            return self.next_cursor is not None
+        return True
+
+    async def action_previous_history(self) -> None:
+        if self.page > 0:
+            await self._load_page(self.page - 1)
+
+    async def action_next_history(self) -> None:
+        if self.next_cursor is not None:
+            self.page_cursors = self.page_cursors[: self.page + 1]
+            self.page_cursors.append(self.next_cursor)
+            await self._load_page(self.page + 1)
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         self._open_run(event.list_view.index)

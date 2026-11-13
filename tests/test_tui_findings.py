@@ -370,3 +370,29 @@ async def test_history_rejects_run_replaced_by_another_target(tmp_path: Path) ->
         )
         stored = store.get_run("r1")
         assert stored is not None and stored.target_id == "other-target"
+
+
+async def test_history_paginates_and_opens_older_runs(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    for index in range(25):
+        store.save_run(record(target="demo-app").model_copy(update={"run_id": f"run-{index:02d}"}))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "h")
+        assert isinstance(app.screen, HistoryScreen)
+        history = app.screen
+        assert len(history.run_ids) == 20 and history.run_ids[0] == "run-00"
+        assert "right_square_bracket" in app.active_bindings
+        store.save_run(
+            record(target="demo-app").model_copy(
+                update={"run_id": "newer", "started_at": "2027-01-01T00:00:00+00:00"}
+            )
+        )
+        await pilot.press("right_square_bracket")
+        assert history.page == 1 and history.run_ids == [f"run-{i:02d}" for i in range(20, 25)]
+        assert "right_square_bracket" not in app.active_bindings
+        assert "left_square_bracket" in app.active_bindings
+        await pilot.press("enter")
+        assert isinstance(app.screen, ResultsScreen) and app.screen.record.run_id == "run-20"
+        await pilot.press("escape", "left_square_bracket")
+        assert app.screen is history and history.page == 0 and history.run_ids[0] == "newer"
+        assert "left_square_bracket" not in app.active_bindings
