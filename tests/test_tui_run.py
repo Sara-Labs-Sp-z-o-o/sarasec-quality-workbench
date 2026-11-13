@@ -129,7 +129,7 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.plan import PlanScreen
-    from sarasec.tui.run import RunScreen
+    from sarasec.tui.run import RunScreen, _current_revision
 
     path = Path("examples/targets/demo/sarasec.yaml").resolve()
     loaded = load_manifest(path)
@@ -147,10 +147,16 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
         assert "f" not in app.active_bindings
+        await pilot.pause()
+        assert screen.query_one("#run-repo", Input).value == str(Path.cwd().resolve())
+        revision = _current_revision(Path.cwd())
+        if revision is not None:
+            assert screen.query_one("#run-head", Input).value == revision
+        screen.query_one("#run-repo", Input).value = ""
         await pilot.press("q")
         assert screen.query_one("#run-repo", Input).value == "q"
         screen.query_one("#run-repo", Input).value = ""
-        assert screen.query_one("#run-start", Button).label == "Start run"
+        assert "Start run" in str(screen.query_one("#run-start", Button).label)
         await pilot.press("ctrl+enter")
         assert "Enter a checkout" in str(screen.query_one("#run-status", Static).render())
         assert not store.list_runs()
@@ -218,9 +224,9 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
             await pilot.pause(0.1)
         assert baseline.run_id in screen.baselines
         selector.value = baseline.run_id
-        screen.query_one("#run-base", Input).value = "base-revision"
         screen.query_one("#run-head", Input).value = "head-revision"
         await pilot.pause()
+        assert screen.query_one("#run-base", Input).value == "base-revision"
         assert "Declared base matches" in str(
             screen.query_one("#run-baseline-info", Static).render()
         )
@@ -235,6 +241,34 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
         assert screen.record.verdict.baseline.state == "used"
         assert screen.record.verdict.baseline.source == f"run {baseline.run_id}"
         assert "Policy incomplete" in str(screen.query_one("#run-status", Static).render())
+
+
+async def test_main_screen_runs_selected_target_without_opening_plan_preview(
+    tmp_path: Path,
+) -> None:
+    from textual.widgets import Button
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter")
+        run_button = app.query_one("#run-target", Button)
+        assert not run_button.disabled
+        await pilot.press("r")
+        assert isinstance(app.screen, RunScreen)
+        await pilot.press("escape")
+        assert not isinstance(app.screen, RunScreen)
+        await pilot.click("#run-target")
+        assert isinstance(app.screen, RunScreen)
 
 
 async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
