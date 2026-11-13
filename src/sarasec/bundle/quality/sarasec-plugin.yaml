@@ -343,3 +343,45 @@ checks:
     resources: {timeout_s: 300, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: architecture_check.py}
+  - id: test_integrity
+    title: Test integrity
+    description: >-
+      Looks for tests that cannot fail or never run, without executing anything: tests with no
+      assertion, empty tests, always-true assertions, swallowed exceptions, unconditional skips,
+      focused tests, an all-skipped suite and test suppression in conftest or the pytest
+      configuration. Findings carry a confidence; a clean result does not show the tests are good.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.test_integrity]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to examine; empty examines every test file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out.
+        assertion_helpers:
+          type: string_list
+          max_items: 32
+          max_length: 64
+          default: []
+          description: Extra words that mark a call as an assertion helper (matched anywhere in the function name, case-insensitively).
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: integrity_check.py}
