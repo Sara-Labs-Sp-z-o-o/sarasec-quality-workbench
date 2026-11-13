@@ -123,6 +123,7 @@ class RunScreen(Screen[None]):
             status.scroll_visible(animate=False)
             return
         self.running = True
+        self.refresh_bindings()
         self.query_one("#run-repo", Input).disabled = True
         status = self.query_one("#run-status", Static)
         status.update("Running… Ctrl+X requests cancellation. Live progress is not available yet.")
@@ -145,10 +146,12 @@ class RunScreen(Screen[None]):
         self.running = False
         self.finished = True
         if error is not None:
+            self.refresh_bindings()
             self.query_one("#run-status", Static).update(f"Run failed: {safe_text(error)}")
             return
         assert record is not None
         self.record = record
+        self.refresh_bindings()
         self.query_one("#run-status", Static).update(
             f"Run {safe_text(record.status.value)} · stored as {safe_text(record.run_id)}"
             " · Policy not evaluated"
@@ -162,6 +165,11 @@ class RunScreen(Screen[None]):
             )
         lines.append("\nF: inspect results and findings · Esc: return to the plan.")
         self.query_one("#run-result", Static).update("\n".join(lines))
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "results":
+            return self.record is not None and not self.running
+        return True
 
     def action_results(self) -> None:
         if self.record is not None and not self.running:

@@ -59,6 +59,7 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         await pilot.press("r")
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
+        assert "f" not in app.active_bindings
         await pilot.press("q")
         assert screen.query_one("#run-repo", Input).value == "q"
         screen.query_one("#run-repo", Input).value = ""
@@ -80,6 +81,7 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         assert "incomplete" in app.export_screenshot()
         assert "Policy not evaluated" in str(screen.query_one("#run-status", Static).render())
         assert len(store.list_runs()) == 1
+        assert "f" in app.active_bindings
         await pilot.press("f")
         from sarasec.tui.findings import ResultsScreen
 
@@ -133,6 +135,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert started.is_set() and screen.running
+        assert "f" not in app.active_bindings
         await pilot.press("escape", "q")
         assert app.screen is screen and app.is_running
         assert "active" in str(screen.query_one("#run-status", Static).render())
@@ -197,6 +200,7 @@ async def test_run_screen_shows_runner_failure_without_claiming_success(
         status = str(screen.query_one("#run-status", Static).render())
         assert "Run failed: synthetic store failure" in status
         assert "stored as" not in status and "passed" not in status
+        assert "f" not in app.active_bindings
         assert not store.list_runs()
 
 
