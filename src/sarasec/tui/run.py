@@ -17,7 +17,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
-from sarasec.baseline.load import BaselineError, check_target, verified
+from sarasec.baseline.load import BaselineError, check_target, checkout_unusable_reason, verified
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
@@ -103,6 +103,8 @@ def run_local_plan(
                 f"Selected baseline scanned {baseline.head_sha[:12]}, not base revision "
                 f"{base_sha[:12]}"
             )
+        if reason := checkout_unusable_reason(baseline):
+            raise BaselineError(reason)
     observed_head, state_before = _checkout_state(repo)
     store.recover_interrupted()
     with ExitStack() as leases:
@@ -343,6 +345,15 @@ class RunScreen(Screen[None]):
             self._update_baseline_info()
         elif event.input.id == "run-head":
             self.head_manually_edited = event.value.strip() != self.head_default
+            if self.head_manually_edited:
+                self.query_one("#run-head-info", Static).update(
+                    "Manually entered head is unverified and may differ from the checkout. "
+                    "The observed Git HEAD is recorded when the run starts."
+                )
+            elif self.ready:
+                self.query_one("#run-head-info", Static).update(
+                    "Head will be refreshed from the selected checkout when the run starts."
+                )
 
     def _update_baseline_info(self) -> None:
         selected = self.query_one("#run-baseline", Select).value
@@ -441,6 +452,8 @@ class RunScreen(Screen[None]):
             raise BaselineError("Selected baseline is no longer available")
         baseline = verified(stored)
         check_target(baseline, self.plan.target_id, self.manifest.target.repository)
+        if reason := checkout_unusable_reason(baseline):
+            raise BaselineError(reason)
         return baseline
 
     def _set_setup_disabled(self, disabled: bool) -> None:

@@ -295,6 +295,9 @@ async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path:
         selector.value = baseline.run_id
         screen.query_one("#run-head", Input).value = "head-revision"
         await pilot.pause()
+        assert "Manually entered head is unverified" in str(
+            screen.query_one("#run-head-info", Static).render()
+        )
         assert screen.query_one("#run-base", Input).value == revision
         assert "Declared base matches" in str(
             screen.query_one("#run-baseline-info", Static).render()
@@ -359,6 +362,84 @@ async def test_selected_baseline_is_revalidated_before_scan(
                 break
             await pilot.pause(0.1)
         assert "Cannot start:" in str(screen.query_one("#run-status", Static).render())
+        assert not screen.running and not screen.finished
+        assert len(store.list_runs()) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("state_before", "dirty"),
+        ("state_after", "unknown"),
+        ("revision_matches", False),
+        ("head_after", "different"),
+    ],
+)
+async def test_unusable_checkout_baseline_cannot_start_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: object
+) -> None:
+    from textual.widgets import Input, Select, Static
+
+    from sarasec.core.runner import compute_seal
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    repo, revision = _git_checkout(tmp_path)
+    baseline = run_local_plan(
+        plan, loaded.manifest, PluginRegistry(), store, repo, threading.Event(), head_sha=revision
+    )
+    assert baseline.checkout is not None
+    checkout = baseline.checkout.model_copy(update={field: value})
+    baseline = baseline.model_copy(update={"checkout": checkout})
+    baseline = baseline.model_copy(update={"integrity": compute_seal(baseline)})
+    store.save_run(baseline)
+
+    def must_not_execute(*args: object, **kwargs: object) -> None:
+        pytest.fail("An invalid baseline must not start a scan")
+
+    monkeypatch.setattr("sarasec.tui.run.execute_plan", must_not_execute)
+    with pytest.raises(
+        BaselineError, match="checkout was dirty or its revision could not be verified"
+    ):
+        run_local_plan(
+            plan,
+            loaded.manifest,
+            PluginRegistry(),
+            store,
+            repo,
+            threading.Event(),
+            baseline=baseline,
+            base_sha=revision,
+        )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "r")
+        assert isinstance(app.screen, RunScreen)
+        screen = app.screen
+        for _ in range(50):
+            if screen.ready:
+                break
+            await pilot.pause(0.1)
+        assert baseline.run_id in screen.baselines
+        screen.query_one("#run-baseline", Select).value = baseline.run_id
+        await pilot.pause()
+        screen.query_one("#run-repo", Input).value = str(repo)
+        await pilot.press("ctrl+enter")
+        for _ in range(50):
+            if not screen.preparing:
+                break
+            await pilot.pause(0.1)
+        assert "checkout was dirty or its revision could not be verified" in str(
+            screen.query_one("#run-status", Static).render()
+        )
         assert not screen.running and not screen.finished
         assert len(store.list_runs()) == 1
 
