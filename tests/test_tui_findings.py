@@ -57,9 +57,8 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         module_text = str(app.screen.query_one("#results-modules", Static).render())
         assert "scanner unavailable" in module_text and "analyzed 5 files" in module_text
         listing = app.screen.query_one("#findings-list", ListView)
-        assert app.active_bindings["tab"].binding.description == "Findings"
-        await pilot.press("tab")
         assert app.focused is listing
+        assert app.active_bindings["enter"].binding.description == "Open finding"
         await pilot.press("enter")
         assert isinstance(app.screen, FindingScreen)
         detail = str(app.screen.query_one("#finding-detail", Static).render())
@@ -149,7 +148,7 @@ async def test_findings_list_resizes_with_terminal(tmp_path: Path) -> None:
         await pilot.resize_terminal(80, 10)
         await pilot.pause()
         assert listing.region.height >= 5
-        await pilot.press("tab", "enter")
+        await pilot.press("enter")
         assert isinstance(app.screen, FindingScreen)
 
 

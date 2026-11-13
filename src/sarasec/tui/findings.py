@@ -184,7 +184,6 @@ class ResultsScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
         Binding("q", "back", "Back"),
-        Binding("tab", "focus_findings", "Findings", priority=True),
         Binding("enter", "open_finding", "Open finding", priority=True),
     ]
     CSS = """
@@ -280,20 +279,12 @@ class ResultsScreen(Screen[None]):
             items.append(ListItem(Label(line, markup=False)))
         await listing.extend(items)
         listing.index = 0
-        # The summary and module results remain visible first; Tab reaches the findings.
-        self.query_one("#results-content", VerticalScroll).focus()
+        listing.focus()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action in {"focus_findings", "open_finding"}:
+        if action == "open_finding":
             return bool(self.findings)
         return True
-
-    def action_focus_findings(self) -> None:
-        listing = self.query_one("#findings-list", ListView)
-        if self.app.focused is listing:
-            self.query_one("#results-content", VerticalScroll).focus()
-        else:
-            listing.focus()
 
     def action_open_finding(self) -> None:
         self._open_finding(self.query_one("#findings-list", ListView).index)
