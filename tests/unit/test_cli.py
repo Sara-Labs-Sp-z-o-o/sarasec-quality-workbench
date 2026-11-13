@@ -114,7 +114,10 @@ def test_targets_list_neutralizes_a_hostile_manifest_path() -> None:
     (line,) = out.splitlines()
     assert line.split("\t")[:3] == ["demo-app", "https://example.org/demo", "a" * 12]
     assert line.count("\t") == 3, "only the separators the command wrote"
-    assert line.split("\t")[3] == "/work/d\ufffd[2Jir\ufffdforged\ufffdrow/sarasec.yaml"
+    expected = (
+        str(hostile).replace("\x1b", "\ufffd").replace("\n", "\ufffd").replace("\t", "\ufffd")
+    )
+    assert line.split("\t")[3] == expected
 
 
 def test_runs_list_neutralizes_stored_fields_and_keeps_columns() -> None:
