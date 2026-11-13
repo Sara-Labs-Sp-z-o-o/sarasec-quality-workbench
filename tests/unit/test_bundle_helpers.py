@@ -348,7 +348,7 @@ def test_walk_source_reports_oversized_files_instead_of_reading_them(cwd: Path) 
     (cwd / "big.py").write_bytes(b"#" * (_bundle.MAX_SOURCE_BYTES + 1))
     walk = _bundle.walk_source((".py",))
     assert walk.files == ("ok.py",)
-    assert walk.skipped == ("big.py: larger than 1 MiB",)
+    assert walk.skipped == (_bundle.Skip("big.py", "larger than 1 MiB"),)
 
 
 @SYMLINKS
@@ -361,7 +361,14 @@ def test_walk_source_never_follows_links(cwd: Path, tmp_path: Path) -> None:
     (cwd / "linkdir").symlink_to(outside, target_is_directory=True)
     walk = _bundle.walk_source((".py",))
     assert walk.files == ("a.py",)
-    assert walk.skipped == ("link.py: not a regular file",)
+    assert sorted(walk.skipped) == [
+        _bundle.Skip("link.py", "not a regular file"),
+        _bundle.Skip("linkdir", "symbolic link to a directory is not followed"),
+    ]
+    excluded = _bundle.walk_source((".py",), exclude=["linkdir"])
+    assert [s.path for s in excluded.skipped] == ["link.py"]
+    narrowed = _bundle.walk_source((".py",), include=["a.py"])
+    assert narrowed.skipped == (), "a link outside the selected paths is not the check's business"
 
 
 def test_walk_source_stops_at_the_file_limit_and_says_so(
@@ -390,7 +397,7 @@ def test_scan_result_reports_coverage_only_when_every_file_was_examined() -> Non
     assert partial.analyzed == 0 and "b.py: could not be parsed" in (partial.detail or "")
 
     skipped = _bundle.scan_result(
-        [], _bundle.Walk(("a.py",), ("big.py: larger than 1 MiB",), False), 1
+        [], _bundle.Walk(("a.py",), (_bundle.Skip("big.py", "larger than 1 MiB"),), False), 1
     )
     assert skipped.analyzed == 0 and "big.py" in (skipped.detail or "")
 
@@ -400,7 +407,9 @@ def test_scan_result_reports_coverage_only_when_every_file_was_examined() -> Non
 
 def test_scan_result_keeps_the_findings_it_was_given() -> None:
     found = [_bundle.finding("r", "low", "a.py", "m")]
-    result = _bundle.scan_result(found, _bundle.Walk((), ("x.py: cannot be read",), False), 0)
+    result = _bundle.scan_result(
+        found, _bundle.Walk((), (_bundle.Skip("x.py", "cannot be read"),), False), 0
+    )
     assert result.findings == found and result.analyzed == 0
 
 
@@ -420,3 +429,26 @@ def test_run_tool_timeouts_have_their_own_error_type() -> None:
     with pytest.raises(_bundle.ToolTimeout):
         _bundle.run_tool([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
     assert issubclass(_bundle.ToolTimeout, CheckError)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_walk_source_reports_a_directory_it_cannot_list(cwd: Path) -> None:
+    _tree(cwd, ["ok.py", "locked/hidden.py"])
+    (cwd / "locked").chmod(0o000)
+    try:
+        walk = _bundle.walk_source((".py",))
+        excluded = _bundle.walk_source((".py",), exclude=["locked"])
+    finally:
+        (cwd / "locked").chmod(0o755)
+    assert walk.files == ("ok.py",)
+    assert walk.skipped == (_bundle.Skip("locked", "directory cannot be listed"),)
+    assert excluded.skipped == ()
+    assert _bundle.scan_result([], walk, 1).analyzed == 0
+
+
+def test_skip_text_is_bounded_and_printable() -> None:
+    text = _bundle.Skip("a/" * 100 + "x\x1b[2J.py", "reason").text()
+    assert len(text) <= 130 and "\x1b" not in text

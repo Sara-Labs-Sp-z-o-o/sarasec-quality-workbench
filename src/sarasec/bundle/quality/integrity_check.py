@@ -285,16 +285,26 @@ def collection_suppression(path: str, source: str, tally: Tally) -> None:
                 )
 
 
-def configuration_suppression(tally: Tally) -> None:
-    """``--ignore``, ``--ignore-glob`` and ``--deselect`` in the pytest ``addopts``."""
+def configuration_suppression(tally: Tally) -> list[str]:
+    """``--ignore``, ``--ignore-glob`` and ``--deselect`` in the pytest ``addopts``.
+
+    Returns the configuration files that exist but could not be examined (unreadable, over
+    1 MiB, not valid text or not valid TOML/INI): one of them might hold the suppression.
+    """
+    unexamined: list[str] = []
     for name in ("pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"):
         try:
             with open(name, "rb") as handle:
-                data = handle.read(_bundle.MAX_SOURCE_BYTES)
+                data = handle.read(_bundle.MAX_SOURCE_BYTES + 1)
+        except FileNotFoundError:
+            continue
         except OSError:
+            unexamined.append(name)
             continue
         addopts: object = None
         try:
+            if len(data) > _bundle.MAX_SOURCE_BYTES:
+                raise ValueError("too large")
             if name == "pyproject.toml":
                 table = tomllib.loads(data.decode("utf-8")).get("tool", {})
                 addopts = table.get("pytest", {}).get("ini_options", {}).get("addopts")
@@ -304,6 +314,7 @@ def configuration_suppression(tally: Tally) -> None:
                 section = "tool:pytest" if name == "setup.cfg" else "pytest"
                 addopts = parser.get(section, "addopts", fallback=None)
         except (ValueError, UnicodeDecodeError, configparser.Error):
+            unexamined.append(name)
             continue
         text = " ".join(addopts) if isinstance(addopts, list) else str(addopts or "")
         if _IGNORE_OPTIONS.search(text):
@@ -314,6 +325,7 @@ def configuration_suppression(tally: Tally) -> None:
                 "the pytest configuration keeps tests out of the run with --ignore or --deselect",
                 context=f"addopts in {name}",
             )
+    return unexamined
 
 
 def _blank(match: re.Match[str]) -> str:
@@ -358,6 +370,11 @@ def analyse_javascript(path: str, source: str, tally: Tally) -> None:
         )
 
 
+def is_directory(skip: _bundle.Skip) -> bool:
+    """A directory that could not be listed may hide test files, so it always counts."""
+    return skip.reason.startswith(("directory", "symbolic link to a directory"))
+
+
 def classify(rel: str) -> str | None:
     """ "python" and "js" test files and "conftest"; anything else is not read."""
     if rel == "conftest.py" or rel.endswith("/conftest.py"):
@@ -376,7 +393,8 @@ def run(config: dict[str, Any]) -> Result:
     )
     # A file that is not a test file is never read, so being unable to read it costs nothing.
     walk = replace(
-        walk, skipped=tuple(s for s in walk.skipped if classify(s.split(": ")[0]) is not None)
+        walk,
+        skipped=tuple(s for s in walk.skipped if classify(s.path) is not None or is_directory(s)),
     )
     tally = Tally()
     unparsed: list[str] = []
@@ -400,7 +418,7 @@ def run(config: dict[str, Any]) -> Result:
             unparsed.append(rel)
             continue
         files += 1
-    configuration_suppression(tally)
+    unparsed.extend(configuration_suppression(tally))
     if tally.tests and tally.skipped == tally.tests:
         tally.add(
             "test-integrity/all-skipped",

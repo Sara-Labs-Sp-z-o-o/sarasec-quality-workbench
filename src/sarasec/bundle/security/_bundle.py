@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, NoReturn
+from typing import IO, Any, NamedTuple, NoReturn
 from xml.parsers import expat
 
 PROTOCOL = 1
@@ -353,12 +353,22 @@ SKIP_DIRS = frozenset(
 )
 
 
+class Skip(NamedTuple):
+    """Something a walk could not examine: a repository-relative path and the reason."""
+
+    path: str
+    reason: str
+
+    def text(self) -> str:
+        return f"{clean(self.path, 120)}: {self.reason}"
+
+
 @dataclass(frozen=True)
 class Walk:
     """The source files a check will read, and why anything it would have read is missing."""
 
     files: tuple[str, ...]  # repository-relative POSIX paths, sorted
-    skipped: tuple[str, ...]  # "path: reason" for files that cannot be analysed
+    skipped: tuple[Skip, ...]  # files and directories that cannot be analysed
     truncated: bool  # more than MAX_SOURCE_FILES matched
 
 
@@ -370,6 +380,14 @@ def _selected(rel: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
+def _may_contain_selection(rel_dir: str, include: tuple[str, ...]) -> bool:
+    """True when something under this directory can be selected by ``include``."""
+    return not include or any(
+        _selected(rel_dir, (p,)) or p.startswith(rel_dir + "/") or _GLOB_CHARS & set(p)
+        for p in include
+    )
+
+
 def walk_source(
     suffixes: tuple[str, ...],
     include: Iterable[str] = (),
@@ -378,18 +396,35 @@ def walk_source(
     """List the checkout's files with the given suffixes, bounded and without following links.
 
     ``include`` and ``exclude`` are repository-relative paths, directories or globs. Symbolic
-    links, special files and files over ``MAX_SOURCE_BYTES`` are never read; they are reported
-    in ``skipped`` so a check can say it did not see them instead of reporting full coverage.
+    links, special files, files over ``MAX_SOURCE_BYTES`` and directories that cannot be listed
+    are never read; they are reported in ``skipped`` so a check can say it did not see them
+    instead of reporting full coverage. A directory the target excluded is not reported.
     """
     root = os.getcwd()
     inc = tuple(safe_relative(p) for p in include)
     exc = tuple(safe_relative(p) for p in exclude)
     files: list[str] = []
-    skipped: list[str] = []
+    skipped: list[Skip] = []
     truncated = False
-    for current, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+
+    def unreadable(error: OSError) -> None:
+        rel = os.path.relpath(str(error.filename or root), root).replace(os.sep, "/")
+        if not _selected(rel, exc):
+            skipped.append(Skip(rel, "directory cannot be listed"))
+
+    for current, dirs, names in os.walk(root, followlinks=False, onerror=unreadable):
         base = os.path.relpath(current, root).replace(os.sep, "/")
+        kept: list[str] = []
+        for d in sorted(dirs):
+            if d in SKIP_DIRS:
+                continue
+            rel_dir = d if base == "." else f"{base}/{d}"
+            if os.path.islink(os.path.join(current, d)):
+                if not _selected(rel_dir, exc) and _may_contain_selection(rel_dir, inc):
+                    skipped.append(Skip(rel_dir, "symbolic link to a directory is not followed"))
+                continue
+            kept.append(d)
+        dirs[:] = kept
         for name in sorted(names):
             if not name.endswith(suffixes):
                 continue
@@ -399,12 +434,12 @@ def walk_source(
             try:
                 info = os.lstat(os.path.join(current, name))
             except OSError:
-                skipped.append(f"{clean(rel, 120)}: cannot be read")
+                skipped.append(Skip(rel, "cannot be read"))
                 continue
             if not stat.S_ISREG(info.st_mode):
-                skipped.append(f"{clean(rel, 120)}: not a regular file")
+                skipped.append(Skip(rel, "not a regular file"))
             elif info.st_size > MAX_SOURCE_BYTES:
-                skipped.append(f"{clean(rel, 120)}: larger than 1 MiB")
+                skipped.append(Skip(rel, "larger than 1 MiB"))
             elif len(files) >= MAX_SOURCE_FILES:
                 truncated = True
             else:
@@ -441,7 +476,10 @@ def scan_result(
     parse: the findings are kept, but coverage is zero with the reason, which the host reads as
     ``incomplete``. A scan that examined every selected file reports them as the coverage.
     """
-    problems = [*walk.skipped, *(f"{clean(p, 120)}: could not be parsed" for p in unparsed)]
+    problems = [
+        *(s.text() for s in walk.skipped),
+        *(f"{clean(p, 120)}: could not be parsed" for p in unparsed),
+    ]
     if walk.truncated:
         problems.append(f"more than {MAX_SOURCE_FILES} files; narrow the paths")
     if problems:

@@ -325,3 +325,46 @@ def test_assertion_helper_setting_removes_the_finding_and_is_validated(
         from _bundle import option_paths
 
         option_paths({"assertion_helpers": "check_ok"}, "assertion_helpers")
+
+
+@POSIX
+def test_a_test_file_with_a_very_long_path_that_cannot_be_read_still_counts(
+    tmp_path: Path, repo: Path
+) -> None:
+    deep = repo / "tests"
+    for i in range(5):
+        deep = deep / ("d" * 30 + str(i))
+    deep.mkdir(parents=True)
+    (deep / "test_big.py").write_bytes(b"#" * (2 * 1024 * 1024))
+    result = module_of(run_key(tmp_path, repo, "quality.test_integrity"))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert result.reason is not None and "larger than 1 MiB" in result.reason
+
+
+@POSIX
+def test_a_symlinked_directory_may_hide_tests_so_the_result_is_incomplete(
+    tmp_path: Path, repo: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "test_x.py").write_text("def test_x():\n    pass\n")
+    (repo / "linked").symlink_to(elsewhere, target_is_directory=True)
+    result = module_of(run_key(tmp_path, repo, "quality.test_integrity"))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert result.reason is not None and "linked: symbolic link to a directory" in result.reason
+    excluded = module_of(run_key(tmp_path, repo, "quality.test_integrity", {"exclude": ["linked"]}))
+    assert excluded.status is ModuleStatus.FINDINGS
+
+
+@POSIX
+def test_a_pytest_configuration_that_cannot_be_read_makes_the_result_incomplete(
+    tmp_path: Path, repo: Path
+) -> None:
+    (repo / "pyproject.toml").write_text("[tool.pytest.ini_options\naddopts = '--ignore=x'\n")
+    result = module_of(run_key(tmp_path, repo, "quality.test_integrity"))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert result.reason is not None and "pyproject.toml: could not be parsed" in result.reason
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    assert module_of(run_key(tmp_path, repo, "quality.test_integrity")).status is not (
+        ModuleStatus.INCOMPLETE
+    )
