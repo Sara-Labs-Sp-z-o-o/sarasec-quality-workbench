@@ -151,6 +151,14 @@ class ModuleResult(_Model):
     findings: tuple[Finding, ...] = ()
     plugin: PluginProvenance | None = None
 
+    @property
+    def note(self) -> str | None:
+        """What a human reading the result should be told: the reason when there is one, else
+        the coverage detail, which is where a passing check says what its pass did not include."""
+        if self.reason:
+            return self.reason
+        return self.coverage.detail if self.coverage and self.coverage.detail else None
+
 
 class FindingRef(_Model):
     """A finding named in a verdict, without repeating its evidence."""

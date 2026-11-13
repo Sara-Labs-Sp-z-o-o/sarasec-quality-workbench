@@ -341,7 +341,7 @@ def _print_run(record: RunRecord) -> None:
     typer.echo(safe_text(f"run {record.run_id}  {record.status.value}  target {record.target_id}"))
     typer.echo(safe_text(f"profile {record.profile}  report {record.report_digest[:12]}"))
     for m in record.modules:
-        note = f"  ({m.reason})" if m.reason else ""
+        note = f"  ({m.note})" if m.note else ""
         via = f"  [{m.plugin.plugin_id} {m.plugin.plugin_version}]" if m.plugin else ""
         typer.echo(
             safe_text(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{via}{note}")

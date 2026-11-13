@@ -490,6 +490,7 @@ def test_run_tool_timeout_also_kills_what_the_tool_started() -> None:
 LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="process containment needs Linux /proc"
 )
+MACOS_ONLY = pytest.mark.skipif(sys.platform != "darwin", reason="best-effort containment is macOS")
 
 
 # How a test command can get a process out of reach of a group kill and of an environment tag.
@@ -567,9 +568,183 @@ def test_contain_reaps_what_it_adopted_and_gives_up_the_subreaper_role() -> None
 def test_contain_is_an_error_where_detached_processes_cannot_be_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
-    with pytest.raises(CheckError, match="needs Linux"):
+    monkeypatch.setattr(sys, "platform", "freebsd14")
+    with pytest.raises(CheckError, match=r"needs Linux \(/proc\) or macOS"):
         _bundle.run_tool([sys.executable, "-c", "pass"], contain=True)
+
+
+def test_only_linux_claims_to_stop_every_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert _bundle.containment_note() == ""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert "best effort on macOS" in _bundle.containment_note()
+
+
+# On macOS a process whose parent exits is adopted by launchd, so these are found by the tag in
+# their environment, by their working directory or by having been seen as descendants. A process
+# that did none of that is out of reach there, which is why the result says "best effort".
+@MACOS_ONLY
+@pytest.mark.parametrize("how", list(DETACHED))
+def test_best_effort_containment_stops_what_it_can_find(how: str, tmp_path: Path) -> None:
+    marker = tmp_path / "survived"
+    command = _detaching_command(how, marker, "print('done')")
+    done = _bundle.run_tool(command, timeout=20, cwd=str(tmp_path), contain=True)
+    assert done.stdout.strip() == b"done"
+    time.sleep(2.5)
+    assert not marker.exists(), "the detached descendant kept running"
+
+
+@MACOS_ONLY
+@pytest.mark.parametrize("how", list(DETACHED))
+def test_best_effort_containment_stops_a_detached_descendant_after_a_timeout(
+    how: str, tmp_path: Path
+) -> None:
+    marker = tmp_path / "survived"
+    command = _detaching_command(how, marker, "import time;time.sleep(30)")
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool(command, timeout=1, cwd=str(tmp_path), contain=True)
+    time.sleep(2.5)
+    assert not marker.exists()
+
+
+@MACOS_ONLY
+def test_best_effort_containment_remembers_a_descendant_that_was_orphaned(tmp_path: Path) -> None:
+    """Seen as a child while its parent ran, with no tag and no shared working directory."""
+    marker = tmp_path / "survived"
+    child = f"import time,pathlib;time.sleep(2);pathlib.Path({str(marker)!r}).write_text('x')"
+    code = (
+        "import os,subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],cwd='/',env={{}},start_new_session=True);"
+        "time.sleep(0.5)"  # the parent outlives the child by longer than a poll
+    )
+    _bundle.run_tool([sys.executable, "-c", code], timeout=20, contain=True)
+    time.sleep(3)
+    assert not marker.exists()
+
+
+@MACOS_ONLY
+def test_best_effort_containment_leaves_processes_that_were_already_running_alone() -> None:
+    bystander = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"])
+    try:
+        _bundle.run_tool([sys.executable, "-c", "pass"], contain=True)
+        assert bystander.poll() is None, "a process the tool did not start was killed"
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+def _orphan(cwd: str, env: dict[str, str], stdout_fd: int | None = None) -> int:
+    """Start a process that is orphaned at once, in its own session, and return its pid."""
+    out = "int(sys.argv[1])" if stdout_fd is not None else "subprocess.DEVNULL"
+    code = (
+        "import subprocess,sys;"
+        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'],"
+        f"stdin=subprocess.DEVNULL,stdout={out},stderr=subprocess.DEVNULL,"
+        f"cwd={cwd!r},env={env!r},start_new_session=True);print(p.pid)"
+    )
+    argv = [sys.executable, "-c", code] + ([] if stdout_fd is None else [str(stdout_fd)])
+    pass_fds = () if stdout_fd is None else (stdout_fd,)
+    done = subprocess.run(argv, capture_output=True, check=True, pass_fds=pass_fds)
+    return int(done.stdout)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@MACOS_ONLY
+def test_best_effort_containment_leaves_an_unrelated_new_orphan_alone(tmp_path: Path) -> None:
+    """New, orphaned and owned by the same user is not enough: it must also match the tool."""
+    guard = _bundle._BestEffortContainment(str(tmp_path))
+    pid = _orphan("/", {})  # after the guard: new, but nothing ties it to the run
+    try:
+        guard.sweep()
+        assert _alive(pid), "a process the tool did not start was killed"
+    finally:
+        os.kill(pid, 9)  # SIGKILL, which Windows does not define
+
+
+@MACOS_ONLY
+@pytest.mark.parametrize("sign", ["the environment tag", "the working directory", "the pipes"])
+def test_each_sign_alone_is_enough_to_find_an_orphan(sign: str, tmp_path: Path) -> None:
+    guard = _bundle._BestEffortContainment(str(tmp_path))
+    read_end, write_end = os.pipe()
+    try:
+        guard.pipes(read_end)  # the tool's output is read from here
+        if sign == "the environment tag":
+            pid = _orphan("/", guard.tag({}))
+        elif sign == "the working directory":
+            pid = _orphan(str(tmp_path), {})
+        else:
+            pid = _orphan("/", {}, write_end)
+        try:
+            assert pid in {ident[0] for ident in guard._left()}, f"not found by {sign}"
+        finally:
+            os.kill(pid, 9)  # SIGKILL, which Windows does not define
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+
+
+@MACOS_ONLY
+def test_the_tag_cannot_be_read_from_a_system_binary(tmp_path: Path) -> None:
+    """Why the tag is only one of several signs: Apple's own binaries do not show it."""
+    guard = _bundle._BestEffortContainment(str(tmp_path))
+    plain = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(5)"], env=guard.tag({}))
+    system = subprocess.Popen(["/bin/sleep", "5"], env=guard.tag({}))
+    try:
+        assert guard._tagged(plain.pid)
+        assert not guard._tagged(system.pid)
+    finally:
+        plain.kill()
+        system.kill()
+
+
+@MACOS_ONLY
+def test_a_broad_working_directory_is_never_used_to_recognise_a_process() -> None:
+    for broad in ("/", os.path.expanduser("~")):
+        assert _bundle._BestEffortContainment(broad)._cwd is None
+
+
+@MACOS_ONLY
+def test_a_process_that_cannot_be_found_never_hangs_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It holds the output pipes, so the readers wait for it; the run must fail, not wait."""
+    cls = _bundle._BestEffortContainment
+    monkeypatch.setattr(cls, "observe", lambda self: None)
+    monkeypatch.setattr(cls, "_holds_pipe", lambda self, pid: False)
+    monkeypatch.setattr(cls, "_tagged", lambda self, pid: False)
+    code = (
+        "import subprocess,sys;"
+        "subprocess.Popen([sys.executable,'-c','import time;time.sleep(12)'],cwd='/',env={},"
+        "start_new_session=True)"
+    )
+    started = time.monotonic()
+    with pytest.raises(CheckError, match="holds its output and was not found"):
+        _bundle.run_tool([sys.executable, "-c", code], timeout=20, cwd=str(tmp_path), contain=True)
+    assert time.monotonic() - started < 11
+
+
+@MACOS_ONLY
+def test_a_detached_process_holding_the_pipes_is_found_and_the_run_ends_promptly(
+    tmp_path: Path,
+) -> None:
+    marker = tmp_path / "survived"
+    child = f"import time,pathlib;time.sleep(2);pathlib.Path({str(marker)!r}).write_text('x')"
+    code = (
+        "import subprocess,sys;"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}],cwd='/',env={{}},start_new_session=True)"
+    )
+    started = time.monotonic()
+    _bundle.run_tool([sys.executable, "-c", code], timeout=20, cwd=str(tmp_path), contain=True)
+    assert time.monotonic() - started < 2
+    time.sleep(3)
+    assert not marker.exists()
 
 
 @pytest.mark.skipif(

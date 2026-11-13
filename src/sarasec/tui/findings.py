@@ -67,8 +67,8 @@ def render_modules(modules: tuple[ModuleResult, ...]) -> Text:
             else "not reported"
         )
         text.append(f"  {len(module.findings):<8}  {coverage}\n")
-        if module.reason:
-            text.append(f"  {clean(module.reason)}\n", style="yellow")
+        if module.note:
+            text.append(f"  {clean(module.note)}\n", style="yellow")
     return text
 
 

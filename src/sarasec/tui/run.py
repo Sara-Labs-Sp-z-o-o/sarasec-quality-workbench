@@ -507,7 +507,7 @@ class RunScreen(Screen[None]):
         )
         lines = ["", "MODULE RESULTS"]
         for module in record.modules:
-            note = f" — {_display(module.reason)}" if module.reason else ""
+            note = f" — {_display(module.note)}" if module.note else ""
             lines.append(
                 f"{_display(module.key, 300)}: {_display(module.status.value, 100)}"
                 f" · {len(module.findings)} finding(s){note}"
