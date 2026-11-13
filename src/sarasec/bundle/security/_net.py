@@ -18,6 +18,7 @@ trusted to follow these rules itself.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import http.server
 import ipaddress
@@ -399,6 +400,13 @@ def _handler(guard: Guard) -> type[http.server.BaseHTTPRequestHandler]:
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def _abort(self) -> None:
+            """Drop the connection without a reply. The client sees a network error and never a
+            response this proxy made up, so a refusal cannot turn into a bogus API finding."""
+            self.close_connection = True
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR)
+
         def _forward(self) -> None:
             parts = urlsplit(self.path)
             endpoint = guard.endpoint
@@ -410,32 +418,31 @@ def _handler(guard: Guard) -> type[http.server.BaseHTTPRequestHandler]:
             ):
                 guard.strays += 1
                 guard.note(f"refused a request to {_bundle.clean(parts.netloc, 80)}")
-                return self._send(403, b"destination not allowed")
+                return self._abort()
+            if self.command not in guard.methods:
+                guard.refused_methods += 1
+                return self._abort()
             if "transfer-encoding" in {k.lower() for k in self.headers}:
-                return self._send(411, b"chunked requests are not accepted")
+                guard.note("refused a chunked request body")
+                return self._abort()
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
-                return self._send(400, b"bad content length")
+                return self._abort()
             if length < 0 or length > MAX_REQUEST_BODY:
-                return self._send(413, b"request body too large")
-            if self.command not in guard.methods:
-                guard.refused_methods += 1
-                return self._send(405, b"method not allowed")
+                guard.note(f"refused a request body over {MAX_REQUEST_BODY} bytes")
+                return self._abort()
             body = self.rfile.read(length) if length else b""
             target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             if endpoint.prefix and target.startswith(endpoint.prefix):
                 target = target[len(endpoint.prefix) :] or "/"
             try:
                 reply = guard.exchange(self.command, target, dict(self.headers.items()), body)
-            except Stopped:
-                return self._send(503, b"budget reached")
-            except Refused:
-                return self._send(400, b"refused")
-            except Unreachable:
-                return self._send(502, b"upstream unreachable")
+            except (Stopped, Refused, Unreachable):
+                return self._abort()
             if reply.truncated:
-                return self._send(502, b"response too large")
+                guard.note(f"dropped a response over {MAX_RESPONSE_BODY} bytes")
+                return self._abort()
             self._send(reply.status, reply.body, reply.headers)
 
     for method in (*SAFE_METHODS, *UNSAFE_METHODS, "TRACE", "CONNECT"):

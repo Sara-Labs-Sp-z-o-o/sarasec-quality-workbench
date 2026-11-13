@@ -184,24 +184,25 @@ def test_host_and_hop_headers_are_not_forwarded_from_the_caller() -> None:
     assert reply.status == 200
 
 
-def proxy_request(
-    proxy: _net.Proxy, method: str, target: str, body: bytes = b""
-) -> http.client.HTTPResponse:
+def proxy_request(proxy: _net.Proxy, method: str, target: str, body: bytes = b"") -> int | str:
+    """The status the proxy answered with, or "dropped" when it closed the connection."""
     host, port = proxy.url.removeprefix("http://").split(":")
     conn = http.client.HTTPConnection(host, int(port), timeout=5)
-    conn.request(method, target, body=body or None)
-    return conn.getresponse()
+    try:
+        conn.request(method, target, body=body or None)
+        return conn.getresponse().status
+    except (http.client.HTTPException, OSError):
+        return "dropped"
+    finally:
+        conn.close()
 
 
 def test_the_proxy_forwards_only_to_the_target() -> None:
     with serve() as elsewhere, serve() as api:
         with _net.Proxy(guard(api)) as proxy:
-            ok = proxy_request(proxy, "GET", f"{api.url}/health")
-            assert ok.status == 200 and json.loads(ok.read()) == {"status": "ok"}
-            stray = proxy_request(proxy, "GET", f"{elsewhere.url}/health")
-            assert stray.status == 403
-            connect = proxy_request(proxy, "CONNECT", f"127.0.0.1:{elsewhere.port}")
-            assert connect.status == 403
+            assert proxy_request(proxy, "GET", f"{api.url}/health") == 200
+            assert proxy_request(proxy, "GET", f"{elsewhere.url}/health") == "dropped"
+            assert proxy_request(proxy, "CONNECT", f"127.0.0.1:{elsewhere.port}") == "dropped"
         assert elsewhere.seen == []
         assert proxy.guard.strays == 2 and any("refused a request" in n for n in proxy.guard.notes)
 
@@ -210,32 +211,29 @@ def test_the_proxy_refuses_methods_the_check_does_not_allow() -> None:
     with serve() as api:
         with _net.Proxy(guard(api)) as proxy:
             for method in ("TRACE", "DELETE", "POST"):
-                assert proxy_request(proxy, method, f"{api.url}/orders/1").status == 405
+                assert proxy_request(proxy, method, f"{api.url}/orders/1") == "dropped"
         assert api.seen == [] and proxy.guard.refused_methods == 3
+        assert any("disallowed method" in gap for gap in proxy.guard.gaps())
 
 
 def test_the_proxy_enforces_the_request_budget() -> None:
     with serve() as api:
         with _net.Proxy(guard(api, max_requests=1)) as proxy:
-            assert proxy_request(proxy, "GET", f"{api.url}/health").status == 200
-            assert proxy_request(proxy, "GET", f"{api.url}/health").status == 503
+            assert proxy_request(proxy, "GET", f"{api.url}/health") == 200
+            assert proxy_request(proxy, "GET", f"{api.url}/health") == "dropped"
         assert len(api.seen) == 1 and proxy.guard.stopped
 
 
-def test_the_proxy_caps_request_bodies_and_rejects_chunked_ones() -> None:
+def test_the_proxy_caps_request_bodies() -> None:
     with serve() as api:
         with _net.Proxy(guard(api, methods=_net.UNSAFE_METHODS)) as proxy:
-            big = proxy_request(
-                proxy, "POST", f"{api.url}/orders/1", b"x" * (_net.MAX_REQUEST_BODY + 1)
-            )
-            assert big.status == 413
+            body = b"x" * (_net.MAX_REQUEST_BODY + 1)
+            assert proxy_request(proxy, "POST", f"{api.url}/orders/1", body) == "dropped"
         assert api.seen == []
 
 
-def test_the_proxy_does_not_pass_proxy_credentials_or_hop_headers_upstream() -> None:
+def test_the_proxy_never_invents_a_reply_when_the_target_is_down() -> None:
     with serve() as api:
-        with _net.Proxy(guard(api)) as proxy:
-            host, port = proxy.url.removeprefix("http://").split(":")
-            conn = http.client.HTTPConnection(host, int(port), timeout=5)
-            conn.request("GET", f"{api.url}/health", headers={"Proxy-Authorization": "x"})
-            assert conn.getresponse().status == 200
+        proxied = guard(api)
+    with _net.Proxy(proxied) as proxy:  # the API is gone; nothing answers
+        assert proxy_request(proxy, "GET", f"{api.url}/health") == "dropped"

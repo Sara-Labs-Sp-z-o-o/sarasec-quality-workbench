@@ -165,3 +165,55 @@ checks:
     resources: {timeout_s: 600, max_output_bytes: 1048576}
     permissions: {network: true, writable_output: false}
     entrypoint: {script: authorization_check.py}
+  - id: api_contract
+    title: API contract (Schemathesis)
+    description: >-
+      Runs Schemathesis 4.x over the repository's OpenAPI file against an isolated synthetic API and
+      reports where its answers break the contract. Every request goes through a guarded local proxy
+      that sends only to the host named in network_tests.allowed_hosts, only with the allowed methods
+      (GET, HEAD and OPTIONS unless allow_unsafe_methods is set), within the manifest's request and
+      time budgets, without following redirects. Operations that could not be tested (authentication
+      refused, errors, budget) make the result incomplete. Only an isolated_test environment is
+      accepted; the network is granted only by the manifest, never in pull requests.
+    category: security
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.api_contract]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: Base URL of the isolated synthetic API (http); its host must be in network_tests.allowed_hosts.
+        schema:
+          type: string
+          max_length: 256
+          default: openapi.json
+          description: Repository-relative path of the OpenAPI file (JSON or YAML).
+        max_examples:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 10
+          description: Test cases Schemathesis generates per operation and phase.
+        headers:
+          type: string_list
+          max_items: 8
+          max_length: 600
+          default: []
+          description: "Synthetic credentials for the isolated API as 'Name: value' request headers."
+        allow_unsafe_methods:
+          type: boolean
+          default: false
+          description: Also test POST, PUT, PATCH and DELETE operations; the API must be a disposable fixture.
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 1800, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    tools:
+      - {name: schemathesis}
+    entrypoint: {script: api_contract_check.py}
