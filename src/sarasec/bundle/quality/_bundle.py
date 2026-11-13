@@ -21,6 +21,7 @@ import re
 import select
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -322,6 +323,9 @@ class _Containment:
     def observe(self) -> None:
         """Nothing to track while the tool runs: adoption keeps every descendant reachable."""
 
+    def pipes(self, *fds: int) -> None:
+        """Nothing to remember: every descendant is found by ancestry."""
+
     def __init__(self) -> None:
         if not (sys.platform.startswith("linux") and os.path.isdir("/proc/self")):
             raise CheckError(
@@ -365,6 +369,11 @@ _VNODE_PATH_INFO_SIZE = 2352
 _CWD_OFFSET = 152  # the current directory follows a 152 byte vnode_info in proc_vnodepathinfo
 _CTL_KERN, _KERN_PROCARGS2 = 1, 49
 _SZOMB = 5
+_PROC_PIDLISTFDS = 1
+_PROC_PIDFDPIPEINFO = 6
+_PROX_FDTYPE_PIPE = 6
+_PIPE_INFO_SIZE = 184  # a proc_fileinfo of 24 bytes, then a pipe_info with the handles at 160, 168
+_HANDLE = 160
 _Identity = tuple[int, int, int]  # pid, start seconds, start microseconds: a pid alone is reused
 
 
@@ -407,28 +416,50 @@ class _BestEffortContainment:
 
     * ancestry, watched while the tool runs (``observe``) and once more at the end, so a process
       seen as a descendant is remembered by pid and start time even after it is orphaned;
+    * the output pipes: a process that still holds the write end of a pipe the tool's output is
+      read from is found whatever else it changed. Without this the run could not end, because
+      the readers wait for that process;
     * an environment tag every process started by the tool inherits, which survives a new
-      session, a double fork, a ``chdir`` and closed descriptors;
-    * for an orphan adopted by ``launchd``, a working directory inside the tool's own.
+      session, a double fork, a ``chdir`` and closed descriptors, but cannot be read from Apple's
+      own system binaries (``/bin/sleep``, ``/bin/sh``);
+    * for an orphan adopted by ``launchd``, a working directory inside the tool's own, when that
+      is a private directory and not ``/`` or the home directory.
 
-    It can still miss a process that is created and orphaned between two observations, drops the
-    tag by exec-ing with a fresh environment and leaves the working directory, so this is not a
-    guarantee and callers must say so. Linux has one, see :class:`_Containment`.
+    It can still miss a process that is created and orphaned between two observations, has closed
+    the pipes, drops the tag or cannot show it and leaves the working directory, so this is not a
+    guarantee and callers must say so. Linux has one, see :class:`_Containment`. A process that
+    keeps the pipes open and still cannot be found makes the run an error and never a hang.
     """
 
     best_effort = True
 
     def __init__(self, cwd: str | None) -> None:
-        self._libc = ctypes.CDLL(None, use_errno=True)
+        libc = ctypes.CDLL(None, use_errno=True)
+        void, cint = ctypes.c_void_p, ctypes.c_int
+        libc.proc_listallpids.argtypes = [void, cint]
+        libc.proc_pidinfo.argtypes = [cint, cint, ctypes.c_uint64, void, cint]
+        libc.proc_pidfdinfo.argtypes = [cint, cint, cint, void, cint]
+        libc.sysctl.argtypes = [void, ctypes.c_uint, void, void, void, ctypes.c_size_t]
+        for name in ("proc_listallpids", "proc_pidinfo", "proc_pidfdinfo", "sysctl"):
+            getattr(libc, name).restype = cint
+        self._libc = libc
         self._uid = os.getuid()
         self._needle = f"{_TAG_VAR}={os.urandom(8).hex()}".encode()
-        self._cwd = os.path.realpath(cwd) if cwd else None
+        real = os.path.realpath(cwd) if cwd else None
+        # Only a private directory identifies the tool's processes; "/" or the home directory
+        # would match whatever launchd started there.
+        broad = {os.sep, os.path.realpath(os.path.expanduser("~"))}
+        self._cwd = None if real in broad else real
         self._seen: set[_Identity] = set()
+        self._handles: set[int] = set()  # the read ends of the tool's output pipes
         self._before = set(self._table())
-        if not self._before:
-            raise CheckError(
-                "cannot list processes, so the ones a tool starts could not be stopped"
-            )
+
+    def pipes(self, *fds: int) -> None:
+        """Remember the read ends of the pipes the tool's output is read from."""
+        for fd in fds:
+            info = self._pipe(os.getpid(), fd)
+            if info is not None:
+                self._handles.add(info[0])
 
     def tag(self, env: dict[str, str] | None) -> dict[str, str]:
         name, _, value = self._needle.decode().partition("=")
@@ -439,11 +470,13 @@ class _BestEffortContainment:
         while True:
             pids = (ctypes.c_int * size)()
             count = self._libc.proc_listallpids(pids, ctypes.sizeof(pids))
+            if count <= 0:  # an empty list would read as "nothing is left running"
+                raise CheckError("cannot list processes, so the ones a tool starts cannot be found")
             if count < size or size >= 1 << 20:
                 break
             size *= 4
         table: dict[_Identity, _BsdInfo] = {}
-        for pid in list(pids)[: max(count, 0)]:
+        for pid in list(pids)[:count]:
             info = self._info(pid)
             if info is not None:
                 table[(pid, info.start_sec, info.start_usec)] = info
@@ -466,6 +499,29 @@ class _BestEffortContainment:
         if self._libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
             return False
         return self._needle in buffer.raw[: size.value]
+
+    def _pipe(self, pid: int, fd: int) -> tuple[int, int] | None:
+        """A pipe descriptor's own handle and its peer's, or ``None`` when it cannot be read."""
+        buffer = ctypes.create_string_buffer(_PIPE_INFO_SIZE)
+        done = self._libc.proc_pidfdinfo(pid, fd, _PROC_PIDFDPIPEINFO, buffer, _PIPE_INFO_SIZE)
+        if done != _PIPE_INFO_SIZE:
+            return None
+        own, peer = struct.unpack_from("<QQ", buffer.raw, _HANDLE)
+        return own, peer
+
+    def _holds_pipe(self, pid: int) -> bool:
+        """Whether the process holds the write end of a pipe the tool's output is read from."""
+        if not self._handles:
+            return False
+        fds = (ctypes.c_int * 2 * 1024)()
+        done = self._libc.proc_pidinfo(pid, _PROC_PIDLISTFDS, 0, fds, ctypes.sizeof(fds))
+        for index in range(max(done, 0) // 8):
+            fd, kind = fds[index]
+            if kind == _PROX_FDTYPE_PIPE:
+                info = self._pipe(pid, fd)
+                if info is not None and info[1] in self._handles:
+                    return True
+        return False
 
     def _in_cwd(self, pid: int) -> bool:
         if self._cwd is None:
@@ -508,6 +564,7 @@ class _BestEffortContainment:
                 continue
             if (
                 ident in self._seen
+                or self._holds_pipe(ident[0])
                 or self._tagged(ident[0])
                 or (info.ppid == 1 and self._in_cwd(ident[0]))
             ):
@@ -587,6 +644,8 @@ def run_tool(
             raise CheckError(f"required tool not found: {name}") from exc
         raise CheckError(f"{name} failed to start: {clean(exc, 100)}") from exc
     assert proc.stdout is not None and proc.stderr is not None
+    if guard is not None:
+        guard.pipes(proc.stdout.fileno(), proc.stderr.fileno())
     out, err = bytearray(), bytearray()
     over = threading.Event()
     readers = [
@@ -607,7 +666,7 @@ def run_tool(
                 break
             if guard is not None:
                 guard.observe()
-            over.wait(0.01 if guard is not None and guard.best_effort else 0.05)
+            over.wait(0.02 if guard is not None and guard.best_effort else 0.05)
     finally:
         _kill(watch)
         watch.close()
@@ -618,10 +677,17 @@ def run_tool(
         finally:
             for reader in readers:
                 reader.join(timeout=5)
-            proc.stdout.close()
-            proc.stderr.close()
+            # A reader still waiting means some process kept the pipe open. Closing the buffered
+            # stream would then block on the reader's lock, so leave it to the garbage collector
+            # and report the run as an error instead of hanging past every time limit.
+            held = any(reader.is_alive() for reader in readers)
+            if not held:
+                proc.stdout.close()
+                proc.stderr.close()
             if guard:
                 guard.release()
+    if held:
+        raise CheckError(f"{name} left a process running that holds its output and was not found")
     if watch.failed:
         raise CheckError(f"{name} was stopped: {watch.failed}")
     if over.is_set():
