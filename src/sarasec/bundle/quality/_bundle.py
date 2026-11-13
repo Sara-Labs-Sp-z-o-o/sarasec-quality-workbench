@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -173,6 +174,25 @@ def _drain(stream: IO[bytes], cap: int, sink: bytearray, over: threading.Event) 
         sink += chunk
 
 
+_POSIX = os.name == "posix"
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    """Kill the tool and, where there are process groups, everything it started.
+
+    A descendant that outlives the tool keeps the output pipes open, so the readers would wait
+    for it and the time limit would not hold. This runs after a normal exit too, because the
+    tool's children may still be running then.
+    """
+    try:
+        if _POSIX:
+            os.killpg(proc.pid, signal.SIGKILL)
+        elif proc.poll() is None:
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_tool(
     argv: list[str],
     *,
@@ -196,6 +216,7 @@ def run_tool(
             stderr=subprocess.PIPE,
             cwd=cwd,
             env=env,
+            start_new_session=_POSIX,  # its own process group, so descendants can be killed too
         )
     except FileNotFoundError as exc:
         raise CheckError(f"required tool not found: {name}") from exc
@@ -221,8 +242,7 @@ def run_tool(
                 break
             over.wait(0.05)
     finally:
-        if proc.poll() is None:
-            proc.kill()
+        _kill(proc)
         proc.wait()
         for reader in readers:
             reader.join(timeout=5)

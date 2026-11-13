@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -452,3 +453,35 @@ def test_walk_source_reports_a_directory_it_cannot_list(cwd: Path) -> None:
 def test_skip_text_is_bounded_and_printable() -> None:
     text = _bundle.Skip("a/" * 100 + "x\x1b[2J.py", "reason").text()
     assert len(text) <= 130 and "\x1b" not in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_run_tool_kills_a_descendant_that_keeps_the_pipes_open() -> None:
+    """A background child holding stdout must not stall the call or outlive it."""
+    marker = "sarasec-orphan-probe"
+    code = (
+        "import subprocess,sys;"
+        f"subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)  # {marker}']);"
+        "print('done')"
+    )
+    started = time.monotonic()
+    done = _bundle.run_tool([sys.executable, "-c", code], timeout=20)
+    assert done.stdout.strip() == b"done"
+    assert time.monotonic() - started < 10, "the descendant held the call open"
+    left = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
+    assert left == [], "the descendant was left running"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_run_tool_timeout_also_kills_what_the_tool_started() -> None:
+    marker = "sarasec-orphan-probe-2"
+    code = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)  # {marker}']);"
+        "time.sleep(30)"
+    )
+    started = time.monotonic()
+    with pytest.raises(_bundle.ToolTimeout):
+        _bundle.run_tool([sys.executable, "-c", code], timeout=1)
+    assert time.monotonic() - started < 10
+    assert subprocess.run(["pgrep", "-f", marker], capture_output=True).stdout.split() == []
