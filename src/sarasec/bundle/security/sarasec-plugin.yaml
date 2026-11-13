@@ -92,3 +92,33 @@ checks:
     resources: {timeout_s: 600, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: sast_check.py}
+  - id: containers_iac
+    title: Container and IaC configuration (Trivy)
+    description: >-
+      Runs Trivy's configuration scan offline over Dockerfiles and infrastructure files
+      (Kubernetes, Terraform, CloudFormation, Helm and others Trivy recognises). The files Trivy
+      examined, by type, are the coverage; a checkout with none is not a pass. Images are not scanned.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.containers_iac]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    applicability:
+      files: ["**/Dockerfile*", "**/Containerfile*", "**/*.tf", "**/*.yaml", "**/*.yml"]
+    tools:
+      - {name: trivy}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: containers_iac_check.py}
