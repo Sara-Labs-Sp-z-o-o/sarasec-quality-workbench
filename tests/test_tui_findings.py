@@ -239,6 +239,10 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
 
         clear = next(key for key in screen.query(FooterKey) if key.key == "c")
         await pilot.click(clear)
+        for _ in range(50):
+            if len(screen.findings) == 50:
+                break
+            await pilot.pause(0.1)
         assert len(screen.findings) == 50 and len(screen.matches) == 52
         assert screen.search_query == "" and search.value == ""
         assert "c" not in app.active_bindings
