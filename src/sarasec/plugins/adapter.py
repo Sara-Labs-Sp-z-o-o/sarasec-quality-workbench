@@ -3,7 +3,10 @@
 Protocol version 1. The host runs ``python3 <package>/<entrypoint.script>`` with the target
 checkout as the working directory, no stdin, a scrubbed environment and the sandbox of
 :mod:`sarasec.core.executor` (no writes outside a private workspace, no network, no Unix
-sockets where the platform filter exists). The request travels in the environment:
+sockets where the platform filter exists). A check with a network grant still has no network of
+its own: it reaches the granted hosts only through the host's egress broker, an HTTP proxy named
+by ``SARASEC_EGRESS_PROXY`` (see :mod:`sarasec.core.egress`). The request travels in the
+environment:
 
 * ``SARASEC_PROTOCOL``: ``1``
 * ``SARASEC_CHECK_ID``: the package-local check id
@@ -203,7 +206,7 @@ class PluginCheckAdapter:
             timeout_s=float(check.resources.timeout_s),
             max_output_bytes=check.resources.max_output_bytes,
             cpu_seconds=check.resources.cpu_seconds,
-            network=self.grant is not None,  # only with a manifest grant; see core.netgrant
+            egress=self.grant,  # only with a manifest grant; see core.netgrant and core.egress
             extra_env=env,
         )
         result = run_command(spec, policy, ctx.cancel)
@@ -226,14 +229,17 @@ class PluginCheckAdapter:
         parsed = parse_output(result.stdout, check.id)
         if isinstance(parsed, str):
             return _failure(parsed)
-        capped = len(parsed.findings) >= MAX_FINDINGS
+        reasons = []
+        if len(parsed.findings) >= MAX_FINDINGS:
+            reasons.append(
+                f"finding limit of {MAX_FINDINGS} reached; findings beyond it may be missing"
+            )
+        violation = result.egress.violation() if result.egress is not None else None
+        if violation:  # the host refused traffic the plugin should never have attempted
+            reasons.append(violation)
         return AdapterResult(
             findings=tuple(RawFinding(**f.model_dump()) for f in parsed.findings),
-            incomplete_reason=(
-                f"finding limit of {MAX_FINDINGS} reached; findings beyond it may be missing"
-                if capped
-                else None
-            ),
+            incomplete_reason="; ".join(reasons) or None,
             coverage=Coverage(
                 analyzed=parsed.coverage.analyzed,
                 unit=parsed.coverage.unit,

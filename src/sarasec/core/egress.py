@@ -223,7 +223,7 @@ def _read_request(client: socket.socket) -> _Request:
             raise Refusal("bad_request", "folded header lines are not accepted")
         name, sep, value = line.partition(":")
         if not sep or not _TOKEN.fullmatch(name) or "\r" in value or "\n" in value or "\0" in value:
-            raise Refusal("bad_request", "malformed header line")
+            raise Refusal("bad_request", f"malformed header line: {_printable(line, 60)!r}")
         headers.append((name.lower(), value.strip(" \t")))
     return _Request(method, target, tuple(headers), leftover)
 
@@ -379,7 +379,7 @@ class EgressBroker:
             except Refusal as refusal:
                 self._refuse(client, refusal)
             except UpstreamError as exc:
-                self._reply(client, 502, f"upstream: {exc}")
+                self._reply(client, 502, f"upstream: {exc}", marker="unreachable")
         except OSError:
             pass
         finally:
@@ -391,16 +391,16 @@ class EgressBroker:
             self._refused += 1
         self._note(f"{refusal.code}: {refusal.detail}")
         status = {"busy": 503, "bad_request": 400}.get(refusal.code, 403)
-        self._reply(client, status, f"{refusal.code}: {refusal.detail}", refused=True)
+        self._reply(client, status, f"{refusal.code}: {refusal.detail}", marker="refused")
 
     def _reply(
-        self, client: socket.socket, status: int, reason: str, *, refused: bool = False
+        self, client: socket.socket, status: int, reason: str, *, marker: str | None = None
     ) -> None:
-        phrase = _printable(reason)
+        phrase = _printable(reason, 200)
         body = (phrase + "\n").encode("ascii")
         head = f"HTTP/1.1 {status} {phrase}\r\n"
-        if refused:
-            head += "X-Sarasec-Egress: refused\r\n"
+        if marker:
+            head += f"X-Sarasec-Egress: {marker}\r\n"
         head += (
             f"Content-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
         )

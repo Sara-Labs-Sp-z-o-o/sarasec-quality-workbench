@@ -404,7 +404,7 @@ def test_an_unreachable_destination_is_a_gateway_error_not_a_refusal() -> None:
         authority = api.authority
     broker = EgressBroker(grant(authority))  # the API is gone
     reply = talk(broker, get("/health", authority))
-    assert status(reply) == 502 and b"X-Sarasec-Egress" not in reply
+    assert status(reply) == 502 and b"X-Sarasec-Egress: unreachable" in reply
     assert broker.report().refused == 0
 
 

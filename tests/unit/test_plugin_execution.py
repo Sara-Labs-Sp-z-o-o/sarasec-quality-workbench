@@ -291,6 +291,38 @@ def test_network_permission_is_requested_not_granted(
     assert only(run(manifest(), registry, repo)).status is ModuleStatus.SKIPPED
 
 
+def test_a_host_that_cannot_confine_the_network_blocks_the_check(
+    tmp_path: Path, store: Store, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core import planner
+
+    registry = register(
+        store, make_plugin(tmp_path / "pkg", check={"permissions": {"network": True}})
+    )
+    granted = manifest(
+        target={
+            "id": "demo",
+            "repository": "example-org/demo",
+            "languages": ["python"],
+            "environments": ["isolated_test"],
+        },
+        execution={"network": "allowed"},
+        network_tests={
+            "allowed_environments": ["isolated_test"],
+            "allowed_hosts": ["127.0.0.1:8000"],
+        },
+    )
+    assert build_plan(granted, "0" * 64, "p", Context.LOCAL, registry).entries[0].status is (
+        PlanStatus.PLANNED
+    )
+    monkeypatch.setattr(planner, "egress_support", lambda: "no sandbox on this platform")
+    entry = build_plan(granted, "0" * 64, "p", Context.LOCAL, registry).entries[0]
+    assert entry.status is PlanStatus.BLOCKED_NETWORK
+    assert "cannot confine" in (entry.reason or "") and "no sandbox on this platform" in (
+        entry.reason or ""
+    )
+
+
 def test_check_without_entrypoint_cannot_run(tmp_path: Path, store: Store, repo: Path) -> None:
     pkg = make_plugin(tmp_path / "pkg")
     data = yaml.safe_load((pkg / "sarasec-plugin.yaml").read_text())

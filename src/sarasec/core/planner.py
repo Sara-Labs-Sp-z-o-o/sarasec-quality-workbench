@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest
+from sarasec.core.executor import egress_support
 from sarasec.core.modules import (
     INTEGRATION_DEFAULTS,
     MODULES_BY_KEY,
@@ -181,6 +182,16 @@ def _plugin_entry(
         if isinstance(grant, str):
             return entry(
                 PlanStatus.BLOCKED_NETWORK, f"plugin requests network access; {grant}", ref
+            )
+        problem = egress_support()
+        if problem is not None:
+            # Fail closed: without a sandbox that can restrict destinations the grant would
+            # not be enforced, so the check does not run.
+            return entry(
+                PlanStatus.BLOCKED_NETWORK,
+                f"plugin requests network access; this host cannot confine it to the granted "
+                f"destinations: {problem}",
+                ref,
             )
     if check.entrypoint is None:
         return entry(
