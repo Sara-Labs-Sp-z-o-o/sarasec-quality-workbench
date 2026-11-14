@@ -237,6 +237,8 @@ class PluginCheckAdapter:
         gaps = result.egress.gaps() if result.egress is not None else None
         if gaps:  # traffic the host refused or cut: whatever the plugin says, it is incomplete
             reasons.append(gaps)
+            if parsed.coverage.detail:  # keep the plugin's own explanation next to the host's
+                reasons.append(f"plugin: {parsed.coverage.detail}")
         return AdapterResult(
             findings=tuple(RawFinding(**f.model_dump()) for f in parsed.findings),
             incomplete_reason="; ".join(reasons) or None,

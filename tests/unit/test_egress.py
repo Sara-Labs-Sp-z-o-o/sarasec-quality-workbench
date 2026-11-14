@@ -424,7 +424,30 @@ def test_an_unreachable_destination_is_a_gateway_error_not_a_refusal() -> None:
     broker = EgressBroker(grant(authority))  # the API is gone
     reply = talk(broker, get("/health", authority))
     assert status(reply) == 502 and b"X-Sarasec-Egress: unreachable" in reply
-    assert broker.report().refused == 0
+    report = broker.report()
+    assert report.refused == 0 and report.unreachable == 1
+    assert "could not reach their target" in (report.gaps() or "")
+
+
+def test_a_check_that_expects_an_unreachable_target_can_say_so() -> None:
+    with serve() as api:
+        authority = api.authority
+    broker = EgressBroker(grant(authority))
+    reply = talk(broker, get("/health", authority, f"{egress.ALLOW_UNREACHABLE_HEADER}: 1"))
+    assert status(reply) == 502
+    assert broker.report().unreachable == 0 and broker.report().gaps() is None
+
+
+def test_a_tunnel_that_does_not_carry_tls_is_refused() -> None:
+    srv, port = _echo_upstream()
+    broker = EgressBroker(grant(f"127.0.0.1:{port}"))
+    plain = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n" * 2  # two requests the host could not count
+    reply = talk(broker, f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode() + plain)
+    srv.close()
+    assert reply.startswith(b"HTTP/1.1 200") and b"GET /" not in reply.upper()
+    report = broker.report()
+    assert report.refused == 1 and report.outside == 1
+    assert "tunnel must carry TLS" in (report.gaps() or "")
 
 
 def test_the_next_checked_address_is_tried_when_the_first_does_not_accept() -> None:
@@ -434,6 +457,9 @@ def test_the_next_checked_address_is_tried_when_the_first_does_not_accept() -> N
             resolver=lambda _h, _p: ["::1", "127.0.0.1"],
         )
         assert status(talk(broker, get("/health", f"api.example.test:{api.port}"))) == 200
+
+
+HELLO = b"\x16\x03"  # how a TLS handshake record starts; tunnels carry nothing else
 
 
 def test_a_tunnel_carries_bytes_to_a_listed_destination() -> None:
@@ -456,13 +482,13 @@ def test_a_tunnel_carries_bytes_to_a_listed_destination() -> None:
     client.settimeout(10)
     client.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
     assert client.recv(1024).startswith(b"HTTP/1.1 200")
-    client.sendall(b"hello")
-    assert client.recv(1024) == b"HELLO"
+    client.sendall(HELLO + b"hello")
+    assert client.recv(1024) == HELLO + b"HELLO"
     client.close()
     thread.join(timeout=10)
     srv.close()
     report = broker.report()
-    assert report.requests == 1 and report.bytes_up == 5 and report.bytes_down == 5
+    assert report.requests == 1 and report.bytes_up == 7 and report.bytes_down == 7
 
 
 def test_a_tunnel_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -479,7 +505,7 @@ def test_a_tunnel_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     client.settimeout(10)
     client.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
     client.recv(1024)
-    client.sendall(b"too much")
+    client.sendall(HELLO + b"too much")
     assert client.recv(1024) == b""  # the broker cut the tunnel
     thread.join(timeout=10)
     srv.close()
@@ -710,9 +736,9 @@ def _echo_upstream() -> tuple[socket.socket, int]:
 def test_bytes_sent_right_behind_a_connect_reach_the_destination() -> None:
     srv, port = _echo_upstream()
     broker = EgressBroker(grant(f"127.0.0.1:{port}"))
-    reply = talk(broker, f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\nhello".encode())
+    reply = talk(broker, f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode() + HELLO + b"hello")
     srv.close()
-    assert reply.startswith(b"HTTP/1.1 200") and reply.endswith(b"HELLO")
+    assert reply.startswith(b"HTTP/1.1 200") and reply.endswith(HELLO + b"HELLO")
 
 
 def test_a_client_that_finishes_sending_still_gets_the_answer() -> None:
@@ -724,9 +750,9 @@ def test_a_client_that_finishes_sending_still_gets_the_answer() -> None:
     client.settimeout(10)
     client.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
     assert client.recv(1024).startswith(b"HTTP/1.1 200")
-    client.sendall(b"hello")
+    client.sendall(HELLO + b"hello")
     client.shutdown(socket.SHUT_WR)  # half-close: the answer must still come
-    assert client.recv(1024) == b"HELLO"
+    assert client.recv(1024) == HELLO + b"HELLO"
     client.close()
     thread.join(timeout=10)
     srv.close()

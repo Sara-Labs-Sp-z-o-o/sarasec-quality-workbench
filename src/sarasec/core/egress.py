@@ -16,11 +16,15 @@ for every connection, however the plugin behaves:
   and every transfer are capped, redirects are never followed (a redirect target is just another
   connection that has to pass these checks) and nothing is sent upstream before the checks passed.
 
-A ``CONNECT`` tunnel carries whatever the plugin speaks to a listed host and port, so list only
-endpoints the plugin may talk to in any protocol. On macOS the relay has to listen on the host's
-loopback, where another local process could reach it, so every request must carry the run's
-secret (``Proxy-Authorization``, handed to the plugin in ``SARASEC_EGRESS_PROXY``); a request
-without it is dropped and costs the run nothing.
+A ``CONNECT`` tunnel may only carry TLS (anything else is refused, so plain requests cannot ride
+through one uncounted); the host cannot see inside TLS, so a tunnel counts as one request however
+many requests travel in it. List only endpoints the plugin may talk to over TLS. A request whose
+target cannot be reached is counted as a gap unless it carries
+``X-Sarasec-Allow-Unreachable: 1``.
+
+On macOS the relay has to listen on the host's loopback, where another local process could reach
+it, so every request must carry the run's secret (``Proxy-Authorization``, handed to the plugin
+in ``SARASEC_EGRESS_PROXY``); a request without it is dropped and costs the run nothing.
 
 A refusal answers with a status line that starts with the reason code (``403 not_listed: ...``)
 and ``X-Sarasec-Egress: refused``. The plugin cannot talk its way past the broker: it has no other
@@ -52,6 +56,7 @@ LOCAL_PORT_VARIABLE = "SARASEC_EGRESS_LOCAL_PORT"
 TOKEN_VARIABLE = "SARASEC_EGRESS_TOKEN"
 PROXY_USER = "sarasec"
 ENVIRONMENT_HEADER = "x-sarasec-environment"
+ALLOW_UNREACHABLE_HEADER = "x-sarasec-allow-unreachable"
 ENVIRONMENTS = ("isolated_test", "staging")
 MAX_HEAD_BYTES = 16 * 1024
 MAX_UPLOAD_BYTES = 1024 * 1024
@@ -62,8 +67,9 @@ IDLE_TIMEOUT_S = 30.0
 MAX_SESSIONS = 64
 MAX_NOTES = 5
 CLOSE_GRACE_S = 2.0
-_OUTSIDE = frozenset({"not_listed", "address", "environment", "limit"})
+_OUTSIDE = frozenset({"not_listed", "address", "environment", "limit", "protocol"})
 _CHUNK = 65536
+_TLS_HELLO = b"\x16\x03"  # a TLS handshake record: the only thing a tunnel may carry
 _DEFAULT_PORTS = (80, 443)
 _CONTROL_PLANE = frozenset(
     ipaddress.ip_address(a)
@@ -94,6 +100,7 @@ _HOP_BY_HOP = frozenset(
         "expect",
         "host",
         ENVIRONMENT_HEADER,
+        ALLOW_UNREACHABLE_HEADER,
     }
 )
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -135,6 +142,7 @@ class EgressReport:
     stopped: str | None
     outside: int = 0  # refusals for leaving the grant: not listed, bad address, environment, caps
     truncated: int = 0  # responses or requests that were cut short or lost
+    unreachable: int = 0  # requests whose target could not be reached (and were not expected to)
 
     def gaps(self) -> str | None:
         """Why the run cannot count as complete (it left the grant, hit a budget or lost data)."""
@@ -148,6 +156,8 @@ class EgressReport:
             parts.append(f"the host stopped further traffic: {self.stopped}")
         if self.truncated:
             parts.append(f"{self.truncated} response(s) or request(s) were cut short by the host")
+        if self.unreachable:
+            parts.append(f"{self.unreachable} request(s) could not reach their target")
         return "; ".join(parts) or None
 
 
@@ -352,6 +362,7 @@ class EgressBroker:
         self._refused = 0
         self._outside = 0
         self._truncated = 0
+        self._unreachable = 0
         self._up = 0
         self._down = 0
         self._stopped: str | None = None
@@ -370,6 +381,7 @@ class EgressBroker:
                 self._stopped,
                 self._outside,
                 self._truncated,
+                self._unreachable,
             )
 
     def close(self) -> None:
@@ -460,6 +472,14 @@ class EgressBroker:
         status = {"busy": 503, "bad_request": 400}.get(refusal.code, 403)
         self._reply(client, status, f"{refusal.code}: {refusal.detail}", marker="refused")
 
+    def _lost_target(self, note: str) -> None:
+        """An allowed target could not be reached: the exchange verified nothing."""
+        with self._lock:
+            if self._closed:
+                return  # the run was ended on purpose
+            self._unreachable += 1
+        self._note(note)
+
     def _cut(self, note: str) -> None:
         """Data was lost or cut short on the way: the run cannot count as complete."""
         with self._lock:
@@ -508,7 +528,12 @@ class EgressBroker:
         if not self._gate.acquire(timeout=HEAD_TIMEOUT_S):
             raise Refusal("busy", "too many concurrent connections")
         try:
-            upstream = self._connect(target, environments)
+            try:
+                upstream = self._connect(target, environments)
+            except UpstreamError as exc:
+                if request.header(ALLOW_UNREACHABLE_HEADER) != "1":
+                    self._lost_target(str(exc))
+                raise
             self._track_upstream(upstream)
             try:
                 if target.tunnel:
@@ -615,19 +640,34 @@ class EgressBroker:
                 client.sendall(data)
         self._cut("time budget reached during a response; response cut short")
 
+    @staticmethod
+    def _read_some(sock: socket.socket) -> bytes:
+        try:
+            return sock.recv(_CHUNK)
+        except OSError:  # includes a timeout
+            return b""
+
     def _tunnel(self, client: socket.socket, upstream: socket.socket, leftover: bytes) -> None:
         client.settimeout(HEAD_TIMEOUT_S)
         client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         sent = {client: 0, upstream: 0}
         other = {client: upstream, upstream: client}
-        if leftover:  # bytes the client sent right behind the CONNECT
-            sent[client] += len(leftover)
-            if sent[client] > MAX_UPLOAD_BYTES:
-                self._cut(f"tunnel over {MAX_UPLOAD_BYTES} bytes cut short")
-                return
-            self._count(len(leftover), 0)
-            upstream.settimeout(HEAD_TIMEOUT_S)
-            upstream.sendall(leftover)
+        first = leftover
+        while len(first) < len(_TLS_HELLO):  # wait until we can tell what is being tunnelled
+            more = self._read_some(client)
+            if not more:
+                break
+            first += more
+        if not first.startswith(_TLS_HELLO):
+            self.reject("protocol", "a tunnel must carry TLS; the host cannot count requests in it")
+            return
+        sent[client] += len(first)
+        if sent[client] > MAX_UPLOAD_BYTES:
+            self._cut(f"tunnel over {MAX_UPLOAD_BYTES} bytes cut short")
+            return
+        self._count(len(first), 0)
+        upstream.settimeout(HEAD_TIMEOUT_S)
+        upstream.sendall(first)
         idle_since = time.monotonic()
         with selectors.DefaultSelector() as selector:
             selector.register(client, selectors.EVENT_READ)
