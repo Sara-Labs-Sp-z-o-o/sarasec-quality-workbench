@@ -159,8 +159,10 @@ class WorkbenchApp(App[None]):
             self.action_run()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        profile = self.query_one("#profile", Select)
-        run_button = self.query_one("#run-target", Button)
+        profile = next(iter(self.query("#profile").results(Select)), None)
+        run_button = next(iter(self.query("#run-target").results(Button)), None)
+        if profile is None or run_button is None:
+            return False if action in ("focus_run", "focus_profile") else True
         if action == "focus_run":
             return self.focused is profile and not profile.expanded and not run_button.disabled
         if action == "focus_profile":
