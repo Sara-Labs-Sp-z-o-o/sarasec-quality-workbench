@@ -486,6 +486,7 @@ def test_a_tunnel_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     assert any("tunnel over 4 bytes" in n for n in broker.report().notes)
 
 
+@posix_only  # Windows does not wake a blocked recv on shutdown; the broker never runs there
 def test_closing_the_broker_cuts_connections_that_are_still_open() -> None:
     release = threading.Event()
 
