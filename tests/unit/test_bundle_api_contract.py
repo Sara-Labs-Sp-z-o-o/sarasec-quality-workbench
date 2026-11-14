@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -12,17 +11,15 @@ import api_contract_check
 import pytest
 from _bundle import CheckError
 from api_support import Api, serve
-from bundle_support import SECURITY_ID, fake_tool, module_of, run_key
+from bundle_support import NO_SANDBOX, SECURITY_ID, fake_tool, module_of, needs_sandbox, run_key
 
 from sarasec.core.planner import Context
 from sarasec.findings.models import ModuleStatus, RunRecord
 
-POSIX = pytest.mark.skipif(
-    sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
-)
+POSIX = needs_sandbox
 REAL = pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("schemathesis") is None,
-    reason="needs the schemathesis CLI",
+    NO_SANDBOX or shutil.which("schemathesis") is None,
+    reason="needs the schemathesis CLI and the OS sandbox",
 )
 KEY = "security.api_contract"
 AUTH = ["Authorization: Bearer alice-token"]

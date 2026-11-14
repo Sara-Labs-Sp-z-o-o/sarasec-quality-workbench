@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+
+from sarasec.core.egress import EgressBroker
 
 TOKENS = {"Bearer alice-token": "alice", "Bearer bob-token": "bob", "Bearer admin-token": "admin"}
 ORDERS = {1: "alice", 2: "bob"}
@@ -99,3 +102,24 @@ def serve(vulnerable: bool = False) -> Iterator[Api]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@contextmanager
+def proxy_for(broker: EgressBroker) -> Iterator[str]:
+    """A loopback proxy in front of ``broker``, standing in for the sandbox relay in unit tests."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def accept() -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=broker.serve, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        listener.close()
+        broker.close()

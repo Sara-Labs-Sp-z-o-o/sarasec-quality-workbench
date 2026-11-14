@@ -8,8 +8,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from sarasec.config.schema import Manifest
-from sarasec.core.executor import CommandPolicy
+from sarasec.core.executor import CommandPolicy, sandbox_available
 from sarasec.core.planner import Context, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store
@@ -25,6 +27,10 @@ PLUGIN_ID = "org.sarasec.quality"
 SECURITY_ID = "org.sarasec.security"
 PLUGINS = {"quality": PLUGIN_ID, "security": SECURITY_ID}
 CLOCK = lambda: "2026-01-01T00:00:00+00:00"  # noqa: E731
+
+
+NO_SANDBOX = sys.platform == "win32" or not sandbox_available()
+needs_sandbox = pytest.mark.skipif(NO_SANDBOX, reason="network checks need the OS sandbox")
 
 
 def registry_with_bundle(tmp_path: Path) -> PluginRegistry:
@@ -90,7 +96,8 @@ def run_key(
     search = search_path or os.environ.get("PATH", os.defpath)
     if bin_dir is not None and search_path is None:
         search = f"{bin_dir}{os.pathsep}{search}"
-    policy = CommandPolicy(frozenset(), search_path=search, sandbox=False)
+    # Network checks run only inside the sandbox: the host's egress broker is the sole way out.
+    policy = CommandPolicy(frozenset(), search_path=search, sandbox=dynamic is not None)
     return execute_plan(
         plan, m, repo, merged_adapters({}, plan, m, registry), policy=policy, clock=CLOCK
     )
