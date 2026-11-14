@@ -178,6 +178,7 @@ class RunScreen(Screen[None]):
         self.finished = False
         self.preparing = False
         self.ready = False
+        self._back_pending = False
         self.head_default = ""
         self.head_manually_edited = False
         self.record: RunRecord | None = None
@@ -593,7 +594,12 @@ class RunScreen(Screen[None]):
         if not self.is_mounted:
             # Closing a screen whose widgets are still mounting leaves them half-built and
             # makes Textual's own Select fail. Go back once the screen has finished mounting.
-            self.call_later(self.action_back)
+            if not self._back_pending:
+                self._back_pending = True
+                self.call_later(self.action_back)
+            return
+        self._back_pending = False
+        if self.app.screen is not self:
             return
         if self.preparing:
             self.query_one("#run-status", Static).update(

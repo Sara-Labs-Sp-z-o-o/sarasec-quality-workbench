@@ -980,6 +980,25 @@ async def test_leaving_the_run_screen_before_it_has_mounted_is_safe(tmp_path: Pa
         assert not isinstance(app.screen, RunScreen)
 
 
+async def test_leaving_twice_before_the_run_screen_has_mounted_pops_it_once(
+    tmp_path: Path,
+) -> None:
+    from sarasec.tui.run import RunScreen
+
+    app = _demo_app(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter")
+        main = app.screen
+        app.action_run()
+        screen = app.screen
+        assert isinstance(screen, RunScreen) and not screen.is_mounted
+        screen.action_back()
+        screen.action_back()
+        await _until(pilot, lambda: not isinstance(app.screen, RunScreen), "the screen to close")
+        await pilot.pause()
+        assert app.screen is main
+
+
 async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
