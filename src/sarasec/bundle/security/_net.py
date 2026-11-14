@@ -20,19 +20,22 @@ trusted to follow these rules itself.
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hmac
 import http.client
 import http.server
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import _bundle
 from _bundle import CheckError
@@ -40,6 +43,7 @@ from _bundle import CheckError
 GRANT_VARIABLE = "SARASEC_NETWORK_GRANT"
 PROXY_VARIABLE = "SARASEC_EGRESS_PROXY"
 LOCAL_PORT_VARIABLE = "SARASEC_EGRESS_LOCAL_PORT"
+LOCAL_USER = "sarasec"
 ENVIRONMENT_HEADER = "X-Sarasec-Environment"
 EGRESS_HEADER = "X-Sarasec-Egress"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -289,15 +293,17 @@ class Guard:
         self, path: str, headers: dict[str, str]
     ) -> tuple[http.client.HTTPConnection, str]:
         """A connection to the host's egress proxy and the request target to send over it."""
-        host, port = self.proxy
+        host, port, login = self.proxy
         endpoint = self.endpoint
         if endpoint.scheme == "https":
             tls = http.client.HTTPSConnection(
                 host, port, timeout=REQUEST_TIMEOUT_S, context=ssl.create_default_context()
             )
-            tls.set_tunnel(endpoint.host, endpoint.port, {ENVIRONMENT_HEADER: self.environment})
+            tunnel = {ENVIRONMENT_HEADER: self.environment, **login}
+            tls.set_tunnel(endpoint.host, endpoint.port, tunnel)
             return tls, endpoint.prefix + path
         headers[ENVIRONMENT_HEADER] = self.environment
+        headers.update(login)
         plain = http.client.HTTPConnection(host, port, timeout=REQUEST_TIMEOUT_S)
         return plain, f"http://{endpoint.hostport}{endpoint.prefix}{path}"
 
@@ -360,7 +366,8 @@ class Guard:
         return f"; {self.dropped_headers} header(s) with control characters were not sent"
 
 
-def _proxy_address(url: str | None) -> tuple[str, int]:
+def _proxy_address(url: str | None) -> tuple[str, int, dict[str, str]]:
+    """Host, port and the login header of the egress proxy (empty when it has no login)."""
     if not url:
         raise Refused(
             "the host provided no egress proxy; a network check runs only under the host's "
@@ -373,7 +380,14 @@ def _proxy_address(url: str | None) -> tuple[str, int]:
         raise Refused("the egress proxy address is malformed") from exc
     if parts.scheme != "http" or not host or not port:
         raise Refused("the egress proxy address is malformed")
-    return host, port
+    return host, port, _login(parts.username, parts.password)
+
+
+def _login(user: str | None, password: str | None) -> dict[str, str]:
+    if user is None:
+        return {}
+    secret = f"{unquote(user)}:{unquote(password or '')}".encode()
+    return {"Proxy-Authorization": "Basic " + base64.b64encode(secret).decode()}
 
 
 class Proxy:
@@ -381,7 +395,8 @@ class Proxy:
 
     def __init__(self, guard: Guard) -> None:
         self.guard = guard
-        handler = _handler(guard)
+        self._secret = secrets.token_urlsafe(24)  # other local processes can reach the port
+        handler = _handler(guard, self._secret)
         try:
             wanted = int(os.environ.get(LOCAL_PORT_VARIABLE) or 0)
             self._server = http.server.ThreadingHTTPServer(("127.0.0.1", wanted), handler)
@@ -392,7 +407,7 @@ class Proxy:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self._server.server_address[1]}"
+        return f"http://{LOCAL_USER}:{self._secret}@127.0.0.1:{self._server.server_address[1]}"
 
     def __enter__(self) -> Proxy:
         self._thread.start()
@@ -403,7 +418,9 @@ class Proxy:
         self._server.server_close()
 
 
-def _handler(guard: Guard) -> type[http.server.BaseHTTPRequestHandler]:
+def _handler(guard: Guard, secret: str) -> type[http.server.BaseHTTPRequestHandler]:
+    wanted = _login(LOCAL_USER, secret)["Proxy-Authorization"].encode()
+
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
@@ -432,6 +449,9 @@ def _handler(guard: Guard) -> type[http.server.BaseHTTPRequestHandler]:
                 self.connection.shutdown(socket.SHUT_RDWR)
 
         def _forward(self) -> None:
+            given = self.headers.get("Proxy-Authorization", "").encode("latin-1", "replace")
+            if not hmac.compare_digest(given, wanted):
+                return self._abort()  # not the API tool: it carries the secret in its proxy URL
             parts = urlsplit(self.path)
             endpoint = guard.endpoint
             if (

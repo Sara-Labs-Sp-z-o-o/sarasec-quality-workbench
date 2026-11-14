@@ -218,12 +218,14 @@ def test_headers_with_control_characters_are_dropped_not_sent() -> None:
         assert "not sent" in g.altered() and g.gaps() == []
 
 
-def proxy_request(proxy: _net.Proxy, method: str, target: str, body: bytes = b"") -> int | str:
+def proxy_request(
+    proxy: _net.Proxy, method: str, target: str, body: bytes = b"", login: bool = True
+) -> int | str:
     """The status the proxy answered with, or "dropped" when it closed the connection."""
-    host, port = proxy.url.removeprefix("http://").split(":")
-    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    host, port, auth = _net._proxy_address(proxy.url)
+    conn = http.client.HTTPConnection(host, port, timeout=5)
     try:
-        conn.request(method, target, body=body or None)
+        conn.request(method, target, body=body or None, headers=auth if login else {})
         return conn.getresponse().status
     except (http.client.HTTPException, OSError):
         return "dropped"
@@ -239,6 +241,14 @@ def test_the_proxy_forwards_only_to_the_target() -> None:
             assert proxy_request(proxy, "CONNECT", f"127.0.0.1:{elsewhere.port}") == "dropped"
         assert elsewhere.seen == []
         assert proxy.guard.strays == 2 and any("refused a request" in n for n in proxy.guard.notes)
+
+
+def test_the_proxy_drops_clients_without_its_secret() -> None:
+    """On macOS the proxy listens on the host's loopback, where any local process can connect."""
+    with serve() as api, guarded(api) as g, _net.Proxy(g) as proxy:
+        assert proxy_request(proxy, "GET", f"{api.url}/health", login=False) == "dropped"
+        assert api.seen == [] and g.sent == 0
+        assert proxy_request(proxy, "GET", f"{api.url}/health") == 200
 
 
 def test_the_proxy_refuses_methods_the_check_does_not_allow() -> None:
