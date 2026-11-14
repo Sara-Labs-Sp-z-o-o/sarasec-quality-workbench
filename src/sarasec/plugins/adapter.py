@@ -234,9 +234,9 @@ class PluginCheckAdapter:
             reasons.append(
                 f"finding limit of {MAX_FINDINGS} reached; findings beyond it may be missing"
             )
-        violation = result.egress.violation() if result.egress is not None else None
-        if violation:  # the host refused traffic the plugin should never have attempted
-            reasons.append(violation)
+        gaps = result.egress.gaps() if result.egress is not None else None
+        if gaps:  # traffic the host refused or cut: whatever the plugin says, it is incomplete
+            reasons.append(gaps)
         return AdapterResult(
             findings=tuple(RawFinding(**f.model_dump()) for f in parsed.findings),
             incomplete_reason="; ".join(reasons) or None,

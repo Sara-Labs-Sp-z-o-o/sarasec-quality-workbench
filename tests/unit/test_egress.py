@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import resource
 import socket
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -34,9 +38,10 @@ def talk(broker: EgressBroker, raw: bytes, *, half_close: bool = True) -> bytes:
     thread = threading.Thread(target=broker.serve, args=(server,), daemon=True)
     thread.start()
     client.settimeout(10)
-    client.sendall(raw)
-    if half_close:
-        client.shutdown(socket.SHUT_WR)
+    with contextlib.suppress(OSError):  # the broker may answer and hang up before we finish
+        client.sendall(raw)
+        if half_close:
+            client.shutdown(socket.SHUT_WR)
     chunks = []
     try:
         while data := client.recv(65536):
@@ -86,6 +91,8 @@ def broker_for(api: Api, **over: Any) -> Iterator[EgressBroker]:
         ("fd00:ec2::254", "isolated_test", True),
         ("fe80::1", "isolated_test", True),
         ("0.0.0.0", "isolated_test", True),
+        ("0.1.2.3", "isolated_test", True),
+        ("fec0::1", "staging", True),
         ("224.0.0.1", "isolated_test", True),
         ("::ffff:169.254.169.254", "isolated_test", True),
         ("::ffff:127.0.0.1", "isolated_test", False),
@@ -215,7 +222,7 @@ def test_an_unlisted_host_or_port_is_refused_without_any_traffic() -> None:
         assert elsewhere.seen == [] and api.seen == []
         report = broker.report()
         assert report.refused == 3 and report.requests == 0
-        assert report.violation() is not None and "not_listed" in report.violation()  # type: ignore[operator]
+        assert report.gaps() is not None and "not_listed" in report.gaps()  # type: ignore[operator]
 
 
 @pytest.mark.parametrize(
@@ -289,6 +296,7 @@ def test_a_response_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     with serve() as api, broker_for(api) as broker:
         reply = talk(broker, get("/health", api.authority))
         assert len(reply) < 200 and any("over 10 bytes" in n for n in broker.report().notes)
+        assert broker.report().truncated == 1 and "cut short" in (broker.report().gaps() or "")
 
 
 def test_the_request_budget_ends_the_run() -> None:
@@ -491,12 +499,14 @@ def test_closing_the_broker_cuts_connections_that_are_still_open() -> None:
 
 def test_the_report_names_what_to_surface() -> None:
     clean = EgressReport(2, 0, 10, 20, (), None)
-    assert clean.violation() is None
-    dirty = EgressReport(2, 3, 0, 0, ("address: x",), None)
+    assert clean.gaps() is None
+    dirty = EgressReport(2, 3, 0, 0, ("address: x",), None, outside=3)
     assert (
-        dirty.violation()
-        == "3 connection(s) outside the network grant were refused; first: address: x"
+        dirty.gaps() == "3 connection(s) outside the network grant were refused; first: address: x"
     )
+    assert EgressReport(1, 1, 0, 0, (), None).gaps() is None, "a malformed request is no gap"
+    assert "budget" in (EgressReport(1, 1, 0, 0, (), "request budget of 1 reached").gaps() or "")
+    assert "cut short" in (EgressReport(1, 0, 0, 0, (), None, truncated=2).gaps() or "")
 
 
 def test_a_server_serves_connections_handed_over_a_socket_pair() -> None:
@@ -519,3 +529,183 @@ def test_a_server_serves_connections_handed_over_a_socket_pair() -> None:
         report = server.close()
         control.detach()
         assert report.requests == 1
+
+
+def hand_over(server: egress.EgressServer, raw: bytes) -> socket.socket:
+    """Give the server a new connection the way the sandbox's relay does; return the client end."""
+    client, theirs = socket.socketpair()
+    control = socket.socket(fileno=os.dup(server.child_fd))
+    try:
+        socket.send_fds(control, [b"c"], [theirs.fileno()])
+    finally:
+        theirs.close()
+        control.close()
+    client.settimeout(10)
+    client.sendall(raw)
+    return client
+
+
+def test_every_request_must_carry_the_runs_secret_when_there_is_one() -> None:
+    import base64
+
+    good = "Proxy-Authorization: Basic " + base64.b64encode(b"sarasec:s3cret").decode()
+    bad = "Proxy-Authorization: Basic " + base64.b64encode(b"sarasec:guess").decode()
+    with serve() as api:
+        broker = EgressBroker(grant(api.authority), token="s3cret")
+        for extra in ((), (bad,)):
+            reply = talk(broker, get("/health", api.authority, *extra))
+            assert status(reply) == 407 and b"Proxy-Authenticate" in reply
+        assert api.seen == []
+        report = broker.report()  # a stranger costs the run nothing and is not its violation
+        assert (report.requests, report.refused, report.gaps()) == (0, 0, None)
+        assert status(talk(broker, get("/health", api.authority, good))) == 200
+        assert api.seen == [("GET", "/health", None)]
+
+
+def test_a_connection_that_closes_without_a_request_is_not_counted() -> None:
+    with serve() as api, broker_for(api) as broker:
+        assert talk(broker, b"") == b""
+        assert broker.report().refused == 0
+
+
+def test_only_leaving_the_grant_counts_as_a_gap_not_a_malformed_request() -> None:
+    with serve() as api, broker_for(api) as broker:
+        assert status(talk(broker, b"NOT HTTP\r\n\r\n")) == 400
+        assert broker.report().refused == 1 and broker.report().gaps() is None
+        talk(broker, get("/health", "127.0.0.1:1"))
+        assert "outside the network grant" in (broker.report().gaps() or "")
+
+
+def test_a_failure_inside_the_broker_ends_that_connection_not_the_run() -> None:
+    with serve() as api:
+
+        def broken(_host: str, _port: int) -> list[str]:
+            raise ValueError("resolver bug")
+
+        broker = EgressBroker(grant(api.authority), resolver=broken)
+        assert status(talk(broker, get("/health", api.authority))) == 502
+        assert broker.report().truncated == 1
+        assert status(talk(broker, get("/health", api.authority))) == 502  # still serving
+
+
+def test_a_server_that_never_started_can_be_closed() -> None:
+    with serve() as api, broker_for(api) as broker:
+        server = egress.EgressServer(broker)
+        assert server.close().requests == 0
+        assert server.close().requests == 0
+
+
+def test_a_descriptor_that_is_not_a_socket_does_not_stop_the_server() -> None:
+    with serve() as api, broker_for(api) as broker:
+        server = egress.EgressServer(broker)
+        server.start()
+        read_end, write_end = os.pipe()
+        control = socket.socket(fileno=os.dup(server.child_fd))
+        socket.send_fds(control, [b"c"], [read_end])
+        control.close()
+        os.close(read_end)
+        os.close(write_end)
+        client = hand_over(server, get("/health", api.authority))
+        data = b""
+        while chunk := client.recv(65536):
+            data += chunk
+        assert status(data) == 200
+        client.close()
+        report = server.close()
+        assert report.requests == 1 and report.refused == 1
+
+
+def test_descriptors_above_the_select_limit_are_served() -> None:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = 1400
+    if hard != resource.RLIM_INFINITY and hard < wanted:
+        pytest.skip("cannot raise the open file limit")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, wanted + 200), hard))
+    held: list[int] = []
+    try:
+        while len(held) < wanted - 2:
+            held.append(os.dup(0))
+        with serve() as api, broker_for(api) as broker:
+            reply = talk(broker, get("/health", api.authority))
+        assert status(reply) == 200 and b'"status": "ok"' in reply
+        assert broker.report().truncated == 0
+    finally:
+        for fd in held:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def test_closing_does_not_wait_for_connections_stuck_in_the_resolver() -> None:
+    release = threading.Event()
+    with serve() as api:
+
+        def stuck(_host: str, _port: int) -> list[str]:
+            release.wait(10)
+            return ["127.0.0.1"]
+
+        broker = EgressBroker(grant(api.authority, max_concurrency=8), resolver=stuck)
+        server = egress.EgressServer(broker)
+        server.start()
+        clients = [hand_over(server, get("/health", api.authority)) for _ in range(8)]
+        time.sleep(0.5)
+        started = time.monotonic()
+        server.close()
+        elapsed = time.monotonic() - started
+        release.set()
+        for client in clients:
+            client.close()
+        assert elapsed < egress.CLOSE_GRACE_S + 1.5
+
+
+def test_the_server_forgets_finished_connections() -> None:
+    with serve() as api, broker_for(api) as broker:
+        server = egress.EgressServer(broker)
+        server.start()
+        for _ in range(5):
+            client = hand_over(server, b"")
+            client.close()
+        deadline = time.monotonic() + 5
+        while server._threads and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not server._threads
+        server.close()
+
+
+def _echo_upstream() -> tuple[socket.socket, int]:
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+
+    def serve_echo() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            while data := conn.recv(1024):
+                conn.sendall(data.upper())
+
+    threading.Thread(target=serve_echo, daemon=True).start()
+    return srv, srv.getsockname()[1]
+
+
+def test_bytes_sent_right_behind_a_connect_reach_the_destination() -> None:
+    srv, port = _echo_upstream()
+    broker = EgressBroker(grant(f"127.0.0.1:{port}"))
+    reply = talk(broker, f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\nhello".encode())
+    srv.close()
+    assert reply.startswith(b"HTTP/1.1 200") and reply.endswith(b"HELLO")
+
+
+def test_a_client_that_finishes_sending_still_gets_the_answer() -> None:
+    srv, port = _echo_upstream()
+    broker = EgressBroker(grant(f"127.0.0.1:{port}"))
+    client, server = socket.socketpair()
+    thread = threading.Thread(target=broker.serve, args=(server,), daemon=True)
+    thread.start()
+    client.settimeout(10)
+    client.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+    assert client.recv(1024).startswith(b"HTTP/1.1 200")
+    client.sendall(b"hello")
+    client.shutdown(socket.SHUT_WR)  # half-close: the answer must still come
+    assert client.recv(1024) == b"HELLO"
+    client.close()
+    thread.join(timeout=10)
+    srv.close()

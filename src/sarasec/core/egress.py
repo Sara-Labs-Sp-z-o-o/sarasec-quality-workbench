@@ -12,9 +12,15 @@ for every connection, however the plugin behaves:
   allows (``isolated_test``: loopback or private; ``staging``: public; never link-local, cloud
   metadata, multicast, unspecified or tunnel addresses), and the connection goes to the checked
   address, so a name that changes its answer cannot move a request elsewhere;
-* the request count, the run time, the concurrency and the bytes moved are budgeted, request
-  heads and bodies are bounded, redirects are never followed (a redirect target is just another
+* the request count, the run time and the concurrency are budgeted, request heads and bodies
+  and every transfer are capped, redirects are never followed (a redirect target is just another
   connection that has to pass these checks) and nothing is sent upstream before the checks passed.
+
+A ``CONNECT`` tunnel carries whatever the plugin speaks to a listed host and port, so list only
+endpoints the plugin may talk to in any protocol. On macOS the relay has to listen on the host's
+loopback, where another local process could reach it, so every request must carry the run's
+secret (``Proxy-Authorization``, handed to the plugin in ``SARASEC_EGRESS_PROXY``); a request
+without it is dropped and costs the run nothing.
 
 A refusal answers with a status line that starts with the reason code (``403 not_listed: ...``)
 and ``X-Sarasec-Egress: refused``. The plugin cannot talk its way past the broker: it has no other
@@ -23,10 +29,14 @@ route out (see :func:`sarasec.core.executor.run_command`).
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import errno
+import hmac
 import ipaddress
+import os
 import re
-import select
+import selectors
 import socket
 import threading
 import time
@@ -38,6 +48,8 @@ from sarasec.core.netgrant import NetworkGrant
 
 PROXY_VARIABLE = "SARASEC_EGRESS_PROXY"
 LOCAL_PORT_VARIABLE = "SARASEC_EGRESS_LOCAL_PORT"
+TOKEN_VARIABLE = "SARASEC_EGRESS_TOKEN"
+PROXY_USER = "sarasec"
 ENVIRONMENT_HEADER = "x-sarasec-environment"
 ENVIRONMENTS = ("isolated_test", "staging")
 MAX_HEAD_BYTES = 16 * 1024
@@ -48,6 +60,8 @@ CONNECT_TIMEOUT_S = 10.0
 IDLE_TIMEOUT_S = 30.0
 MAX_SESSIONS = 64
 MAX_NOTES = 5
+CLOSE_GRACE_S = 2.0
+_OUTSIDE = frozenset({"not_listed", "address", "environment", "limit"})
 _CHUNK = 65536
 _DEFAULT_PORTS = (80, 443)
 _CONTROL_PLANE = frozenset(
@@ -57,6 +71,13 @@ _CONTROL_PLANE = frozenset(
         "168.63.129.16",  # Azure wireserver
         "100.100.100.200",  # Alibaba Cloud metadata
         "192.0.0.192",  # Oracle Cloud metadata
+    )
+)
+_NEVER = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "0.0.0.0/8",  # "this network"
+        "fec0::/10",  # deprecated site-local space
     )
 )
 _HOP_BY_HOP = frozenset(
@@ -93,6 +114,14 @@ class UpstreamError(Exception):
     """The destination was allowed but could not be reached."""
 
 
+class Unauthorized(Exception):
+    """A request without the run's secret: not the run's own plugin, so it is not counted."""
+
+
+class _Idle(Exception):
+    """A connection that closed before sending anything; there is nothing to answer or count."""
+
+
 @dataclass(frozen=True)
 class EgressReport:
     """What the broker did for one run."""
@@ -103,13 +132,22 @@ class EgressReport:
     bytes_down: int
     notes: tuple[str, ...]
     stopped: str | None
+    outside: int = 0  # refusals for leaving the grant: not listed, bad address, environment, caps
+    truncated: int = 0  # responses or requests that were cut short or lost
 
-    def violation(self) -> str | None:
-        """Why the run counts as having tried to leave the grant, or None."""
-        if not self.refused:
-            return None
-        first = f"; first: {self.notes[0]}" if self.notes else ""
-        return f"{self.refused} connection(s) outside the network grant were refused{first}"
+    def gaps(self) -> str | None:
+        """Why the run cannot count as complete (it left the grant, hit a budget or lost data)."""
+        parts = []
+        if self.outside:
+            first = f"; first: {self.notes[0]}" if self.notes else ""
+            parts.append(
+                f"{self.outside} connection(s) outside the network grant were refused{first}"
+            )
+        if self.stopped:
+            parts.append(f"the host stopped further traffic: {self.stopped}")
+        if self.truncated:
+            parts.append(f"{self.truncated} response(s) or request(s) were cut short by the host")
+        return "; ".join(parts) or None
 
 
 def address_refusal(address: str, environment: str) -> str | None:
@@ -124,7 +162,7 @@ def address_refusal(address: str, environment: str) -> str | None:
         embedded = ip.ipv4_mapped or ip.sixtofour
         if embedded is not None:  # judged as the IPv4 address it carries
             ip = embedded
-    if (
+    if any(ip in net for net in _NEVER if net.version == ip.version) or (
         ip.is_unspecified
         or ip.is_multicast
         or ip.is_link_local
@@ -205,7 +243,9 @@ def _read_request(client: socket.socket) -> _Request:
         except (TimeoutError, OSError) as exc:
             raise Refusal("bad_request", "request head not received") from exc
         if not data:
-            raise Refusal("bad_request", "connection closed before a request")
+            if not buffer:
+                raise _Idle
+            raise Refusal("bad_request", "connection closed inside a request")
         buffer += data
     head, _, leftover = buffer.partition(b"\r\n\r\n")
     if len(head) > MAX_HEAD_BYTES:
@@ -296,10 +336,12 @@ class EgressBroker:
         self,
         grant: NetworkGrant,
         *,
+        token: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         resolver: Callable[[str, int], list[str]] = resolve,
     ) -> None:
         self.grant = grant
+        self.token = token  # when set, every request must carry it (see the module docstring)
         self._clock = clock
         self._resolver = resolver
         self._lock = threading.Lock()
@@ -307,6 +349,8 @@ class EgressBroker:
         self._deadline = clock() + grant.max_duration_seconds
         self._admitted = 0
         self._refused = 0
+        self._outside = 0
+        self._truncated = 0
         self._up = 0
         self._down = 0
         self._stopped: str | None = None
@@ -323,17 +367,22 @@ class EgressBroker:
                 self._down,
                 tuple(self._notes),
                 self._stopped,
+                self._outside,
+                self._truncated,
             )
 
     def close(self) -> None:
-        """Cut every connection that is still open."""
+        """Cut every connection that is still open.
+
+        Sockets are only shut down here, never closed: the thread that owns one closes it, and
+        closing it under a waiting selector can swallow the wake-up (epoll forgets a closed fd).
+        """
         with self._lock:
             self._closed = True
             sockets = list(self._open)
         for sock in sockets:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
-            sock.close()
 
     def _track(self, sock: socket.socket) -> None:
         with self._lock:
@@ -372,35 +421,74 @@ class EgressBroker:
 
     def serve(self, client: socket.socket) -> None:
         """Handle one connection from the sandbox: one proxied request or one tunnel."""
-        self._track(client)
+        try:
+            self._track(client)
+        except UpstreamError:
+            return  # the run has ended; _track closed the connection
         try:
             try:
                 self._serve(client)
+            except _Idle:
+                pass
+            except Unauthorized:
+                self._reply(client, 407, "proxy authentication required", authenticate=True)
             except Refusal as refusal:
                 self._refuse(client, refusal)
             except UpstreamError as exc:
                 self._reply(client, 502, f"upstream: {exc}", marker="unreachable")
         except OSError:
             pass
+        except Exception as exc:  # noqa: BLE001 - one broken connection must not end the run
+            self._cut(f"internal error: {type(exc).__name__}")
+            with contextlib.suppress(OSError):
+                self._reply(client, 502, "upstream: internal error", marker="unreachable")
         finally:
             self._untrack(client)
             client.close()
 
-    def _refuse(self, client: socket.socket, refusal: Refusal) -> None:
+    def reject(self, code: str, detail: str) -> None:
+        """Count a connection that was dropped before it could be served."""
         with self._lock:
             self._refused += 1
-        self._note(f"{refusal.code}: {refusal.detail}")
+            if code in _OUTSIDE:
+                self._outside += 1
+        self._note(f"{code}: {detail}")
+
+    def _refuse(self, client: socket.socket, refusal: Refusal) -> None:
+        self.reject(refusal.code, refusal.detail)
         status = {"busy": 503, "bad_request": 400}.get(refusal.code, 403)
         self._reply(client, status, f"{refusal.code}: {refusal.detail}", marker="refused")
 
+    def _cut(self, note: str) -> None:
+        """Data was lost or cut short on the way: the run cannot count as complete."""
+        with self._lock:
+            self._truncated += 1
+        self._note(note)
+
+    def _authenticate(self, request: _Request) -> None:
+        if self.token is None:
+            return
+        wanted = base64.b64encode(f"{PROXY_USER}:{self.token}".encode()).decode()
+        given = request.header("proxy-authorization") or ""
+        if not hmac.compare_digest(given.encode("latin-1"), f"Basic {wanted}".encode()):
+            raise Unauthorized
+
     def _reply(
-        self, client: socket.socket, status: int, reason: str, *, marker: str | None = None
+        self,
+        client: socket.socket,
+        status: int,
+        reason: str,
+        *,
+        marker: str | None = None,
+        authenticate: bool = False,
     ) -> None:
         phrase = _printable(reason, 200)
         body = (phrase + "\n").encode("ascii")
         head = f"HTTP/1.1 {status} {phrase}\r\n"
         if marker:
             head += f"X-Sarasec-Egress: {marker}\r\n"
+        if authenticate:
+            head += 'Proxy-Authenticate: Basic realm="sarasec"\r\n'
         head += (
             f"Content-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
         )
@@ -409,6 +497,7 @@ class EgressBroker:
 
     def _serve(self, client: socket.socket) -> None:
         request = _read_request(client)
+        self._authenticate(request)
         target = _parse_target(request)
         environments = self._environments(request)
         if not is_listed(target.host, target.port, self.grant.hosts):
@@ -422,7 +511,7 @@ class EgressBroker:
             self._track_upstream(upstream)
             try:
                 if target.tunnel:
-                    self._tunnel(client, upstream)
+                    self._tunnel(client, upstream, request.leftover)
                 else:
                     body = self._read_body(client, request.leftover, length)
                     upstream.sendall(_forward_head(request, target, length) + body)
@@ -461,11 +550,36 @@ class EgressBroker:
                     "address", f"{_printable(target.host, 60)} resolves to {address}, which {why}"
                 )
         for address in addresses:
-            try:
-                return socket.create_connection((address, target.port), CONNECT_TIMEOUT_S)
-            except OSError:
-                continue
+            with contextlib.suppress(OSError):
+                return self._dial(address, target.port)
         raise UpstreamError("cannot connect to any address of the target")
+
+    def _dial(self, address: str, port: int) -> socket.socket:
+        """Connect without blocking for good, so ending the run can interrupt a slow connect."""
+        sock = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET)
+        self._track(sock)  # raises (and closes) once the run has ended
+        try:
+            sock.setblocking(False)
+            code = sock.connect_ex((address, port))
+            if code not in (0, errno.EINPROGRESS, errno.EWOULDBLOCK):
+                raise OSError(code, os.strerror(code))
+            deadline = time.monotonic() + CONNECT_TIMEOUT_S
+            with selectors.DefaultSelector() as selector:
+                selector.register(sock, selectors.EVENT_WRITE)
+                while code:
+                    if self._closed or time.monotonic() > deadline:
+                        raise OSError(errno.ETIMEDOUT, "connect interrupted")
+                    if selector.select(0.25):
+                        code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                        if code:
+                            raise OSError(code, os.strerror(code))
+                        break
+            sock.setblocking(True)
+        except OSError:
+            self._untrack(sock)
+            sock.close()
+            raise
+        return sock
 
     def _read_body(self, client: socket.socket, leftover: bytes, length: int) -> bytes:
         body = leftover[:length]
@@ -482,64 +596,86 @@ class EgressBroker:
 
     def _relay_response(self, upstream: socket.socket, client: socket.socket) -> None:
         total = 0
-        while not self._run_over():
-            ready, _, _ = select.select([upstream], [], [], IDLE_TIMEOUT_S)
-            if not ready:
-                self._note("upstream went silent; connection closed")
-                return
-            data = upstream.recv(_CHUNK)
-            if not data:
-                return
-            total += len(data)
-            if total > MAX_DOWNLOAD_BYTES:
-                self._note(f"response over {MAX_DOWNLOAD_BYTES} bytes; connection closed")
-                return
-            self._count(0, len(data))
-            client.settimeout(HEAD_TIMEOUT_S)
-            client.sendall(data)
-        self._note("time budget reached during a response; connection closed")
+        with selectors.DefaultSelector() as selector:
+            selector.register(upstream, selectors.EVENT_READ)
+            while not self._run_over():
+                if not selector.select(IDLE_TIMEOUT_S):
+                    self._cut("upstream went silent; response cut short")
+                    return
+                data = upstream.recv(_CHUNK)
+                if not data:
+                    return
+                total += len(data)
+                if total > MAX_DOWNLOAD_BYTES:
+                    self._cut(f"response over {MAX_DOWNLOAD_BYTES} bytes cut short")
+                    return
+                self._count(0, len(data))
+                client.settimeout(HEAD_TIMEOUT_S)
+                client.sendall(data)
+        self._cut("time budget reached during a response; response cut short")
 
-    def _tunnel(self, client: socket.socket, upstream: socket.socket) -> None:
+    def _tunnel(self, client: socket.socket, upstream: socket.socket, leftover: bytes) -> None:
         client.settimeout(HEAD_TIMEOUT_S)
         client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         sent = {client: 0, upstream: 0}
         other = {client: upstream, upstream: client}
+        if leftover:  # bytes the client sent right behind the CONNECT
+            sent[client] += len(leftover)
+            if sent[client] > MAX_UPLOAD_BYTES:
+                self._cut(f"tunnel over {MAX_UPLOAD_BYTES} bytes cut short")
+                return
+            self._count(len(leftover), 0)
+            upstream.settimeout(HEAD_TIMEOUT_S)
+            upstream.sendall(leftover)
         idle_since = time.monotonic()
-        while not self._run_over():
-            ready, _, _ = select.select([client, upstream], [], [], 1.0)
-            if not ready:
-                if time.monotonic() - idle_since > IDLE_TIMEOUT_S:
-                    return
-                continue
-            for sock in ready:
-                data = sock.recv(_CHUNK)
-                if not data:
-                    return
-                idle_since = time.monotonic()
-                limit = MAX_UPLOAD_BYTES if sock is client else MAX_DOWNLOAD_BYTES
-                sent[sock] += len(data)
-                if sent[sock] > limit:
-                    self._note(f"tunnel over {limit} bytes; connection closed")
-                    return
-                self._count(len(data) if sock is client else 0, 0 if sock is client else len(data))
-                other[sock].settimeout(HEAD_TIMEOUT_S)
-                other[sock].sendall(data)
-        self._note("time budget reached inside a tunnel; connection closed")
+        with selectors.DefaultSelector() as selector:
+            selector.register(client, selectors.EVENT_READ)
+            selector.register(upstream, selectors.EVENT_READ)
+            while selector.get_map() and not self._run_over():
+                events = selector.select(1.0)
+                if not events:
+                    if time.monotonic() - idle_since > IDLE_TIMEOUT_S:
+                        return  # an idle connection is not lost data
+                    continue
+                for key, _ in events:
+                    sock = key.fileobj
+                    assert isinstance(sock, socket.socket)
+                    data = sock.recv(_CHUNK)
+                    if not data:  # one side finished sending; the other may still answer
+                        selector.unregister(sock)
+                        with contextlib.suppress(OSError):
+                            other[sock].shutdown(socket.SHUT_WR)
+                        continue
+                    idle_since = time.monotonic()
+                    limit = MAX_UPLOAD_BYTES if sock is client else MAX_DOWNLOAD_BYTES
+                    sent[sock] += len(data)
+                    if sent[sock] > limit:
+                        self._cut(f"tunnel over {limit} bytes cut short")
+                        return
+                    self._count(
+                        len(data) if sock is client else 0, 0 if sock is client else len(data)
+                    )
+                    other[sock].settimeout(HEAD_TIMEOUT_S)
+                    other[sock].sendall(data)
+            if selector.get_map():
+                self._cut("time budget reached inside a tunnel; connection cut short")
 
 
 class EgressServer:
     """Serves the connections the sandbox's relay hands over a socket pair.
 
     The relay (see :mod:`sarasec.core.egress_relay`) sends one end of a fresh socket pair per
-    connection with ``SCM_RIGHTS``; this side runs the broker on the other end. Nothing listens
-    on the host, so nothing but the sandboxed run can reach the broker.
+    connection with ``SCM_RIGHTS``; this side runs the broker on the other end. The host listens
+    on nothing. On macOS the relay does listen on the host's loopback (the sandbox needs a port),
+    which is why the broker also demands the run's secret.
     """
 
     def __init__(self, broker: EgressBroker) -> None:
         self.broker = broker
         self._parent, self._child = socket.socketpair()
         self._sessions = threading.BoundedSemaphore(MAX_SESSIONS)
-        self._threads: list[threading.Thread] = []
+        self._lock = threading.Lock()
+        self._threads: set[threading.Thread] = set()
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
     @property
@@ -562,19 +698,33 @@ class EgressServer:
             if not message and not fds:
                 return
             for fd in fds:
-                sock = socket.socket(fileno=fd)
-                if not self._sessions.acquire(blocking=False):
-                    sock.close()
-                    continue
-                thread = threading.Thread(target=self._session, args=(sock,), daemon=True)
-                self._threads.append(thread)
-                thread.start()
+                try:
+                    self._accept(fd)
+                except Exception:  # noqa: BLE001 - one bad descriptor must not end the broker
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                    self.broker.reject(
+                        "bad_request", "a descriptor that is not a socket was passed"
+                    )
+
+    def _accept(self, fd: int) -> None:
+        sock = socket.socket(fileno=fd)
+        if not self._sessions.acquire(blocking=False):
+            sock.close()
+            self.broker.reject("busy", "too many concurrent connections")
+            return
+        thread = threading.Thread(target=self._session, args=(sock,), daemon=True)
+        with self._lock:
+            self._threads.add(thread)
+        thread.start()
 
     def _session(self, sock: socket.socket) -> None:
         try:
             self.broker.serve(sock)
         finally:
             self._sessions.release()
+            with self._lock:
+                self._threads.discard(threading.current_thread())
 
     def close(self) -> EgressReport:
         """Stop serving, cut open connections and return the report."""
@@ -583,7 +733,10 @@ class EgressServer:
         self._parent.close()
         self._child.close()
         self.broker.close()
-        self._thread.join(timeout=2.0)
-        for thread in list(self._threads):
-            thread.join(timeout=2.0)
+        with self._lock:
+            threads = [self._thread, *self._threads]
+        deadline = time.monotonic() + CLOSE_GRACE_S  # one grace period for all of them
+        for thread in threads:
+            if thread.ident is not None:  # a server that never started has nothing to join
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
         return self.broker.report()

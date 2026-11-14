@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -46,7 +47,7 @@ def udp(host, port):
     return lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", (host, port))
 def unix():
     sock = socket.socket(socket.AF_UNIX)
-    sock.connect("/var/run/docker.sock")
+    sock.connect(SOCKET)
 results = {
     "listed host, directly": attempt(tcp("127.0.0.1", LISTED)),
     "listed host over IPv6": attempt(tcp("::1", LISTED)),
@@ -62,7 +63,10 @@ print(json.dumps(results))
 
 VIA_PROXY = """
 import os, socket, urllib.request
+import base64, urllib.parse
 proxy = os.environ["SARASEC_EGRESS_PROXY"]
+_parts = urllib.parse.urlsplit(proxy)
+VIA_LOGIN = "Basic " + base64.b64encode(f"{_parts.username}:{_parts.password}".encode()).decode()
 def fetch(url, headers=None):
     request = urllib.request.Request(url, headers=headers or {})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy}))
@@ -109,7 +113,7 @@ def test_a_granted_destination_is_reachable_through_the_broker(tmp_path: Path) -
         assert api.seen == [("GET", "/health", None)]
     assert result.egress is not None
     assert result.egress.requests == 1 and result.egress.refused == 0
-    assert result.egress.violation() is None
+    assert result.egress.gaps() is None
 
 
 def test_an_unlisted_destination_is_refused_and_reported(tmp_path: Path) -> None:
@@ -119,13 +123,24 @@ def test_an_unlisted_destination_is_refused_and_reported(tmp_path: Path) -> None
         assert lines(result) == ["403"]
         assert elsewhere.seen == [] and api.seen == []
     assert result.egress is not None and result.egress.refused == 1
-    assert "not_listed" in (result.egress.violation() or "")
+    assert "not_listed" in (result.egress.gaps() or "")
 
 
 def test_nothing_else_is_reachable_not_even_the_granted_host_directly(tmp_path: Path) -> None:
-    with serve() as api, serve() as other:
-        code = ESCAPES.replace("LISTED", str(api.port)).replace("OTHER", str(other.port))
-        result = run(code, grant(api.authority), tmp_path)
+    with serve() as api, serve() as other, tempfile.TemporaryDirectory(dir="/tmp") as short:
+        path = Path(short) / "s.sock"  # a live listener, so a refusal is the sandbox's doing
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(path))
+        listener.listen(1)
+        code = (
+            ESCAPES.replace("LISTED", str(api.port))
+            .replace("OTHER", str(other.port))
+            .replace("SOCKET", repr(str(path)))
+        )
+        try:
+            result = run(code, grant(api.authority), tmp_path)
+        finally:
+            listener.close()
         outcome = json.loads(lines(result)[-1])
         assert set(outcome.values()) == {"blocked"}, outcome
         assert api.seen == [] and other.seen == []
@@ -152,8 +167,9 @@ def test_a_command_cannot_widen_its_environment_or_use_a_tunnel_to_other_ports(
             + f"print(fetch('http://{api.authority}/health', forged))\n"
             + "parts = urllib.parse.urlsplit(proxy)\n"
             + "host, port = parts.hostname, parts.port\n"
+            + "login = {'Proxy-Authorization': VIA_LOGIN}\n"
             + "conn = http.client.HTTPConnection(host, port, timeout=5)\n"
-            + f"conn.set_tunnel('127.0.0.1', {other.port})\n"
+            + f"conn.set_tunnel('127.0.0.1', {other.port}, login)\n"
             + "try:\n    conn.request('GET', '/health'); print(conn.getresponse().status)\n"
             + "except OSError as exc:\n    print(str(exc)[:60])\n"
         )
@@ -191,12 +207,6 @@ def test_the_command_still_cannot_write_outside_its_workspace(tmp_path: Path) ->
     assert not outside.exists()
 
 
-def wait_for(path: Path) -> None:
-    deadline = time.monotonic() + 30
-    while not path.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-
-
 def test_cancellation_ends_the_run_and_closes_the_relay(tmp_path: Path) -> None:
     cancel = threading.Event()
     results: list[Any] = []
@@ -227,18 +237,39 @@ def test_a_timeout_ends_the_run(tmp_path: Path) -> None:
     assert result.status is ExecStatus.TIMEOUT
 
 
-def test_the_host_keeps_no_listener_open_for_the_run(tmp_path: Path) -> None:
+@pytest.mark.skipif(sys.platform != "darwin", reason="Linux keeps the relay in its own namespace")
+def test_a_process_outside_the_sandbox_cannot_borrow_the_relay(tmp_path: Path) -> None:
+    """On macOS the relay listens on the host's loopback; without the run's secret it is useless."""
+    cancel = threading.Event()
+    results: list[Any] = []
     with serve() as api:
-        before = threading.active_count()
-        run(
-            VIA_PROXY + f"print(fetch('http://{api.authority}/health'))",
-            grant(api.authority),
-            tmp_path,
+        code = (
+            VIA_PROXY
+            + "import time\n"
+            + f"fetch('http://{api.authority}/relay-port/' + str(_parts.port))\n"
+            + "time.sleep(60)\n"
         )
-        deadline = time.monotonic() + 5
-        while threading.active_count() > before and time.monotonic() < deadline:
+        cwd = tmp_path / "target"
+        cwd.mkdir()
+        spec = CommandSpec((PY.name, "-c", code), cwd, timeout_s=60, egress=grant(api.authority))
+        thread = threading.Thread(
+            target=lambda: results.append(run_command(spec, POLICY, cancel)), daemon=True
+        )
+        thread.start()
+        deadline = time.monotonic() + 30
+        while not api.seen and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert threading.active_count() <= before
+        assert api.seen, "the command never reached the granted host"
+        port = int(api.seen[0][1].rsplit("/", 1)[1])
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as stranger:
+            stranger.settimeout(5)
+            stranger.sendall(f"GET http://{api.authority}/stolen HTTP/1.1\r\n\r\n".encode())
+            assert stranger.recv(1024).startswith(b"HTTP/1.1 407")
+        cancel.set()
+        thread.join(timeout=30)
+        assert [path for _, path, _ in api.seen] == [f"/relay-port/{port}"]
+    report = results[0].egress
+    assert report is not None and report.requests == 1 and report.gaps() is None
 
 
 def granted_manifest(authority: str) -> Any:

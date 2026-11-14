@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import platform
+import secrets
 import select
 import shutil
 import signal
@@ -28,6 +29,7 @@ from typing import IO
 
 from sarasec.core.egress import (
     LOCAL_PORT_VARIABLE,
+    TOKEN_VARIABLE,
     EgressBroker,
     EgressReport,
     EgressServer,
@@ -574,8 +576,10 @@ def run_command(
             problem = egress_support()
             if problem is not None:
                 raise ExecError(f"cannot confine network access ({problem}); refusing to run it")
-            server = EgressServer(EgressBroker(spec.egress))
+            token = secrets.token_urlsafe(24)
+            server = EgressServer(EgressBroker(spec.egress, token=token))
             stack.callback(server.close)
+            extra_env[TOKEN_VARIABLE] = token
             if sys.platform == "darwin":
                 ports = _reserve_loopback_ports(2)  # the relay's, and the command's own proxy
                 extra_env[LOCAL_PORT_VARIABLE] = str(ports[1])

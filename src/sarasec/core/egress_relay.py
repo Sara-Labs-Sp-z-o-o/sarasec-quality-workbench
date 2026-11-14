@@ -2,9 +2,10 @@
 
 The host starts every network-granted command as ``python -I egress_relay.py CONTROL_FD PORT --
 COMMAND...`` inside the sandbox. The sandbox has no network of its own, so this relay is the only
-way out: it listens on a loopback port (the command finds it in ``SARASEC_EGRESS_PROXY``), and for
-every connection it makes a socket pair, passes one end to the host over the inherited control
-socket and copies bytes between the connection and the other end. The host's broker
+way out: it listens on a loopback port (the command finds it in ``SARASEC_EGRESS_PROXY``, with
+the run's secret as the proxy login), and for every connection it makes a socket pair, passes one
+end to the host over the inherited control socket and copies bytes between the connection and the
+other end. The host's broker
 (:mod:`sarasec.core.egress`) decides what the connection may do; nothing here is trusted, so a
 command that tampers with the relay gains nothing the broker does not allow.
 """
@@ -19,6 +20,7 @@ import sys
 import threading
 
 PROXY_VARIABLE = "SARASEC_EGRESS_PROXY"
+TOKEN_VARIABLE = "SARASEC_EGRESS_TOKEN"
 _CHUNK = 65536
 
 
@@ -88,7 +90,9 @@ def main(argv: list[str]) -> int:
         print(f"egress relay cannot listen on 127.0.0.1:{port}: {exc.strerror}", file=sys.stderr)
         return 70
     env = dict(os.environ)
-    env[PROXY_VARIABLE] = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    token = env.pop(TOKEN_VARIABLE, "")
+    login = f"sarasec:{token}@" if token else ""
+    env[PROXY_VARIABLE] = f"http://{login}127.0.0.1:{listener.getsockname()[1]}"
     threading.Thread(target=_accept_loop, args=(listener, control), daemon=True).start()
     try:
         child = subprocess.Popen(argv[4:], env=env, close_fds=True)  # noqa: S603
