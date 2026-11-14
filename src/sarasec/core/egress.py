@@ -16,11 +16,12 @@ for every connection, however the plugin behaves:
   and every transfer are capped, redirects are never followed (a redirect target is just another
   connection that has to pass these checks) and nothing is sent upstream before the checks passed.
 
-A ``CONNECT`` tunnel may only carry TLS (anything else is refused, so plain requests cannot ride
-through one uncounted); the host cannot see inside TLS, so a tunnel counts as one request however
+A ``CONNECT`` tunnel may only carry TLS: it must open with a ClientHello and stay a sequence of
+well-framed TLS records, or it is refused or cut, so plain requests cannot ride through one
+uncounted. The host cannot see inside TLS, so a tunnel counts as one request however
 many requests travel in it. List only endpoints the plugin may talk to over TLS. A request whose
-target cannot be reached is counted as a gap unless it carries
-``X-Sarasec-Allow-Unreachable: 1``.
+target cannot be reached is counted as a gap unless the manifest lists it in
+``network_tests.unreachable_hosts`` (the plugin cannot grant itself that).
 
 On macOS the relay has to listen on the host's loopback, where another local process could reach
 it, so every request must carry the run's secret (``Proxy-Authorization``, handed to the plugin
@@ -56,7 +57,6 @@ LOCAL_PORT_VARIABLE = "SARASEC_EGRESS_LOCAL_PORT"
 TOKEN_VARIABLE = "SARASEC_EGRESS_TOKEN"
 PROXY_USER = "sarasec"
 ENVIRONMENT_HEADER = "x-sarasec-environment"
-ALLOW_UNREACHABLE_HEADER = "x-sarasec-allow-unreachable"
 ENVIRONMENTS = ("isolated_test", "staging")
 MAX_HEAD_BYTES = 16 * 1024
 MAX_UPLOAD_BYTES = 1024 * 1024
@@ -69,7 +69,8 @@ MAX_NOTES = 5
 CLOSE_GRACE_S = 2.0
 _OUTSIDE = frozenset({"not_listed", "address", "environment", "limit", "protocol"})
 _CHUNK = 65536
-_TLS_HELLO = b"\x16\x03"  # a TLS handshake record: the only thing a tunnel may carry
+_TLS_RECORD_HEAD = 5
+_TLS_MAX_RECORD = 16384 + 2048  # the most any TLS version allows in one record
 _DEFAULT_PORTS = (80, 443)
 _CONTROL_PLANE = frozenset(
     ipaddress.ip_address(a)
@@ -100,7 +101,6 @@ _HOP_BY_HOP = frozenset(
         "expect",
         "host",
         ENVIRONMENT_HEADER,
-        ALLOW_UNREACHABLE_HEADER,
     }
 )
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -531,7 +531,7 @@ class EgressBroker:
             try:
                 upstream = self._connect(target, environments)
             except UpstreamError as exc:
-                if request.header(ALLOW_UNREACHABLE_HEADER) != "1":
+                if not is_listed(target.host, target.port, self.grant.unreachable_hosts):
                     self._lost_target(str(exc))
                 raise
             self._track_upstream(upstream)
@@ -652,13 +652,14 @@ class EgressBroker:
         client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         sent = {client: 0, upstream: 0}
         other = {client: upstream, upstream: client}
+        records = _TlsRecords()
         first = leftover
-        while len(first) < len(_TLS_HELLO):  # wait until we can tell what is being tunnelled
+        while len(first) < _TLS_RECORD_HEAD + 1:  # enough to see a ClientHello begin
             more = self._read_some(client)
             if not more:
                 break
             first += more
-        if not first.startswith(_TLS_HELLO):
+        if len(first) < _TLS_RECORD_HEAD + 1 or not records.accept(first):
             self.reject("protocol", "a tunnel must carry TLS; the host cannot count requests in it")
             return
         sent[client] += len(first)
@@ -689,6 +690,9 @@ class EgressBroker:
                         continue
                     idle_since = time.monotonic()
                     limit = MAX_UPLOAD_BYTES if sock is client else MAX_DOWNLOAD_BYTES
+                    if sock is client and not records.accept(data):
+                        self.reject("protocol", "a tunnel stopped being valid TLS and was cut")
+                        return
                     sent[sock] += len(data)
                     if sent[sock] > limit:
                         self._cut(f"tunnel over {limit} bytes cut short")
@@ -700,6 +704,51 @@ class EgressBroker:
                     other[sock].sendall(data)
             if selector.get_map():
                 self._cut("time budget reached inside a tunnel; connection cut short")
+
+
+class _TlsRecords:
+    """Checks that what a client sends into a tunnel is a well-framed TLS record stream.
+
+    The host cannot read inside TLS, but it can refuse bytes that are not TLS at all: the stream
+    must open with a handshake record holding a ClientHello, and every record header after it
+    must be a valid one. That keeps plain requests (or anything else) out of a tunnel.
+    """
+
+    def __init__(self) -> None:
+        self._head = b""
+        self._left = 0  # bytes of the current record still to come
+        self._records = 0
+        self._hello_byte_due = False
+
+    def accept(self, data: bytes) -> bool:
+        """Whether ``data`` keeps the stream valid TLS framing."""
+        pos = 0
+        while pos < len(data):
+            if self._left:
+                if self._hello_byte_due:
+                    if data[pos] != 0x01:  # the first handshake message must be a ClientHello
+                        return False
+                    self._hello_byte_due = False
+                step = min(self._left, len(data) - pos)
+                self._left -= step
+                pos += step
+                continue
+            take = min(_TLS_RECORD_HEAD - len(self._head), len(data) - pos)
+            self._head += data[pos : pos + take]
+            pos += take
+            if len(self._head) < _TLS_RECORD_HEAD:
+                continue
+            kind, major, minor = self._head[0], self._head[1], self._head[2]
+            length = int.from_bytes(self._head[3:5], "big")
+            self._head = b""
+            if kind not in (20, 21, 22, 23) or major != 3 or not 1 <= minor <= 4:
+                return False
+            if length > _TLS_MAX_RECORD or (self._records == 0 and (kind != 22 or length == 0)):
+                return False
+            self._hello_byte_due = self._records == 0
+            self._records += 1
+            self._left = length
+        return True
 
 
 class EgressServer:

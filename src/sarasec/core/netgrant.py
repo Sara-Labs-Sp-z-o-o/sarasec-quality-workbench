@@ -32,6 +32,7 @@ class NetworkGrant:
     max_requests: int
     max_duration_seconds: int
     max_concurrency: int
+    unreachable_hosts: tuple[str, ...] = ()  # failing to reach these is not a gap (host-side only)
 
     def to_json(self) -> str:
         return canonical_json(
@@ -81,4 +82,5 @@ def network_grant(manifest: Manifest, *, pull_request: bool) -> NetworkGrant | s
         max_requests=tests.max_requests,
         max_duration_seconds=tests.max_duration_seconds,
         max_concurrency=tests.max_concurrency,
+        unreachable_hosts=tuple(tests.unreachable_hosts),
     )

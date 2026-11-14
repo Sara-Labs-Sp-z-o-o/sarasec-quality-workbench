@@ -102,3 +102,16 @@ def test_a_ci_pull_request_job_is_never_granted_even_with_a_local_context(
 def test_a_push_job_is_not_mistaken_for_a_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     assert not isinstance(network_grant(manifest(), pull_request=False), str)
+
+
+def test_hosts_that_may_be_unreachable_must_be_listed_hosts() -> None:
+    body = {
+        "allowed_environments": ["isolated_test"],
+        "allowed_hosts": ["127.0.0.1:8000"],
+        "unreachable_hosts": ["127.0.0.1:9"],
+    }
+    with pytest.raises(ValueError, match="unreachable_hosts must also be in allowed_hosts"):
+        manifest(network_tests=body)
+    body["unreachable_hosts"] = ["127.0.0.1:8000"]
+    grant = network_grant(manifest(network_tests=body), pull_request=False)
+    assert isinstance(grant, NetworkGrant) and grant.unreachable_hosts == ("127.0.0.1:8000",)
