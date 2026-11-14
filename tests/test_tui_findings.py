@@ -419,6 +419,14 @@ async def footer_key(pilot: Any, screen: Any, key: str) -> Any:
     raise AssertionError(f"the footer never showed {key}")
 
 
+async def until(pilot: Any, condition: Any, what: str) -> None:
+    for _ in range(100):
+        if condition():
+            return
+        await pilot.pause(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
 async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> None:
     import pytest
 
@@ -436,7 +444,10 @@ async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> Non
         )
         with pytest.raises(StoreError, match="Cannot change the start time"):
             store.save_run(replacement)
+        await until(pilot, lambda: len(history.run_ids) == 20, "the first history page")
         await pilot.click(await footer_key(pilot, history, "right_square_bracket"))
-        assert history.page == 1 and history.run_ids == [f"run-{i:02d}" for i in range(20, 25)]
+        await until(pilot, lambda: history.page == 1, "the second history page")
+        assert history.run_ids == [f"run-{i:02d}" for i in range(20, 25)]
         await pilot.click(await footer_key(pilot, history, "left_square_bracket"))
-        assert history.page == 0 and history.run_ids[0] == "run-00"
+        await until(pilot, lambda: history.page == 0, "the first history page again")
+        assert history.run_ids[0] == "run-00"
