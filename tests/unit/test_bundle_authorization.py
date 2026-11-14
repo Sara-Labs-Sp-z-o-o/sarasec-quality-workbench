@@ -394,3 +394,34 @@ def test_a_case_without_credentials_is_about_authentication_unless_stated() -> N
         json.dumps({"version": 1, "personas": PERSONAS, "cases": [anonymous, bob]}).encode(), False
     )
     assert [c.kind for c in cases] == ["authentication", "ownership"]
+
+
+@POSIX
+def test_a_denial_does_not_count_as_a_working_credential(tmp_path: Path, repo: Path) -> None:
+    # The allow case is declared to accept 401, so bob's credential is never shown to work.
+    lenient = {**CASES[1], "status": [401], "path": "/orders/9999"}
+    deny = {**CASES[2], "path": "/orders/9999"}
+    write_matrix(repo, [lenient, deny])
+    with serve() as api:
+        record = run(tmp_path, repo, api)
+    module = module_of(record)
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert "persona bob" in (module.reason or "")
+
+
+@POSIX
+def test_a_cleanup_that_fails_leaves_the_run_incomplete(tmp_path: Path, repo: Path) -> None:
+    case = {
+        "id": "alice-reads",
+        "persona": "alice",
+        "method": "GET",
+        "path": "/orders/1",
+        "expect": "allow",
+        "cleanup": {"persona": "anonymous", "method": "DELETE", "path": "/orders/1"},
+    }
+    write_matrix(repo, [case])
+    with serve() as api:
+        record = run(tmp_path, repo, api, settings={"allow_unsafe_methods": True})
+    module = module_of(record)
+    assert module.status is ModuleStatus.INCOMPLETE
+    assert "cleanup did not succeed" in (module.reason or "")

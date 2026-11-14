@@ -316,6 +316,7 @@ def test_failures_become_one_finding_per_operation() -> None:
         ({"warnings": {"missing_auth": ["GET /a"]}}, "401/403"),
         ({"warnings": {"not_served": ["GET /a"]}}, "not served"),
         ({"warnings": {"rate_limited": ["GET /a"]}}, "rate limited"),
+        ({"operations": {"total": 2, "selected": 2, "tested": 1, "errored": 0}}, "not tested"),
         ({"warnings": {"missing_deserializer": ["GET /a"]}}, "could not be checked"),
         ({"warnings": {"method_not_allowed": ["GET /a"]}}, "405"),
     ],
@@ -327,7 +328,15 @@ def test_anything_that_stopped_an_operation_is_a_gap(over: dict[str, Any], expec
 
 @pytest.mark.parametrize(
     "data",
-    [b"{", b"[]", report(failures="x"), report(operations={}), report(failures=[{"code": 1}])],
+    [
+        b"{",
+        b"[]",
+        report(operations={"total": 2, "selected": 1, "tested": 2, "errored": 0}),
+        report(operations={"total": 2, "selected": 2, "tested": -1, "errored": 0}),
+        report(failures="x"),
+        report(operations={}),
+        report(failures=[{"code": 1}]),
+    ],
 )
 def test_a_malformed_report_is_an_error(data: bytes) -> None:
     with pytest.raises(CheckError):
@@ -358,6 +367,16 @@ def test_only_references_inside_the_file_are_accepted(tmp_path: Path) -> None:
     text = tmp_path / "d.yaml"
     text.write_text("a:\n  $ref: ./other.yaml#/x\n  b: {'$ref': '#/ok'}\n", encoding="utf-8")
     assert api_contract_check.external_references(text) == ["./other.yaml#/x"]
+    # Keys are judged after decoding, so a YAML escape cannot hide a reference.
+    encoded = tmp_path / "e.yaml"
+    encoded.write_text('a:\n  "\\u0024ref": "http://unlisted.example/s.json"\n', encoding="utf-8")
+    assert api_contract_check.external_references(encoded) == ["http://unlisted.example/s.json"]
+    # Aliases share objects; a file built to explode when expanded stays cheap.
+    bomb = tmp_path / "f.yaml"
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    lines += [f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}, *a{i - 1}, *a{i - 1}]" for i in range(1, 30)]
+    bomb.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert api_contract_check.external_references(bomb) == []
 
 
 @POSIX

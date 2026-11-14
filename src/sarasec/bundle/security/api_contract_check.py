@@ -42,9 +42,6 @@ _FORBIDDEN_HEADERS = frozenset(
 )
 _SEVERITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low"}
 _REFERENCE_KEYS = ("$ref", "$id", "$dynamicRef", "operationRef", "externalValue")
-_TEXT_REFERENCE = re.compile(
-    r"""["']?(\$ref|\$id|\$dynamicRef|operationRef|externalValue)["']?\s*:\s*["']?([^"'\s,}\]]*)"""
-)
 _PROXY_VARIABLES = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -81,15 +78,37 @@ def headers_from(config: dict[str, Any]) -> list[tuple[str, str]]:
     return out
 
 
-def _walk(node: Any, found: list[str]) -> None:
+def _walk(node: Any, found: list[str], seen: set[int]) -> None:
+    if not isinstance(node, (dict, list)) or id(node) in seen:
+        return  # YAML aliases share objects; visiting each once keeps a hostile file bounded
+    seen.add(id(node))
     if isinstance(node, dict):
         for key, value in node.items():
             if key in _REFERENCE_KEYS and isinstance(value, str):
                 found.append(value)
-            _walk(value, found)
-    elif isinstance(node, list):
+            _walk(value, found, seen)
+    else:
         for item in node:
-            _walk(item, found)
+            _walk(item, found, seen)
+
+
+def _load_document(schema_file: Path, text: str) -> Any:
+    if schema_file.suffix.lower() == ".json":
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            raise CheckError("the OpenAPI file is not valid JSON") from exc
+    try:
+        import yaml
+    except ImportError as exc:
+        raise CheckError(
+            "the OpenAPI file is YAML and PyYAML is not available to the check, so its "
+            "references cannot be validated; provide the contract as JSON"
+        ) from exc
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise CheckError("the OpenAPI file is not valid YAML") from exc
 
 
 def external_references(schema_file: Path) -> list[str]:
@@ -97,20 +116,18 @@ def external_references(schema_file: Path) -> list[str]:
 
     Schemathesis fetches a remote ``$ref`` itself, outside the guarded proxy, so a schema that
     names one could make the check contact any host. Only ``#/...`` references are accepted.
-    JSON is read structurally; YAML (no parser in the standard library) is scanned as text, and
-    the tool is additionally pointed at the proxy for any fetch it still makes.
+    The file is parsed (JSON, or YAML with PyYAML) and every decoded key and value is checked,
+    so an encoded key cannot hide a reference; the tool is additionally pointed at the proxy for
+    anything it would still fetch.
     """
     if schema_file.stat().st_size > MAX_SCHEMA_BYTES:
         raise CheckError("the OpenAPI file is larger than allowed")
     text = schema_file.read_text(encoding="utf-8", errors="replace")
     found: list[str] = []
-    if schema_file.suffix.lower() == ".json":
-        try:
-            _walk(json.loads(text), found)
-        except ValueError as exc:
-            raise CheckError("the OpenAPI file is not valid JSON") from exc
-    else:
-        found = [match.group(2) for match in _TEXT_REFERENCE.finditer(text)]
+    try:
+        _walk(_load_document(schema_file, text), found, set())
+    except RecursionError as exc:
+        raise CheckError("the OpenAPI file is nested too deeply") from exc
     return sorted({ref for ref in found if not ref.startswith("#")})
 
 
@@ -164,6 +181,10 @@ def parse_report(data: bytes, schema_path: str) -> tuple[list[dict[str, Any]], i
                 )
             )
     gaps: list[str] = []
+    if tested < 0 or selected < 0 or tested > selected:
+        raise CheckError("the Schemathesis report has inconsistent operation counts")
+    if tested < selected:
+        gaps.append(f"{selected - tested} of {selected} selected operation(s) were not tested")
     if stop != "completed":
         gaps.append(f"Schemathesis stopped early ({_bundle.clean(stop, 40)})")
     if errored or errors:

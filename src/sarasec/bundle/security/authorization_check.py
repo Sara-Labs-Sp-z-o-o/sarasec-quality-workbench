@@ -139,16 +139,18 @@ def _step(
     return Step(persona, method, path, body)
 
 
-def without_positive_control(personas: dict[str, dict[str, str]], cases: list[Case]) -> list[str]:
-    """Personas that carry credentials, appear in a deny case and are never shown to be allowed.
+def without_positive_control(
+    personas: dict[str, dict[str, str]], cases: list[Case], working: set[str]
+) -> list[str]:
+    """Personas that carry credentials, appear in a denied case and never got a 2xx answer.
 
     A deny case passes on 401, 403 and 404 alike, so an expired token or a mistyped route would
-    look like a correctly enforced boundary. One allowed case per persona shows the credential
-    works and the route exists.
+    look like a correctly enforced boundary. ``working`` holds the personas that were actually
+    answered with a success status by an ``allow`` case (the response is what counts, not the
+    expectation the matrix declares).
     """
     denied = {c.step.persona for c in cases if c.expect == "deny" and personas[c.step.persona]}
-    allowed = {c.step.persona for c in cases if c.expect == "allow"}
-    return sorted(denied - allowed)
+    return sorted(denied - working)
 
 
 def parse_matrix(data: bytes, unsafe: bool) -> tuple[dict[str, dict[str, str]], list[Case]]:
@@ -292,6 +294,7 @@ def run(config: dict[str, Any]) -> Result:
     evaluated = 0
     unevaluated: list[str] = []
     cleanup_failed: list[str] = []
+    working: set[str] = set()
     for case in cases:
         try:
             try:
@@ -300,6 +303,8 @@ def run(config: dict[str, Any]) -> Result:
                 unevaluated.append(case.id)
             else:
                 evaluated += 1
+                if case.expect == "allow" and 200 <= reply.status < 300:
+                    working.add(case.step.persona)
                 if (found := judge(case, reply.status, relative)) is not None:
                     findings.append(found)
         except _net.Stopped:
@@ -307,22 +312,31 @@ def run(config: dict[str, Any]) -> Result:
         finally:
             if case.cleanup is not None and guard.sent:
                 try:
-                    _send(guard, personas, case.cleanup)
+                    done = _send(guard, personas, case.cleanup)
                 except (_net.Unreachable, _net.Stopped):
                     cleanup_failed.append(case.id)
+                else:
+                    # Gone already (404) is as good as deleted; anything else may have left the
+                    # fixture changed.
+                    if not (200 <= done.status < 300 or done.status == 404):
+                        cleanup_failed.append(case.id)
     skipped = len(cases) - evaluated - len(unevaluated)
     gaps = list(guard.gaps())
-    for name in without_positive_control(personas, cases):
+    for name in without_positive_control(personas, cases, working):
         gaps.append(
             f"persona {name} is denied somewhere but never shown to be allowed "
-            "(no case expects it to succeed), so a denial may only mean a bad credential or route"
+            "(no allowed case was answered with a 2xx), so a denial may only mean a bad "
+            "credential or route"
         )
     if skipped:
         gaps.append(f"{skipped} case(s) not run")
     if unevaluated:
         gaps.append(f"{len(unevaluated)} case(s) could not reach the API")
     if cleanup_failed:
-        gaps.append(f"cleanup did not complete for {len(cleanup_failed)} case(s)")
+        gaps.append(
+            f"cleanup did not succeed for {len(cleanup_failed)} case(s) (2xx or 404 expected), "
+            "so the fixture may have been left changed"
+        )
     gaps.extend(guard.notes)
     detail = f"{evaluated} of {len(cases)} case(s) evaluated; {guard.summary()}"
     if gaps:
