@@ -6,9 +6,12 @@ pull request, ``network_tests`` lists hosts, and at least one environment is bot
 target and allowed for network tests. There is no production environment, so a production
 scan can never be granted.
 
-The sandbox cannot filter by destination, so the grant is also handed to the check
-(``SARASEC_NETWORK_GRANT``) and the check must refuse any host, address or budget outside it
-before it sends a request.
+The sandbox gives a granted command no network of its own. The host enforces the grant in
+:mod:`sarasec.core.egress`: the command reaches the listed hosts only through the host's broker
+(``SARASEC_EGRESS_PROXY``), which applies the hosts, ports, addresses and budgets. The grant is
+also handed to the check (``SARASEC_NETWORK_GRANT``) so it can apply stricter rules of its own,
+but nothing depends on it doing so. Where the host cannot confine the network (anything but macOS
+and Linux with a working sandbox) the grant is refused, never left unenforced.
 """
 
 from __future__ import annotations
