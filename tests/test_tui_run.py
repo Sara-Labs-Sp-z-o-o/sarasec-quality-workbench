@@ -661,6 +661,12 @@ async def test_main_screen_runs_selected_target_without_opening_plan_preview(
         assert not isinstance(app.screen, RunScreen)
         await pilot.click("#run-target")
         assert isinstance(app.screen, RunScreen)
+        final = app.screen
+        for _ in range(50):  # let the last screen finish loading before the app shuts down
+            if final.ready:
+                break
+            await pilot.pause(0.1)
+        assert final.ready
 
 
 async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
@@ -930,3 +936,90 @@ async def test_registered_plugin_runs_in_real_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _exercise_registered_plugin(tmp_path, monkeypatch, force_refusal=False)
+
+
+def _demo_app(tmp_path: Path):  # type: ignore[no-untyped-def]
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+
+    path = Path("examples/targets/demo/sarasec.yaml").resolve()
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
+    )
+    return WorkbenchApp(RegistryTargetSource(store))
+
+
+async def _until(pilot, condition, what: str) -> None:  # type: ignore[no-untyped-def]
+    for _ in range(100):
+        if condition():
+            return
+        await pilot.pause(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+async def test_leaving_the_run_screen_before_it_has_mounted_is_safe(tmp_path: Path) -> None:
+    """Esc can arrive while the screen's widgets are still mounting (slow CI runners).
+
+    Removing a screen mid-mount used to fail inside Textual's Select with a missing overlay.
+    """
+    from sarasec.tui.run import RunScreen
+
+    app = _demo_app(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter")
+        for _ in range(5):
+            app.action_run()  # pushes the screen without waiting for it to mount
+            screen = app.screen
+            assert isinstance(screen, RunScreen) and not screen.is_mounted
+            screen.action_back()
+            await _until(
+                pilot, lambda: not isinstance(app.screen, RunScreen), "the screen to close"
+            )
+        assert not isinstance(app.screen, RunScreen)
+
+
+async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.tui.run import RunScreen
+
+    gate = threading.Event()
+    original = RunScreen._read_baselines
+
+    def slow(self: RunScreen):  # type: ignore[no-untyped-def]
+        gate.wait(10)
+        return original(self)
+
+    monkeypatch.setattr(RunScreen, "_read_baselines", slow)
+    app = _demo_app(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter")
+        app.action_run()
+        screen = app.screen
+        assert isinstance(screen, RunScreen)
+        await _until(pilot, lambda: screen.is_mounted, "the screen to mount")
+        await pilot.press("escape")
+        await _until(pilot, lambda: not isinstance(app.screen, RunScreen), "the screen to close")
+        gate.set()
+        await pilot.pause(0.3)
+        assert not screen.ready  # the late result was dropped, and nothing raised
+
+
+async def test_the_run_screen_tolerates_its_form_being_torn_down(tmp_path: Path) -> None:
+    """Between a screen starting to close and being detached its widgets can already be gone."""
+    from textual.widgets import Select
+
+    from sarasec.tui.run import RunScreen
+
+    app = _demo_app(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "r")
+        screen = app.screen
+        assert isinstance(screen, RunScreen)
+        await _until(pilot, lambda: screen.ready, "the run screen to finish loading")
+        await screen.query_one("#run-baseline", Select).remove()
+        assert screen.check_action("back", ()) is True  # bindings are re-checked while closing
+        await screen._load_initial_values()  # a late loader must not raise
+        assert screen.is_attached
