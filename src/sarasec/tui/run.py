@@ -14,6 +14,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
@@ -177,6 +178,7 @@ class RunScreen(Screen[None]):
         self.finished = False
         self.preparing = False
         self.ready = False
+        self._back_pending = False
         self.head_default = ""
         self.head_manually_edited = False
         self.record: RunRecord | None = None
@@ -276,20 +278,23 @@ class RunScreen(Screen[None]):
         )
         if not self.is_attached:
             return
-        self.query_one("#run-baseline", Select).set_options(choices)
-        self.query_one("#run-baseline-info", Static).update(info)
-        self.head_default = revision or ""
-        self.query_one("#run-head", Input).value = self.head_default
-        self.query_one("#run-head-info", Static).update(
-            f"Defaulted to current commit {self.head_default[:12]}."
-            if revision
-            else (
-                "Could not read a Git commit here. Enter a revision if you have one; "
-                "it is optional."
+        try:
+            self.query_one("#run-baseline", Select).set_options(choices)
+            self.query_one("#run-baseline-info", Static).update(info)
+            self.head_default = revision or ""
+            self.query_one("#run-head", Input).value = self.head_default
+            self.query_one("#run-head-info", Static).update(
+                f"Defaulted to current commit {self.head_default[:12]}."
+                if revision
+                else (
+                    "Could not read a Git commit here. Enter a revision if you have one; "
+                    "it is optional."
+                )
             )
-        )
+            self.query_one("#run-start", Button).disabled = False
+        except NoMatches:
+            return  # the screen is closing: its form is already gone, so there is nothing to fill
         self.ready = True
-        self.query_one("#run-start", Button).disabled = False
         self.refresh_bindings()
 
     def _read_baselines(self) -> tuple[list[tuple[str, str]], dict[str, RunRecord], str]:
@@ -527,19 +532,22 @@ class RunScreen(Screen[None]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         focused_id = self.focused.id if self.focused is not None else None
-        select = self.query_one("#run-baseline", Select)
+        # Bindings are re-checked while the screen is still composing or already closing, when
+        # the baseline selector may not exist (yet or any more).
+        selects = self.query("#run-baseline").results(Select)
+        expanded = any(select.expanded for select in selects)
         if action == "setup_enter":
             return focused_id in {"run-repo", "run-base", "run-head"}
         if action == "setup_next":
             if focused_id == "run-baseline":
-                return not select.expanded
+                return not expanded
             return focused_id in {"run-repo", "run-base", "run-head"}
         if action == "setup_previous":
             if focused_id == "run-baseline":
-                return not select.expanded
+                return not expanded
             return focused_id in {"run-base", "run-head", "run-start"}
         if action == "back":
-            return not select.expanded
+            return not expanded
         if action == "results":
             return self.record is not None and not self.running
         if action == "start_run":
@@ -583,6 +591,16 @@ class RunScreen(Screen[None]):
             )
 
     def action_back(self) -> None:
+        if not self.is_mounted:
+            # Closing a screen whose widgets are still mounting leaves them half-built and
+            # makes Textual's own Select fail. Go back once the screen has finished mounting.
+            if not self._back_pending:
+                self._back_pending = True
+                self.call_later(self.action_back)
+            return
+        self._back_pending = False
+        if self.app.screen is not self:
+            return
         if self.preparing:
             self.query_one("#run-status", Static).update(
                 "Preparing run settings; please wait a moment."
@@ -595,5 +613,6 @@ class RunScreen(Screen[None]):
             self.app.pop_screen()
 
     def on_unmount(self) -> None:
+        self.workers.cancel_group(self, "run-setup")
         if self.running:
             self.cancel_event.set()
