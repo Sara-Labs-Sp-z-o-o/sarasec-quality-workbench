@@ -425,3 +425,26 @@ def test_a_cleanup_that_fails_leaves_the_run_incomplete(tmp_path: Path, repo: Pa
     module = module_of(record)
     assert module.status is ModuleStatus.INCOMPLETE
     assert "cleanup did not succeed" in (module.reason or "")
+
+
+@POSIX
+def test_a_cleanup_that_answers_404_is_a_failure_unless_the_case_accepts_it(
+    tmp_path: Path, repo: Path
+) -> None:
+    def matrix(**cleanup: Any) -> dict[str, Any]:
+        return {
+            "id": "alice-reads",
+            "persona": "alice",
+            "method": "GET",
+            "path": "/orders/1",
+            "expect": "allow",
+            "cleanup": {"persona": "admin", "method": "DELETE", "path": "/orders/9999", **cleanup},
+        }
+
+    with serve() as api:
+        write_matrix(repo, [matrix()])
+        strict = run(tmp_path, repo, api, settings={"allow_unsafe_methods": True})
+        write_matrix(repo, [matrix(accept=[404])])
+        lenient = run(tmp_path, repo, api, settings={"allow_unsafe_methods": True})
+    assert module_of(strict).status is ModuleStatus.INCOMPLETE
+    assert module_of(lenient).status is ModuleStatus.PASSED

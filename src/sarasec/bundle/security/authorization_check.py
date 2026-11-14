@@ -72,6 +72,7 @@ class Case:
     statuses: frozenset[int]
     kind: str
     cleanup: Step | None
+    cleanup_ok: frozenset[int] = ALLOW_STATUS
 
 
 def _object(value: Any, what: str, allowed: set[str]) -> dict[str, Any]:
@@ -81,6 +82,19 @@ def _object(value: Any, what: str, allowed: set[str]) -> dict[str, Any]:
     if extra:
         raise CheckError(f"{what} has unknown field {_bundle.clean(extra[0], 40)!r}")
     return value
+
+
+def _statuses(listed: Any, what: str) -> frozenset[int]:
+    if (
+        not isinstance(listed, list)
+        or not listed
+        or len(listed) > 20
+        or not all(
+            isinstance(s, int) and not isinstance(s, bool) and 100 <= s <= 599 for s in listed
+        )
+    ):
+        raise CheckError(f"{what} must be a short list of HTTP codes")
+    return frozenset(listed)
 
 
 def _text(value: Any, what: str, limit: int) -> str:
@@ -186,24 +200,18 @@ def parse_matrix(data: bytes, unsafe: bool) -> tuple[dict[str, dict[str, str]], 
             raise CheckError(f"case {case_id} has an unknown kind")
         statuses = ALLOW_STATUS if expect == "allow" else DENY_STATUS
         if "status" in entry:
-            listed = entry["status"]
-            if (
-                not isinstance(listed, list)
-                or not listed
-                or len(listed) > 20
-                or not all(
-                    isinstance(s, int) and not isinstance(s, bool) and 100 <= s <= 599
-                    for s in listed
-                )
-            ):
-                raise CheckError(f"case {case_id} status must be a short list of HTTP codes")
-            statuses = frozenset(listed)
+            statuses = _statuses(entry["status"], f"case {case_id} status")
         cleanup = None
+        cleanup_ok = ALLOW_STATUS
         if "cleanup" in entry:
             raw_cleanup = _object(
-                entry["cleanup"], f"case {case_id} cleanup", {"persona", "method", "path", "body"}
+                entry["cleanup"],
+                f"case {case_id} cleanup",
+                {"persona", "method", "path", "body", "accept"},
             )
             cleanup = _step(raw_cleanup, personas, f"case {case_id} cleanup", unsafe)
+            if "accept" in raw_cleanup:
+                cleanup_ok = _statuses(raw_cleanup["accept"], f"case {case_id} cleanup accept")
         cases.append(
             Case(
                 case_id,
@@ -212,6 +220,7 @@ def parse_matrix(data: bytes, unsafe: bool) -> tuple[dict[str, dict[str, str]], 
                 frozenset(statuses),
                 kind,
                 cleanup,
+                cleanup_ok,
             )
         )
     return personas, cases
@@ -316,9 +325,10 @@ def run(config: dict[str, Any]) -> Result:
                 except (_net.Unreachable, _net.Stopped):
                     cleanup_failed.append(case.id)
                 else:
-                    # Gone already (404) is as good as deleted; anything else may have left the
-                    # fixture changed.
-                    if not (200 <= done.status < 300 or done.status == 404):
+                    # 2xx unless the case says which other answers are acceptable (a cleanup that
+                    # is idempotent on 404 must say so): anything else may have left the fixture
+                    # changed.
+                    if done.status not in case.cleanup_ok:
                         cleanup_failed.append(case.id)
     skipped = len(cases) - evaluated - len(unevaluated)
     gaps = list(guard.gaps())
@@ -334,7 +344,7 @@ def run(config: dict[str, Any]) -> Result:
         gaps.append(f"{len(unevaluated)} case(s) could not reach the API")
     if cleanup_failed:
         gaps.append(
-            f"cleanup did not succeed for {len(cleanup_failed)} case(s) (2xx or 404 expected), "
+            f"cleanup did not succeed for {len(cleanup_failed)} case(s) (a success expected), "
             "so the fixture may have been left changed"
         )
     gaps.extend(guard.notes)
