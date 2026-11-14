@@ -122,3 +122,98 @@ checks:
     resources: {timeout_s: 600, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: containers_iac_check.py}
+  - id: authorization
+    title: Authorization scenarios (target-owned matrix)
+    description: >-
+      Sends the requests of a target-owned matrix as synthetic personas (anonymous, users, admin) to an
+      isolated or allowlisted staging API and reports every case where the answer disagrees with what
+      the matrix says must be allowed or denied; a denied case that is served is broken object-level
+      authorization. Expected permissions are never inferred. The host grants network only for
+      environments and hosts the manifest allowlists, never in pull requests and never for
+      production; the check refuses any other destination before it sends a request, never follows
+      redirects and stays inside the request, time and body budgets.
+    category: security
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.authorization]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: Base URL of the isolated or staging API; its host must be in network_tests.allowed_hosts.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: Which declared environment the API belongs to; it decides which addresses are acceptable.
+        matrix:
+          type: string
+          max_length: 256
+          default: sarasec-authorization.json
+          description: Repository-relative path of the target-owned personas and cases file (JSON).
+        allow_unsafe_methods:
+          type: boolean
+          default: false
+          description: Allow POST, PUT, PATCH and DELETE in the matrix; otherwise only GET, HEAD and OPTIONS are sent.
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: authorization_check.py}
+  - id: api_contract
+    title: API contract (Schemathesis)
+    description: >-
+      Runs Schemathesis 4.x over the repository's OpenAPI file against an isolated synthetic API and
+      reports where its answers break the contract. Every request goes through a guarded local proxy
+      that sends only to the host named in network_tests.allowed_hosts, only with the allowed methods
+      (GET, HEAD and OPTIONS unless allow_unsafe_methods is set), within the manifest's request and
+      time budgets, without following redirects. Operations that could not be tested (authentication
+      refused, errors, budget) make the result incomplete. Only an isolated_test environment is
+      accepted; the network is granted only by the manifest, never in pull requests.
+    category: security
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.api_contract]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: Base URL of the isolated synthetic API (http); its host must be in network_tests.allowed_hosts.
+        schema:
+          type: string
+          max_length: 256
+          default: openapi.json
+          description: Repository-relative path of the OpenAPI file (JSON or YAML).
+        max_examples:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 10
+          description: Test cases Schemathesis generates per operation and phase.
+        headers:
+          type: string_list
+          max_items: 8
+          max_length: 600
+          default: []
+          description: "Synthetic credentials for the isolated API as 'Name: value' request headers."
+        allow_unsafe_methods:
+          type: boolean
+          default: false
+          description: Also test POST, PUT, PATCH and DELETE operations; the API must be a disposable fixture.
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 1800, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    tools:
+      - {name: schemathesis}
+    entrypoint: {script: api_contract_check.py}

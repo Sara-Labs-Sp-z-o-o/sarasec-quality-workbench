@@ -32,6 +32,7 @@ from sarasec.config.loader import canonical_json
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
 from sarasec.core.executor import CommandSpec, ExecStatus, run_command
+from sarasec.core.netgrant import GRANT_VARIABLE, NetworkGrant, network_grant
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
 from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity
@@ -131,10 +132,17 @@ def parse_output(stdout: bytes, local_check_id: str) -> PluginOutput | str:
 class PluginCheckAdapter:
     """Adapter for one registered plugin check. Built from the registry, never from the target."""
 
-    def __init__(self, key: str, registered: RegisteredCheck, config_json: str) -> None:
+    def __init__(
+        self,
+        key: str,
+        registered: RegisteredCheck,
+        config_json: str,
+        grant: NetworkGrant | None = None,
+    ) -> None:
         self.key = key
         self.registered = registered
         self.config_json = config_json
+        self.grant = grant
         self.capability_version = str(PROTOCOL_VERSION)
         self.advisory = registered.check.kind is CheckKind.ADVISORY
 
@@ -182,18 +190,21 @@ class PluginCheckAdapter:
         policy = dataclasses.replace(
             ctx.policy, allowed_binaries=ctx.policy.allowed_binaries | {entry.interpreter}
         )
+        env = {
+            "SARASEC_PROTOCOL": str(PROTOCOL_VERSION),
+            "SARASEC_CHECK_ID": check.id,
+            "SARASEC_CHECK_CONFIG": self.config_json,
+        }
+        if self.grant is not None:
+            env[GRANT_VARIABLE] = self.grant.to_json()
         spec = CommandSpec(
             argv=(entry.interpreter, str(script)),
             cwd=ctx.repo_path,
             timeout_s=float(check.resources.timeout_s),
             max_output_bytes=check.resources.max_output_bytes,
             cpu_seconds=check.resources.cpu_seconds,
-            network=False,  # permissions are requests; the host grants no network
-            extra_env={
-                "SARASEC_PROTOCOL": str(PROTOCOL_VERSION),
-                "SARASEC_CHECK_ID": check.id,
-                "SARASEC_CHECK_CONFIG": self.config_json,
-            },
+            network=self.grant is not None,  # only with a manifest grant; see core.netgrant
+            extra_env=env,
         )
         result = run_command(spec, policy, ctx.cancel)
         if result.status is ExecStatus.CANCELLED:
@@ -256,8 +267,14 @@ def plugin_adapters(plan: Plan, manifest: Manifest, registry: PluginRegistry) ->
             continue
         if config.digest != entry.plugin.config_digest:
             continue
+        grant: NetworkGrant | None = None
+        if registered.check.permissions.network:
+            decided = network_grant(manifest, pull_request=plan.context.value == "pull_request")
+            if isinstance(decided, str):
+                continue  # the plan blocked it; never run a network check without a grant
+            grant = decided
         adapters[entry.key] = PluginCheckAdapter(
-            entry.key, registered, canonical_json(config.values)
+            entry.key, registered, canonical_json(config.values), grant
         )
     return adapters
 

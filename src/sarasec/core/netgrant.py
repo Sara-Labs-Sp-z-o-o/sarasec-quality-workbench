@@ -1,0 +1,81 @@
+"""When the host lets a plugin check use the network, and what it tells the check.
+
+A descriptor's ``permissions.network`` is a request. The host grants it only when the target's
+manifest names where dynamic tests may go: ``execution.network`` is ``allowed``, the run is not a
+pull request, ``network_tests`` lists hosts, and at least one environment is both declared by the
+target and allowed for network tests. There is no production environment, so a production
+scan can never be granted.
+
+The sandbox cannot filter by destination, so the grant is also handed to the check
+(``SARASEC_NETWORK_GRANT``) and the check must refuse any host, address or budget outside it
+before it sends a request.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+from sarasec.config.loader import canonical_json
+from sarasec.config.schema import Manifest
+
+GRANT_VARIABLE = "SARASEC_NETWORK_GRANT"
+
+
+@dataclass(frozen=True)
+class NetworkGrant:
+    environments: tuple[str, ...]
+    hosts: tuple[str, ...]
+    max_requests: int
+    max_duration_seconds: int
+    max_concurrency: int
+
+    def to_json(self) -> str:
+        return canonical_json(
+            {
+                "environments": list(self.environments),
+                "hosts": list(self.hosts),
+                "max_requests": self.max_requests,
+                "max_duration_seconds": self.max_duration_seconds,
+                "max_concurrency": self.max_concurrency,
+            }
+        )
+
+
+_PULL_REQUEST_MARKERS = ("CI_MERGE_REQUEST_IID", "CHANGE_ID", "BITBUCKET_PR_ID")
+
+
+def in_pull_request_job() -> bool:
+    """Whether a CI system says this job belongs to a pull request, whatever --context says.
+
+    The context is chosen by the caller, and a job that forgets it must not turn a pull
+    request's manifest (which the author controls) into network traffic.
+    """
+    if os.environ.get("GITHUB_EVENT_NAME", "").startswith("pull_request"):
+        return True
+    return any(os.environ.get(name) for name in _PULL_REQUEST_MARKERS)
+
+
+def network_grant(manifest: Manifest, *, pull_request: bool) -> NetworkGrant | str:
+    """The grant for this manifest, or the reason there is none."""
+    if pull_request or in_pull_request_job():
+        return "network checks do not run in pull_request context"
+    if manifest.execution.network != "allowed":
+        return "execution.network is denied"
+    tests = manifest.network_tests
+    if not tests.allowed_hosts:
+        return "network_tests.allowed_hosts is empty; name the hosts dynamic tests may contact"
+    declared = {env.value for env in manifest.target.environments}
+    environments = tuple(env.value for env in tests.allowed_environments if env.value in declared)
+    if not environments:
+        return (
+            "no environment is both declared in target.environments and allowed in "
+            "network_tests.allowed_environments"
+        )
+    return NetworkGrant(
+        environments=environments,
+        hosts=tuple(tests.allowed_hosts),
+        max_requests=tests.max_requests,
+        max_duration_seconds=tests.max_duration_seconds,
+        max_concurrency=tests.max_concurrency,
+    )

@@ -105,10 +105,11 @@ def finding(
     guidance: str | None = None,
     diagnostic: str | None = None,
     confidence: str = "high",
+    category: str = "quality",
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "rule_id": _RULE_CHARS.sub("_", clean(rule, 128)) or "unknown",
-        "category": "quality",
+        "category": category,
         "severity": severity,
         "confidence": confidence,
         "path": clean(path, MAX_PATH) or "<unknown>",

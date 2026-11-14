@@ -308,7 +308,12 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
         row("Aliases", ", ".join(check.aliases) or "none")
         row("Modes", ", ".join(mode.value for mode in check.modes))
         row("Contexts", ", ".join(context.value for context in check.contexts) or "none")
-        row("Network", "requested (not granted)" if check.permissions.network else "not requested")
+        row(
+            "Network",
+            "requested (the manifest decides; not launched from the TUI)"
+            if check.permissions.network
+            else "not requested",
+        )
         row("Entrypoint", check.entrypoint.script if check.entrypoint else "none")
         if check.description:
             details.append(f"\n{safe(check.description)}\n")

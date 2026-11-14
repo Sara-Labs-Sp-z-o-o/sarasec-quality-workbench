@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with four (see [Security checks](#security-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with six, two of them dynamic checks that send requests to an isolated API (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -27,7 +27,7 @@ uv run sarasec plugins remove org.sarasec.quality   # or org.sarasec.security
 
 ## Security checks
 
-The package `org.sarasec.security` takes over `security.secrets`, `security.dependencies`, `security.sast` and `security.containers_iac` the same way. Registration is shared with the quality package (`bundle add` registers both) and enables nothing.
+The package `org.sarasec.security` takes over `security.secrets`, `security.dependencies`, `security.sast`, `security.containers_iac`, `security.authorization` and `security.api_contract` the same way. Registration is shared with the quality package (`bundle add` registers both) and enables nothing.
 
 | Check | Alias | Evidence | Coverage reported |
 |---|---|---|---|
@@ -35,6 +35,8 @@ The package `org.sarasec.security` takes over `security.secrets`, `security.depe
 | `org.sarasec.security/dependencies` | `security.dependencies` | Ingests an OSV-Scanner JSON report from the target's CI | Packages listed in the report |
 | `org.sarasec.security/sast` | `security.sast` | Runs Semgrep offline with the rule pack shipped in the package | Files Semgrep reports as scanned |
 | `org.sarasec.security/containers_iac` | `security.containers_iac` | Runs `trivy config` offline over Dockerfiles and infrastructure files | Configuration targets Trivy examined, by type |
+| `org.sarasec.security/authorization` | `security.authorization` | Sends the cases of a target-owned persona matrix to an isolated API and compares each response with the declared expectation | Cases that ran and were judged |
+| `org.sarasec.security/api_contract` | `security.api_contract` | Runs Schemathesis 4.x against an OpenAPI file and an isolated synthetic API through a destination-checked proxy | Operations Schemathesis tested |
 
 ```bash
 osv-scanner scan source --all-packages --format json --output reports/osv.json -r .
@@ -163,6 +165,88 @@ coverage json -o reports/coverage.json          # or coverage xml / lcov output
 
 SaraSec never executes the target's test, compiler or lint commands. `tsc` output is not ESLint output: the ESLint check refuses it, the TypeScript check refuses ESLint's format, and a type check never satisfies `quality.eslint`.
 
+## Dynamic API checks
+
+`authorization` and `api_contract` are the only checks of the bundle that send network traffic, and both are `off` until a profile selects them. They run against an API the target declares as an isolated or staging fixture. There is no `production` environment to declare: the enumeration has only `isolated_test` and `staging`, and the host grants nothing outside the environments a manifest both declares and allows. This is a control on what the manifest declares, not a verification: nothing can tell that a host listed under `staging` is not a production service, so list only hosts you are entitled to test, and keep `allow_unsafe_methods` off for `staging`.
+
+### What the host grants
+
+A check that requests network access runs only when all of these hold, otherwise it is planned as `skipped` with the reason, and a run that skipped it is `incomplete` (CLI exit code 2):
+
+- `execution.network` is `allowed`;
+- the context is not `pull_request`, and the environment does not say the job belongs to a pull request or merge request (`GITHUB_EVENT_NAME=pull_request*`, `CI_MERGE_REQUEST_IID`, `CHANGE_ID`, `BITBUCKET_PR_ID`), because the context is chosen by the caller;
+- `network_tests.allowed_hosts` is not empty;
+- at least one environment is declared in `target.environments` and also listed in `network_tests.allowed_environments`.
+
+```yaml
+execution: {network: allowed}
+target: {environments: [isolated_test]}
+network_tests:
+  allowed_environments: [isolated_test]
+  allowed_hosts: ["127.0.0.1:8080"]   # host or host:port; no port means the scheme default
+  max_requests: 500
+  max_duration_seconds: 120
+  max_concurrency: 1
+plugin_checks:
+  org.sarasec.security/authorization:
+    mode: gate
+    settings: {base_url: "http://127.0.0.1:8080"}
+```
+
+The grant (environments, hosts and budgets) is handed to the check in the `SARASEC_NETWORK_GRANT` environment variable, and only then does the sandbox allow network at all. The TUI still refuses to launch a check with network access; use the CLI.
+
+### What the check enforces
+
+The sandbox cannot filter by destination, so the bundle enforces it in `_net.py`, which both dynamic checks use for every request they send themselves (the contract check's third-party client goes through a local proxy that applies the same rules, see below):
+
+- the `base_url` must name a listed host and port, with no credentials, query or fragment;
+- every connection resolves the name again, requires every address it returns to be acceptable, and connects to one of them (in resolver order, so a dual-stack `localhost` works against an IPv4-only fixture). If a target that was acceptable later resolves somewhere forbidden, the run stops with the findings so far and is `incomplete`. `isolated_test` accepts only loopback and private addresses, `staging` only global ones; unspecified, multicast, link-local, reserved, Teredo and cloud-metadata addresses (AWS, Azure, Alibaba, Oracle) are never accepted, and IPv4 addresses embedded in IPv4-mapped or 6to4 forms are judged as the IPv4 address;
+- redirects are never followed, request bodies are capped at 16 KiB, responses at 1 MiB, and each request has a 10 s timeout;
+- the request and time budgets of `network_tests` apply, and three consecutive failures stop the check (circuit breaker);
+- only `GET`, `HEAD` and `OPTIONS` are sent unless `allow_unsafe_methods` is set.
+
+A refusal is an `error` for the check, not a finding. Request budget, time budget or breaker stops are gaps: coverage is reported as zero with the reason, findings found so far are kept, and the module is `incomplete`.
+
+### `authorization`: ownership and persona tests
+
+The target owns a JSON file (`sarasec-authorization.json` by default) declaring personas (named header sets, usually synthetic bearer tokens) and cases:
+
+```json
+{
+  "version": 1,
+  "personas": {
+    "alice": {"headers": {"Authorization": "Bearer alice-token"}},
+    "bob": {"headers": {"Authorization": "Bearer bob-token"}},
+    "anonymous": {"headers": {}}
+  },
+  "cases": [
+    {"id": "alice-reads-own", "persona": "alice", "method": "GET", "path": "/orders/1", "expect": "allow"},
+    {"id": "bob-reads-alice", "persona": "bob", "method": "GET", "path": "/orders/1", "expect": "deny", "kind": "ownership"},
+    {"id": "anon-reads", "persona": "anonymous", "method": "GET", "path": "/orders/1", "expect": "deny", "kind": "authentication"}
+  ]
+}
+```
+
+`allow` means a 2xx response and `deny` means 401, 403 or 404; a case can override this with `status`. `kind` is `ownership`, `role` or `authentication` and selects the rule:
+
+| Rule | Raised when | Severity |
+|---|---|---|
+| `authorization/bola` | an `ownership` case that must be denied is allowed | high |
+| `authorization/privilege-escalation` | a `role` case that must be denied is allowed | high |
+| `authorization/missing-authentication` | an `authentication` case that must be denied is allowed | high |
+| `authorization/unexpected-denial` | a case that must be allowed is denied | medium |
+| `authorization/unexpected-response` | any other status than expected (for example a 5xx) | medium |
+
+A `deny` case passes on 401, 403 and 404 alike, so a persona that holds credentials and is denied somewhere must also be answered with a 2xx by an `allow` case: otherwise the run is `incomplete`, because the denial may only mean an expired token or a mistyped route. The observed response is what counts, so an `allow` case that is declared to accept 401 is not a working credential. A case without credentials defaults to kind `authentication`, one with credentials to `ownership`. A finding's identity is the case, persona and location, never the observed status, so it matches its baseline when the response changes. Credentials never appear in findings. Coverage is the cases that ran; a case that could not run (refused, budget, unreachable) makes coverage zero with the reason. Cases with unsafe methods are refused unless `allow_unsafe_methods` is set, and then the fixture must be disposable. A case may declare a `cleanup` request that is sent after it; it must answer 2xx, otherwise the run is `incomplete` because the fixture may have been left changed. A cleanup that is genuinely idempotent on a missing resource says so with `"accept": [404]` (a restore that answers 404 did not restore anything).
+
+### `api_contract`: Schemathesis
+
+The check runs Schemathesis from the host `PATH`, pinned to the major version 4 (tested with 4.33), over a repository OpenAPI file (JSON or YAML). Only `http` and `isolated_test` are accepted. Schemathesis is started in a temporary working directory with a fixed seed, no shrinking, one worker, no retries and no redirects, and every request it makes goes through a local forward proxy that applies the guard above. The proxy drops the connection for anything it refuses, so a refusal can never be mistaken for an API response and never becomes a finding.
+
+The OpenAPI file may refer only to itself (`#/...`). Schemathesis fetches remote references on its own, outside the proxy, so a schema with any other `$ref`, `$id`, `operationRef` or `externalValue` is refused (inline them); The file is parsed and every decoded key and value is checked (JSON, or YAML when PyYAML is available to the check; otherwise a YAML contract is refused and should be provided as JSON), and the tool is also pointed at the proxy for anything it would still fetch. Header credentials are passed in a temporary configuration file rather than on the command line, and are removed from error output.
+
+Each failing operation is one finding, rule `api_contract/<check name>` (for example `api_contract/status_code_conformance`), category `api_contract`. Coverage is the operations tested, and a run in which fewer operations were tested than selected is `incomplete`. Operations that errored, an unfinished run and Schemathesis warnings that mean an operation was not really tested (missing auth, not served, base URL mismatch, unresolvable reference, rate limiting, a response body that could not be deserialized, a 405 for a declared method) are gaps, so the module is `incomplete` rather than green.
+
 ## Configuration
 
 Settings go in the manifest under `plugin_checks`, keyed by `<plugin-id>/<check-id>`. They are validated against the descriptor when a plan is built (invalid values are exit code 3).
@@ -194,6 +278,8 @@ plugin_checks:
 | `min_line_percent` | `coverage` | Declared minimum total line coverage; `0` declares none. |
 | `critical_paths`, `min_critical_percent` | `coverage` | Globs that need their own minimum; a pattern with no data in the reports is a finding. |
 | `budgets`, `form_factor`, `min_samples` | `performance_budget` | Budgets (`metric <= number`), the Lighthouse form factor they apply to and the samples a metric needs before it is judged (1-100, default 3); see [Performance budgets](#performance-budgets). |
+| `base_url`, `environment`, `matrix`, `allow_unsafe_methods` | `authorization` | The isolated API (host must be in `network_tests.allowed_hosts`), the environment it belongs to (default `isolated_test`), the repository-relative matrix file and whether unsafe methods may be sent. |
+| `base_url`, `schema`, `max_examples`, `headers`, `allow_unsafe_methods` | `api_contract` | The isolated API, the OpenAPI file (default `openapi.json`), generated cases per operation (1-100, default 10), synthetic credentials as `Name: value` headers (at most 8) and whether mutating operations are tested. |
 
 Report paths must stay inside the checkout. Absolute paths, `..`, symbolic links and special files are refused. When `integrations.ci_artifact_ingest` is `off`, the five report-based checks are planned as `not_configured` and are `incomplete` in a run.
 
@@ -215,7 +301,7 @@ Every module result records the plugin ID, version, package digest, check ID, ef
 
 ## Safety and data flow
 
-Checks run through the host's bounded runner: the target checkout is the working directory and is not writable, the network is denied, the environment is scrubbed and time and output limits apply. They are written against the standard library only, so the bundle adds no dependencies. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
+Checks run through the host's bounded runner: the target checkout is the working directory and is not writable, the network is denied (except for the two dynamic checks, and only under the grant described in [Dynamic API checks](#dynamic-api-checks)), the environment is scrubbed and time and output limits apply. They are written against the standard library only, so the bundle adds no dependencies; Schemathesis is a tool on the host `PATH` like the others. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
 
 The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11) apply unchanged. In particular a plugin is not confined to reading the target, and Windows is refused because no sandbox exists there.
 
@@ -229,4 +315,10 @@ The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-imple
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.
 - The structure checks read source text and syntax only. They do not resolve package aliases, dynamic imports or generated code, cannot see behaviour, and Python is the only language measured for complexity and mutation. Heuristics (no assertion, equivalent mutants, near-copies with renamed identifiers) are reported with their confidence, or not at all, rather than as certainties.
 - Performance budgets are as old and as noisy as the reports. A single Lighthouse run is a weak sample (below `min_samples` the result is incomplete and its findings are low confidence), a median is only as good as the number of runs, and a budget calibrated on one machine class says nothing about another. Lighthouse and pytest-benchmark are the only accepted formats, and changes between two runs are judged through the baseline, not by comparing the reports to each other.
+- The sandbox cannot filter network destinations. The dynamic checks enforce the host grant themselves, and that is only as strong as the check code: once granted, the whole check process can reach any address the operating system allows. A third-party plugin that is granted the network gets no such enforcement unless it implements it.
+- The request budget is counted per request through the guard or proxy, not by the operating system. Concurrency is one: the grant's `max_concurrency` is never exceeded but never used above 1.
+- `api_contract` accepts `http` and `isolated_test` only, disables Schemathesis' unexpected-method probing, and depends on Schemathesis 4.x behaviour (reports and warnings). Another major version is refused rather than guessed at. If Schemathesis is not installed the check is `incomplete`.
+- A host can be listed in the wrong environment: staging is judged only by the address being public, not by what is behind it.
+- Neither dynamic check proves a service is safe: `authorization` finds only the cases the target declared, and `api_contract` finds only what the OpenAPI file describes. Mutating methods are off by default and, when enabled, change whatever the fixture holds.
+- The checks do not run in `pull_request` context and are not launched from the TUI.
 - The license field of the descriptor is `UNLICENSED` until the project chooses one.

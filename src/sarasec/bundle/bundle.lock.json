@@ -2,13 +2,13 @@
   "lock_version": 1,
   "packages": [
     {
-      "digest": "sha256:961edbeff9696e19dc5f2777b7f13b4d8a7adf8d2b34900335e2c1ad8742af26",
+      "digest": "sha256:24476162beb837dca16e5b4260141f83dd1817ef706fccf730cf25d7b632a58a",
       "directory": "quality",
       "plugin_id": "org.sarasec.quality",
       "version": "0.1.0"
     },
     {
-      "digest": "sha256:74931eb5ebcfa13249bfc2ec45467430f9fb387a958a20e3a6603eacfb0efcad",
+      "digest": "sha256:3441f35f6d986653dc314e8261d922c9a58d5b27ad298896d517eb562d8ec27f",
       "directory": "security",
       "plugin_id": "org.sarasec.security",
       "version": "0.1.0"
