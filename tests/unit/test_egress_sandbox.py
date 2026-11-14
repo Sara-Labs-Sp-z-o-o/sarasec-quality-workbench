@@ -127,6 +127,8 @@ def test_an_unlisted_destination_is_refused_and_reported(tmp_path: Path) -> None
 
 
 def test_nothing_else_is_reachable_not_even_the_granted_host_directly(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Unix sockets and the sandbox are not available on Windows")
     with serve() as api, serve() as other, tempfile.TemporaryDirectory(dir="/tmp") as short:
         path = Path(short) / "s.sock"  # a live listener, so a refusal is the sandbox's doing
         listener = socket.socket(socket.AF_UNIX)

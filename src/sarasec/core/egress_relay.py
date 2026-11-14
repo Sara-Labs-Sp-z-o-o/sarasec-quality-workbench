@@ -46,11 +46,17 @@ def _client_to_host(client: socket.socket, host: socket.socket) -> None:
         host.shutdown(socket.SHUT_WR)
 
 
+def _pass(control: socket.socket, remote: socket.socket) -> None:
+    if sys.platform == "win32":  # the host refuses network grants there; this never runs
+        raise OSError("descriptor passing needs a POSIX host")
+    socket.send_fds(control, [b"c"], [remote.fileno()])
+
+
 def _handle(client: socket.socket, control: socket.socket, lock: threading.Lock) -> None:
     local, remote = socket.socketpair()
     try:
         with lock:
-            socket.send_fds(control, [b"c"], [remote.fileno()])
+            _pass(control, remote)
     except OSError:
         client.close()
         local.close()

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import os
-import resource
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -18,6 +18,17 @@ from api_support import Api, serve
 from sarasec.core import egress
 from sarasec.core.egress import EgressBroker, EgressReport
 from sarasec.core.netgrant import NetworkGrant
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="the sandbox's relay passes descriptors, which needs POSIX"
+)
+
+
+def pass_fd(control: socket.socket, fd: int) -> None:
+    """Send a descriptor to the server the way the sandbox's relay does."""
+    if sys.platform == "win32":
+        pytest.skip("descriptor passing needs POSIX")
+    socket.send_fds(control, [b"c"], [fd])
 
 
 def grant(
@@ -509,6 +520,7 @@ def test_the_report_names_what_to_surface() -> None:
     assert "cut short" in (EgressReport(1, 0, 0, 0, (), None, truncated=2).gaps() or "")
 
 
+@posix_only
 def test_a_server_serves_connections_handed_over_a_socket_pair() -> None:
     with serve() as api, broker_for(api) as broker:
         server = egress.EgressServer(broker)
@@ -516,7 +528,7 @@ def test_a_server_serves_connections_handed_over_a_socket_pair() -> None:
         a, b = socket.socketpair()
         control = socket.socket(fileno=server.child_fd)
         try:
-            socket.send_fds(control, [b"c"], [b.fileno()])
+            pass_fd(control, b.fileno())
         finally:
             b.close()
         a.settimeout(10)
@@ -536,12 +548,13 @@ def hand_over(server: egress.EgressServer, raw: bytes) -> socket.socket:
     client, theirs = socket.socketpair()
     control = socket.socket(fileno=os.dup(server.child_fd))
     try:
-        socket.send_fds(control, [b"c"], [theirs.fileno()])
+        pass_fd(control, theirs.fileno())
     finally:
         theirs.close()
         control.close()
     client.settimeout(10)
-    client.sendall(raw)
+    if raw:
+        client.sendall(raw)
     return client
 
 
@@ -595,13 +608,14 @@ def test_a_server_that_never_started_can_be_closed() -> None:
         assert server.close().requests == 0
 
 
+@posix_only
 def test_a_descriptor_that_is_not_a_socket_does_not_stop_the_server() -> None:
     with serve() as api, broker_for(api) as broker:
         server = egress.EgressServer(broker)
         server.start()
         read_end, write_end = os.pipe()
         control = socket.socket(fileno=os.dup(server.child_fd))
-        socket.send_fds(control, [b"c"], [read_end])
+        pass_fd(control, read_end)
         control.close()
         os.close(read_end)
         os.close(write_end)
@@ -616,6 +630,10 @@ def test_a_descriptor_that_is_not_a_socket_does_not_stop_the_server() -> None:
 
 
 def test_descriptors_above_the_select_limit_are_served() -> None:
+    if sys.platform == "win32":
+        pytest.skip("descriptor limits are a POSIX concept")
+    import resource
+
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     wanted = 1400
     if hard != resource.RLIM_INFINITY and hard < wanted:
@@ -635,6 +653,7 @@ def test_descriptors_above_the_select_limit_are_served() -> None:
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
+@posix_only
 def test_closing_does_not_wait_for_connections_stuck_in_the_resolver() -> None:
     release = threading.Event()
     with serve() as api:
@@ -657,6 +676,7 @@ def test_closing_does_not_wait_for_connections_stuck_in_the_resolver() -> None:
         assert elapsed < egress.CLOSE_GRACE_S + 1.5
 
 
+@posix_only
 def test_the_server_forgets_finished_connections() -> None:
     with serve() as api, broker_for(api) as broker:
         server = egress.EgressServer(broker)

@@ -38,6 +38,7 @@ import os
 import re
 import selectors
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -690,6 +691,8 @@ class EgressServer:
         self._child.close()
 
     def _loop(self) -> None:
+        if sys.platform == "win32":  # no descriptor passing there; the host refuses grants anyway
+            return
         while True:
             try:
                 message, fds, _flags, _addr = socket.recv_fds(self._parent, 16, 4)
