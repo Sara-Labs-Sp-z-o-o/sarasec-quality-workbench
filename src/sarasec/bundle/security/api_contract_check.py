@@ -317,7 +317,7 @@ def run(config: dict[str, Any]) -> Result:
             findings,
             0,
             "operations",
-            f"not fully tested: {detail}; " + "; ".join(gaps),
+            f"not fully tested: {detail}; " + "; ".join(gaps) + guard.altered(),
             tool_version=version,
             versions=versions,
         )
@@ -330,7 +330,14 @@ def run(config: dict[str, Any]) -> Result:
             tool_version=version,
             versions=versions,
         )
-    return Result(findings, tested, "operations", detail, tool_version=version, versions=versions)
+    return Result(
+        findings,
+        tested,
+        "operations",
+        detail + guard.altered(),
+        tool_version=version,
+        versions=versions,
+    )
 
 
 if __name__ == "__main__":

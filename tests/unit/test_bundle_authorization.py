@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,16 +10,14 @@ import authorization_check
 import pytest
 from _bundle import CheckError
 from api_support import Api, serve
-from bundle_support import SECURITY_ID, manifest, module_of, run_key
+from bundle_support import SECURITY_ID, manifest, module_of, needs_sandbox, run_key
 from policy_support import sealed
 
 from sarasec.core.planner import Context
 from sarasec.findings.models import ModuleStatus, RunStatus
 from sarasec.policy.engine import evaluate
 
-POSIX = pytest.mark.skipif(
-    sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
-)
+POSIX = needs_sandbox
 KEY = "security.authorization"
 PERSONAS = {
     "alice": {"headers": {"Authorization": "Bearer alice-token"}},

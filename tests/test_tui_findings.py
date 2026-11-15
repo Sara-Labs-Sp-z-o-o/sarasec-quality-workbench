@@ -235,14 +235,17 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
         assert "No findings match" in str(screen.query_one("#findings-heading", Static).render())
         assert not screen.query_one("#findings-list", ListView).display
         assert app.active_bindings["c"].binding.description == "Clear search"
-        from textual.widgets._footer import FooterKey
-
-        clear = next(key for key in screen.query(FooterKey) if key.key == "c")
-        await pilot.click(clear)
-        for _ in range(50):
+        for _ in range(5):  # the footer recomposes as bindings change: look the key up afresh
+            try:
+                await pilot.click(await footer_key(pilot, screen, "c"))
+            except AssertionError:  # the key is gone because an earlier click already cleared it
+                pass
+            for _ in range(10):
+                if len(screen.findings) == 50:
+                    break
+                await pilot.pause(0.1)
             if len(screen.findings) == 50:
                 break
-            await pilot.pause(0.1)
         assert len(screen.findings) == 50 and len(screen.matches) == 52
         assert screen.search_query == "" and search.value == ""
         assert "c" not in app.active_bindings

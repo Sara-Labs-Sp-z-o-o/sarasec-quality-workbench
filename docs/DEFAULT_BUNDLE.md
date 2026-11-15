@@ -184,6 +184,7 @@ target: {environments: [isolated_test]}
 network_tests:
   allowed_environments: [isolated_test]
   allowed_hosts: ["127.0.0.1:8080"]   # host or host:port; no port means the scheme default
+  # unreachable_hosts: []             # optional: listed hosts a check may fail to reach on purpose
   max_requests: 500
   max_duration_seconds: 120
   max_concurrency: 1
@@ -193,11 +194,23 @@ plugin_checks:
     settings: {base_url: "http://127.0.0.1:8080"}
 ```
 
-The grant (environments, hosts and budgets) is handed to the check in the `SARASEC_NETWORK_GRANT` environment variable, and only then does the sandbox allow network at all. The TUI still refuses to launch a check with network access; use the CLI.
+The grant (environments, hosts and budgets) is handed to the check in the `SARASEC_NETWORK_GRANT` environment variable and enforced by the host (next section). The TUI still refuses to launch a check with network access; use the CLI.
+
+### What the host enforces
+
+The sandbox leaves a granted check no network at all. Its only way out is an HTTP proxy that the host runs, named by `SARASEC_EGRESS_PROXY`, and the host decides every connection there, whatever the check does:
+
+- the destination must be in `network_tests.allowed_hosts` (host and port; no port means 80 and 443). A direct connection to a listed host, to any other address, over IPv6, UDP, DNS or a Unix socket fails inside the sandbox;
+- the host resolves the name itself, requires every address it returns to fit the granted environments (`isolated_test` accepts only loopback and private addresses, `staging` only global ones; unspecified, multicast, link-local, reserved, Teredo and cloud-metadata addresses are never accepted, and IPv4 addresses embedded in IPv4-mapped or 6to4 forms are judged as the IPv4 address) and connects to the address it checked, so DNS rebinding changes nothing;
+- the request budget (one per request and per tunnel), the run time and the concurrency of `network_tests` apply, each upload is capped at 1 MiB and each download at 16 MiB (there is no total byte budget, so the request budget bounds the volume), redirects are not followed and a plain connection carries one request. A request whose target cannot be reached makes the run `incomplete`, unless the target's manifest lists that host in `network_tests.unreachable_hosts` (a check that tests unreachable endpoints on purpose needs it; the plugin cannot grant itself that). A check may narrow its environment per request (`X-Sarasec-Environment`) but never widen it;
+- every request must carry a per-run secret (the login in `SARASEC_EGRESS_PROXY`). On macOS the sandbox needs a loopback port, which other local processes could reach; without the secret they get nothing, and cost the run nothing;
+- a check is `incomplete` when the host refused a connection outside the grant (not listed, address, environment, over a cap), stopped it at a budget, or cut a response or request short (over a cap, silent upstream, run time over), even if the check's own output looks clean. Malformed requests and busy replies are visible to the check but do not make it incomplete.
+
+Supported hosts are macOS (`sandbox-exec`) and Linux (bubblewrap with working user namespaces). Anywhere else, and wherever the sandbox cannot run, the check is planned as `blocked_network` with an actionable reason (for example Windows, or a container that forbids user namespaces), and a direct run refuses to start: the grant is never honoured without confinement. On macOS two loopback ports are reserved per run for the relay and for the contract check's own proxy; on Linux the check sits in an empty network namespace.
 
 ### What the check enforces
 
-The sandbox cannot filter by destination, so the bundle enforces it in `_net.py`, which both dynamic checks use for every request they send themselves (the contract check's third-party client goes through a local proxy that applies the same rules, see below):
+On top of that, the bundle applies check-specific rules in `_net.py`, which both dynamic checks use for every request they send themselves (the contract check's third-party client goes through a local proxy that applies the same rules, see below). The requests then travel through the host's broker:
 
 - the `base_url` must name a listed host and port, with no credentials, query or fragment;
 - every connection resolves the name again, requires every address it returns to be acceptable, and connects to one of them (in resolver order, so a dual-stack `localhost` works against an IPv4-only fixture). If a target that was acceptable later resolves somewhere forbidden, the run stops with the findings so far and is `incomplete`. `isolated_test` accepts only loopback and private addresses, `staging` only global ones; unspecified, multicast, link-local, reserved, Teredo and cloud-metadata addresses (AWS, Azure, Alibaba, Oracle) are never accepted, and IPv4 addresses embedded in IPv4-mapped or 6to4 forms are judged as the IPv4 address;
@@ -301,7 +314,7 @@ Every module result records the plugin ID, version, package digest, check ID, ef
 
 ## Safety and data flow
 
-Checks run through the host's bounded runner: the target checkout is the working directory and is not writable, the network is denied (except for the two dynamic checks, and only under the grant described in [Dynamic API checks](#dynamic-api-checks)), the environment is scrubbed and time and output limits apply. They are written against the standard library only, so the bundle adds no dependencies; Schemathesis is a tool on the host `PATH` like the others. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
+Checks run through the host's bounded runner: the target checkout is the working directory and is not writable, the network is denied (except for the two dynamic checks, and only to the destinations of the grant described in [Dynamic API checks](#dynamic-api-checks), through the host's broker), the environment is scrubbed and time and output limits apply. They are written against the standard library only, so the bundle adds no dependencies; Schemathesis is a tool on the host `PATH` like the others. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
 
 The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11) apply unchanged. In particular a plugin is not confined to reading the target, and Windows is refused because no sandbox exists there.
 
@@ -315,8 +328,8 @@ The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-imple
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.
 - The structure checks read source text and syntax only. They do not resolve package aliases, dynamic imports or generated code, cannot see behaviour, and Python is the only language measured for complexity and mutation. Heuristics (no assertion, equivalent mutants, near-copies with renamed identifiers) are reported with their confidence, or not at all, rather than as certainties.
 - Performance budgets are as old and as noisy as the reports. A single Lighthouse run is a weak sample (below `min_samples` the result is incomplete and its findings are low confidence), a median is only as good as the number of runs, and a budget calibrated on one machine class says nothing about another. Lighthouse and pytest-benchmark are the only accepted formats, and changes between two runs are judged through the baseline, not by comparing the reports to each other.
-- The sandbox cannot filter network destinations. The dynamic checks enforce the host grant themselves, and that is only as strong as the check code: once granted, the whole check process can reach any address the operating system allows. A third-party plugin that is granted the network gets no such enforcement unless it implements it.
-- The request budget is counted per request through the guard or proxy, not by the operating system. Concurrency is one: the grant's `max_concurrency` is never exceeded but never used above 1.
+- Network grants are enforced by the host through its HTTP proxy. A `CONNECT` tunnel may only carry TLS: the host refuses a tunnel that does not look like TLS record framing (a handshake record that starts with the ClientHello byte, then well-formed record headers) and cuts it if that stops holding, so plain requests cannot ride through one uncounted. This is a framing check, not verification of a ClientHello or of a TLS session. It cannot see inside the TLS, so the TLS protocol itself (and anything else inside it) is not inspected: list only endpoints the plugin may talk to over TLS. Network checks run on macOS and Linux only.
+- The request budget is counted by the host per request and per tunnel; an HTTPS tunnel is counted once however many requests travel inside it, because the host cannot decrypt TLS (the host would have to intercept it to count them). The bundle's own concurrency is one: the grant's `max_concurrency` is never exceeded but never used above 1.
 - `api_contract` accepts `http` and `isolated_test` only, disables Schemathesis' unexpected-method probing, and depends on Schemathesis 4.x behaviour (reports and warnings). Another major version is refused rather than guessed at. If Schemathesis is not installed the check is `incomplete`.
 - A host can be listed in the wrong environment: staging is judged only by the address being public, not by what is behind it.
 - Neither dynamic check proves a service is safe: `authorization` finds only the cases the target declared, and `api_contract` finds only what the OpenAPI file describes. Mutating methods are off by default and, when enabled, change whatever the fixture holds.

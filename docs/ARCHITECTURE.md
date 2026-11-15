@@ -26,6 +26,7 @@ flowchart LR
 |---|---|---|
 | Target registry/configuration | Typed target manifests, profiles, allowed contexts, module modes | Local UI overrides cannot silently alter approved CI policy |
 | Planner | Computes exact check plan and permissions | No implicit production network access |
+| Egress broker | Host-side proxy that is the only network route of a granted plugin: hosts, ports, address classes and budgets are enforced outside the plugin (macOS and Linux; fails closed elsewhere) | A plugin cannot widen its grant or reach anything directly |
 | Runner | Controls subprocesses, timeouts and cancellation; checks currently run sequentially | Scanners cannot modify target source; artifacts are isolated |
 | Plugin registry / default bundle | Registers bundled and optional independent check descriptors | The same host contract, permissions and policy apply to all plugins |
 | Quality plugins | Reuse target lint, type, test and coverage checks (Ruff, mypy and report ingestion for TypeScript, ESLint, tests and coverage are implemented); architecture/test-integrity checks are planned | Don't claim ESLint ran if the target's script only runs TypeScript |

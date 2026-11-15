@@ -10,9 +10,11 @@ from __future__ import annotations
 import contextlib
 import os
 import platform
+import secrets
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -25,6 +27,14 @@ from enum import StrEnum
 from pathlib import Path
 from typing import IO
 
+from sarasec.core.egress import (
+    LOCAL_PORT_VARIABLE,
+    TOKEN_VARIABLE,
+    EgressBroker,
+    EgressReport,
+    EgressServer,
+)
+from sarasec.core.netgrant import NetworkGrant
 from sarasec.core.winjob import JobObject
 
 IS_WINDOWS = sys.platform == "win32"
@@ -66,7 +76,7 @@ class CommandPolicy:
     allowed_binaries: frozenset[str]
     search_path: str = field(default_factory=lambda: os.environ.get("PATH", os.defpath))
     # Commands run inside an OS sandbox that blocks file writes outside a private workspace
-    # (so the target stays read-only) and, unless ``network=True``, all network access.
+    # (so the target stays read-only) and all network access, except what ``egress`` grants.
     # They are refused when no sandbox is available. Disable only for harmless test commands.
     sandbox: bool = True
 
@@ -79,7 +89,9 @@ class CommandSpec:
     max_output_bytes: int = 1_000_000
     cpu_seconds: int | None = None
     max_file_bytes: int | None = None
-    network: bool = False
+    # A network grant. The command still gets no network of its own: it reaches the granted
+    # destinations only through the host's egress broker (see sarasec.core.egress).
+    egress: NetworkGrant | None = None
     env_passthrough: tuple[str, ...] = ()
     extra_env: Mapping[str, str] = field(default_factory=dict)
 
@@ -93,6 +105,7 @@ class ExecResult:
     duration_s: float
     truncated: bool
     detail: str | None = None
+    egress: EgressReport | None = None
 
     @property
     def ok(self) -> bool:
@@ -152,21 +165,19 @@ _DARWIN_SANDBOX = "/usr/bin/sandbox-exec"
 _SYSTEM_PATH = "/usr/bin:/bin"
 
 
-# System resolver socket: getaddrinfo() needs it whenever network access is allowed.
-_DARWIN_DNS_SOCKET = "/private/var/run/mDNSResponder"
+def _darwin_profile(workspace: str, ports: tuple[int, ...] | None = None) -> str:
+    """Seatbelt profile: no writes outside ``workspace`` and no network.
 
-
-def _darwin_profile(workspace: str, network: bool) -> str:
-    rules = ["(version 1)", "(allow default)"]
-    if network:
-        # Host Unix sockets (docker.sock, ssh-agent, ...) reach services that can write
-        # outside the sandbox; only the DNS resolver stays reachable.
+    ``ports`` are the only exception: loopback ports the egress relay and the command's own local
+    proxy use. Every other destination, host loopback services and DNS included, is denied.
+    """
+    rules = ["(version 1)", "(allow default)", "(deny network*)"]
+    for port in ports or ():
         rules += [
-            "(deny network-outbound (remote unix-socket))",
-            f'(allow network-outbound (remote unix-socket (path-literal "{_DARWIN_DNS_SOCKET}")))',
+            f'(allow network-bind (local ip "localhost:{port}"))',
+            f'(allow network-inbound (local ip "localhost:{port}"))',
+            f'(allow network-outbound (remote ip "localhost:{port}"))',
         ]
-    else:
-        rules.append("(deny network*)")
     rules += [
         # Unsandboxed helpers (LaunchServices, Apple Events targets) would act on the
         # command's behalf outside the sandbox.
@@ -183,7 +194,7 @@ def _darwin_profile(workspace: str, network: bool) -> str:
 
 # Classic BPF that makes socket(AF_UNIX, ...) and io_uring_setup fail with EACCES. This closes
 # the route to host services through pathname Unix sockets on the read-only host filesystem,
-# with or without network access. socketpair() stays allowed (no filesystem path).
+# in every mode. socketpair() stays allowed (no filesystem path).
 _SECCOMP_ARCH = {
     "x86_64": (0xC000003E, 41, 425),  # AUDIT_ARCH_X86_64, socket, io_uring_setup
     "amd64": (0xC000003E, 41, 425),
@@ -244,32 +255,30 @@ def _open_seccomp(stack: contextlib.ExitStack) -> int | None:
 
 
 def sandbox_wrapper(
-    workspace: Path, network: bool, seccomp_fd: int | None = None
+    workspace: Path, ports: tuple[int, ...] | None = None, seccomp_fd: int | None = None
 ) -> tuple[str, ...] | None:
-    """Argv prefix that blocks file writes outside ``workspace`` (and the network unless
-    ``network``), or None when this host cannot provide it.
+    """Argv prefix that blocks file writes outside ``workspace`` and all network access (except
+    loopback ``ports`` on macOS), or None when this host cannot provide it.
 
     macOS uses sandbox-exec. Linux uses bubblewrap with a read-only view of the whole
-    filesystem and a writable private workspace. Windows has no supported mechanism yet,
-    so confined execution is refused there instead of silently unenforced.
+    filesystem, a writable private workspace and an empty network namespace, which has its own
+    loopback. Windows has no supported mechanism yet, so confined execution is refused there
+    instead of silently unenforced.
     """
     ws = str(workspace.resolve())
     if sys.platform == "darwin" and Path(_DARWIN_SANDBOX).exists():
         if '"' in ws or "\\" in ws:
             return None
-        return (_DARWIN_SANDBOX, "-p", _darwin_profile(ws, network))
+        return (_DARWIN_SANDBOX, "-p", _darwin_profile(ws, ports))
     if sys.platform.startswith("linux"):
         bwrap = shutil.which("bwrap", path=_SYSTEM_PATH)
-        # The Unix-socket filter applies in both modes: host sockets reach services that
-        # can write outside the read-only view even when TCP/UDP is allowed.
+        # The Unix-socket filter closes the route to host services through pathname sockets.
         if bwrap and seccomp_fd is not None:
             # A private PID namespace: killing bwrap tears down every descendant, and the
             # command cannot signal host processes.
             argv = [bwrap, "--die-with-parent", "--new-session", "--unshare-pid"]
             argv += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
-            argv += ["--bind", ws, ws, "--seccomp", str(seccomp_fd)]
-            if not network:
-                argv.append("--unshare-net")
+            argv += ["--bind", ws, ws, "--seccomp", str(seccomp_fd), "--unshare-net"]
             return (*argv, "--")
     return None
 
@@ -289,6 +298,47 @@ def sandbox_available() -> bool:
     return _sandbox_ok
 
 
+def egress_support(platform: str | None = None) -> str | None:
+    """None when a network grant can be confined to its destinations on this host, else why not.
+
+    Destination limits need a sandbox that leaves the command no network of its own, which
+    exists on macOS (sandbox-exec) and Linux (bubblewrap with an empty network namespace).
+    Anywhere else the grant is refused rather than left unenforced.
+    """
+    platform = platform or sys.platform
+    if platform == "darwin":
+        if not Path(_DARWIN_SANDBOX).exists():
+            return f"{_DARWIN_SANDBOX} is missing, so the command cannot be confined"
+    elif platform.startswith("linux"):
+        if shutil.which("bwrap", path=_SYSTEM_PATH) is None:
+            return "bubblewrap (bwrap) is not installed; install it to confine network access"
+    else:
+        return (
+            f"{platform} has no sandbox that restricts network destinations; network access "
+            "for plugins is confined only on macOS and Linux"
+        )
+    if not sandbox_available():
+        return (
+            "the sandbox cannot run here (on Linux, unprivileged user namespaces may be disabled); "
+            "refusing to grant network access without it"
+        )
+    return None
+
+
+def _reserve_loopback_ports(count: int) -> tuple[int, ...]:
+    """Free loopback ports for the macOS profile, which names ports and cannot take a range."""
+    socks = []
+    try:
+        for _ in range(count):
+            sock = socket.socket()
+            socks.append(sock)
+            sock.bind(("127.0.0.1", 0))
+        return tuple(int(sock.getsockname()[1]) for sock in socks)
+    finally:
+        for sock in socks:
+            sock.close()
+
+
 def _probe_sandbox() -> bool:
     true = shutil.which("true", path=_SYSTEM_PATH)
     if true is None:
@@ -296,7 +346,7 @@ def _probe_sandbox() -> bool:
     with tempfile.TemporaryDirectory(prefix="sarasec-probe-") as tmp:
         with contextlib.ExitStack() as stack:
             fd = _open_seccomp(stack)
-            wrapper = sandbox_wrapper(Path(tmp), network=False, seccomp_fd=fd)
+            wrapper = sandbox_wrapper(Path(tmp), seccomp_fd=fd)
             if wrapper is None:
                 return False
             try:
@@ -513,20 +563,53 @@ def run_command(
         workspace = Path(tmp)
         if cwd == workspace.resolve() or cwd in workspace.resolve().parents:
             raise ExecError("workspace must be outside the target checkout")
+        command = [binary, *spec.argv[1:]]
         pass_fds: tuple[int, ...] = ()
+        server: EgressServer | None = None
+        ports: tuple[int, ...] | None = None
+        extra_env: dict[str, str] = {}
+        if spec.egress is not None:
+            if not policy.sandbox:
+                raise ExecError(
+                    "network access is granted only to commands that run in the sandbox"
+                )
+            problem = egress_support()
+            if problem is not None:
+                raise ExecError(f"cannot confine network access ({problem}); refusing to run it")
+            token = secrets.token_urlsafe(24)
+            server = EgressServer(EgressBroker(spec.egress, token=token))
+            stack.callback(server.close)
+            extra_env[TOKEN_VARIABLE] = token
+            if sys.platform == "darwin":
+                ports = _reserve_loopback_ports(2)  # the relay's, and the command's own proxy
+                extra_env[LOCAL_PORT_VARIABLE] = str(ports[1])
+            relay = Path(__file__).with_name("egress_relay.py")
+            relay_port = ports[0] if ports else 0
+            command = [
+                sys.executable,
+                "-I",
+                str(relay),
+                str(server.child_fd),
+                str(relay_port),
+                "--",
+                *command,
+            ]
+            pass_fds = (server.child_fd,)
+        argv = command
         if policy.sandbox:
             wrapper = None
             if sandbox_available():
                 fd = _open_seccomp(stack)
-                wrapper = sandbox_wrapper(workspace, spec.network, seccomp_fd=fd)
-                pass_fds = () if fd is None else (fd,)
+                wrapper = sandbox_wrapper(workspace, ports, seccomp_fd=fd)
+                pass_fds = (*pass_fds, *(() if fd is None else (fd,)))
             if wrapper is None:
                 raise ExecError(
                     "cannot confine the command (read-only target, offline) on this platform;"
                     " refusing to run it"
                 )
-            argv = [*wrapper, *argv]
+            argv = [*wrapper, *command]
         env = build_env(spec, policy, workspace)
+        env.update(extra_env)
         kwargs: dict[str, object] = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -557,6 +640,9 @@ def run_command(
                 f"{type(exc).__name__}: {exc.strerror}",
             )
 
+        if server is not None:
+            server.release_child_end()
+            server.start()
         watch = _ExitWatch(proc)
         stack.callback(watch.close)
         if watch.failed is not None:
@@ -651,6 +737,7 @@ def run_command(
             time.monotonic() - start,
             truncated,
             watch.failed,
+            server.close() if server is not None else None,
         )
 
 

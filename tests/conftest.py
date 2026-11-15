@@ -31,3 +31,11 @@ def not_a_pull_request_job(monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite itself may run in a pull request job, which would deny every network grant."""
     for name in ("GITHUB_EVENT_NAME", "CI_MERGE_REQUEST_IID", "CHANGE_ID", "BITBUCKET_PR_ID"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def egress_is_confinable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Planning must not depend on the host OS; tests of the real answer restore it."""
+    from sarasec.core import planner
+
+    monkeypatch.setattr(planner, "egress_support", lambda: None)

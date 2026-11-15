@@ -263,11 +263,12 @@ class Waiver(_Strict):
 class NetworkTests(_Strict):
     allowed_environments: tuple[Environment, ...] = ()
     allowed_hosts: tuple[str, ...] = ()
+    unreachable_hosts: tuple[str, ...] = ()  # listed hosts a check may fail to reach on purpose
     max_requests: int = Field(default=100, ge=1, le=10_000)
     max_duration_seconds: int = Field(default=120, ge=1, le=3_600)
     max_concurrency: int = Field(default=2, ge=1, le=16)
 
-    @field_validator("allowed_hosts")
+    @field_validator("allowed_hosts", "unreachable_hosts")
     @classmethod
     def _hosts(cls, v: tuple[str, ...]) -> tuple[str, ...]:
         for host in v:
@@ -330,6 +331,11 @@ class Manifest(_Strict):
             raise ValueError("network 'allowed' requires network_tests.allowed_environments")
         if self.network_tests.allowed_hosts and not self.network_tests.allowed_environments:
             raise ValueError("allowed_hosts requires allowed_environments")
+        unlisted = set(self.network_tests.unreachable_hosts) - set(self.network_tests.allowed_hosts)
+        if unlisted:
+            raise ValueError(
+                f"network_tests.unreachable_hosts must also be in allowed_hosts: {sorted(unlisted)}"
+            )
         return self
 
     def effective_profiles(self) -> dict[str, tuple[str, ...]]:

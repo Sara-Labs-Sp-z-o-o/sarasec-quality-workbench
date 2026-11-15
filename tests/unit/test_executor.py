@@ -25,8 +25,10 @@ from sarasec.core.executor import (
     run_command,
     safe_path_arg,
 )
+from sarasec.core.netgrant import NetworkGrant
 
 PY = Path(sys.executable).resolve()
+GRANT = NetworkGrant(("isolated_test",), ("127.0.0.1:1",), 5, 60, 1)
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX behavior")
 
 
@@ -223,7 +225,7 @@ def test_execution_is_refused_when_no_sandbox_exists(
     with pytest.raises(ExecError, match="refusing"):
         run_command(py(target, "print(1)"), pol)
     with pytest.raises(ExecError, match="refusing"):
-        run_command(py(target, "print(1)", network=True), pol)
+        run_command(py(target, "print(1)", egress=GRANT), pol)
 
 
 needs_sandbox = pytest.mark.skipif(
@@ -232,12 +234,25 @@ needs_sandbox = pytest.mark.skipif(
 
 
 @needs_sandbox
-def test_network_is_blocked_by_default_and_allowed_on_request(target: Path, listener: int) -> None:
+def test_direct_connections_are_blocked_with_or_without_a_network_grant(
+    target: Path, listener: int
+) -> None:
     pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
-    assert run_command(connect_spec(target, listener, network=True), pol).exit_code == 0
-    blocked = run_command(connect_spec(target, listener), pol)
-    assert blocked.status is ExecStatus.COMPLETED
-    assert blocked.exit_code == 7
+    for kw in (
+        {},
+        {"egress": NetworkGrant(("isolated_test",), (f"127.0.0.1:{listener}",), 5, 60, 1)},
+    ):
+        blocked = run_command(connect_spec(target, listener, **kw), pol)
+        assert blocked.status is ExecStatus.COMPLETED
+        assert blocked.exit_code == 7, (
+            "even the granted destination is reachable only via the broker"
+        )
+
+
+def test_a_network_grant_needs_the_sandbox(target: Path) -> None:
+    pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent), sandbox=False)
+    with pytest.raises(ExecError, match="only to commands that run in the sandbox"):
+        run_command(py(target, "print(1)", egress=GRANT), pol)
 
 
 GRANDCHILD = (
@@ -286,7 +301,7 @@ def test_target_is_read_only_but_the_private_workspace_is_writable(
 ) -> None:
     outside = tmp_path / "outside.txt"
     pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))
-    spec = CommandSpec((PY.name, "-c", WRITE, str(outside)), target, network=True)
+    spec = CommandSpec((PY.name, "-c", WRITE, str(outside)), target, egress=GRANT)
     r = run_command(spec, pol)
     assert r.stdout.decode().split() == ["denied", "wrote", "denied"], r.stderr
     assert not (target / "injected.txt").exists()
@@ -329,7 +344,7 @@ def test_host_unix_sockets_are_unreachable_with_or_without_network(target: Path)
         spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target)
         blocked = run_command(spec, pol)
         assert blocked.stdout.decode().strip() == "denied", blocked.stderr
-        open_spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target, network=True)
+        open_spec = CommandSpec((PY.name, "-c", UNIX_CONNECT, str(path)), target, egress=GRANT)
         networked = run_command(open_spec, pol)
         assert networked.stdout.decode().strip() == "denied", networked.stderr
     finally:
@@ -346,15 +361,23 @@ def test_seccomp_filter_is_well_formed() -> None:
 
 
 def test_darwin_profile_blocks_out_of_sandbox_helpers() -> None:
-    for network in (False, True):
-        profile = executor._darwin_profile("/ws", network)
+    for ports in (None, (4000, 4001)):
+        profile = executor._darwin_profile("/ws", ports)
         assert "(deny appleevent-send)" in profile
         assert "(deny lsopen)" in profile
         assert "com.apple.coreservices.launchservicesd" in profile
-    networked = executor._darwin_profile("/ws", True)
-    assert "(deny network-outbound (remote unix-socket))" in networked
-    assert "mDNSResponder" in networked
-    assert "(deny network*)" in executor._darwin_profile("/ws", False)
+        assert "(deny network*)" in profile
+
+
+def test_darwin_profile_opens_only_the_named_loopback_ports() -> None:
+    closed = executor._darwin_profile("/ws", None)
+    assert "network-outbound" not in closed and "mDNSResponder" not in closed
+    profile = executor._darwin_profile("/ws", (4000, 4001))
+    for port in (4000, 4001):
+        assert f'(allow network-outbound (remote ip "localhost:{port}"))' in profile
+        assert f'(allow network-bind (local ip "localhost:{port}"))' in profile
+    assert profile.count("(allow network-outbound") == 2
+    assert profile.index("(deny network*)") < profile.index("(allow network-outbound")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox")
@@ -568,3 +591,8 @@ def test_a_broken_exit_watch_kills_the_group_and_reports_not_started(
     assert pidfile.exists() and pidfile.read_text(), "the grandchild never started"
     pid = int(pidfile.read_text())
     assert _wait_until(lambda: not _alive(pid)), "a group member survived the watcher failure"
+
+
+def test_unsupported_platforms_fail_closed_with_an_actionable_message() -> None:
+    message = executor.egress_support("win32")
+    assert message is not None and "macOS" in message and "Linux" in message

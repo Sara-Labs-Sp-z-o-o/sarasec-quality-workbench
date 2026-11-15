@@ -1,16 +1,18 @@
-"""Destination-checked, budgeted HTTP for the dynamic checks (standard library only).
+"""Budgeted HTTP for the dynamic checks, through the host's egress proxy (standard library only).
 
-The host sandbox cannot filter by destination, so a check that was granted network access has
-to keep itself inside the grant, and this module is where it does:
+The host gives a network-granted check no network of its own: the sandbox leaves only a loopback
+proxy (``SARASEC_EGRESS_PROXY``) whose other end is the host's egress broker. The broker enforces
+the grant outside this process: the host and port must be listed, the name is resolved and every
+address checked against the environment (``isolated_test``: loopback or private; ``staging``:
+public; never link-local, metadata, multicast or unspecified ones) and the connection goes to the
+checked address, so a name that changes its answer cannot move a request elsewhere.
 
-* the target must be named in the grant's host list, in an environment the grant allows, and
-  every address its name resolves to must fit that environment (``isolated_test``: loopback or
-  private addresses; ``staging``: public addresses; never link-local, metadata, multicast or
-  unspecified ones). The name is resolved again for every connection and the connection goes to
-  the checked address, so a name that changes its answer cannot move a request elsewhere;
-* nothing is sent before those checks passed, redirects are never followed, request and response
-  bodies are capped, only the allowed methods are sent, and the request count, the run time and
-  consecutive connection failures stop the run, which the check reports as incomplete.
+This module adds what is specific to a check, and what it would still need if the host were
+absent: the target must be named in the grant and its environment allowed, only the allowed
+methods are sent, request and response bodies and paths are bounded, redirects are never
+followed, and the request count, the run time and consecutive connection failures stop the run,
+which the check reports as incomplete. A refusal by the host is a configuration error before
+anything succeeded, and a stop afterwards (what already ran still counts).
 
 ``Proxy`` puts the same guard in front of a third-party client (Schemathesis) that cannot be
 trusted to follow these rules itself.
@@ -18,25 +20,32 @@ trusted to follow these rules itself.
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hmac
 import http.client
 import http.server
-import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import _bundle
 from _bundle import CheckError
 
 GRANT_VARIABLE = "SARASEC_NETWORK_GRANT"
+PROXY_VARIABLE = "SARASEC_EGRESS_PROXY"
+LOCAL_PORT_VARIABLE = "SARASEC_EGRESS_LOCAL_PORT"
+LOCAL_USER = "sarasec"
+ENVIRONMENT_HEADER = "X-Sarasec-Environment"
+EGRESS_HEADER = "X-Sarasec-Egress"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 ENVIRONMENTS = ("isolated_test", "staging")
@@ -46,15 +55,6 @@ REQUEST_TIMEOUT_S = 10.0
 BREAKER_THRESHOLD = 3
 MAX_NOTES = 5
 _DEFAULT_PORT = {"http": 80, "https": 443}
-_CONTROL_PLANE = frozenset(
-    ipaddress.ip_address(a)
-    for a in (
-        "fd00:ec2::254",  # AWS metadata over IPv6
-        "168.63.129.16",  # Azure wireserver
-        "100.100.100.200",  # Alibaba Cloud metadata
-        "192.0.0.192",  # Oracle Cloud metadata
-    )
-)
 _HOP_BY_HOP = frozenset(
     {
         "connection",
@@ -71,6 +71,7 @@ _HOP_BY_HOP = frozenset(
     }
 )
 _PATH = re.compile(r"/[^\s#]*")
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
 class Refused(CheckError):
@@ -130,6 +131,11 @@ class Endpoint:
         host = f"[{self.host}]" if ":" in self.host else self.host
         return host if self.port == _DEFAULT_PORT[self.scheme] else f"{host}:{self.port}"
 
+    @property
+    def hostport(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{host}:{self.port}"
+
 
 def parse_endpoint(url: str) -> Endpoint:
     try:
@@ -167,70 +173,6 @@ def is_listed(endpoint: Endpoint, grant: Grant) -> bool:
     return False
 
 
-def refusal(address: str, environment: str) -> str | None:
-    """Why an address may not be contacted in this environment, or None."""
-    try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-    except ValueError:
-        return "is not an IP address"
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.teredo is not None:
-            return "is a Teredo tunnel address"
-        embedded = ip.ipv4_mapped or ip.sixtofour
-        if embedded is not None:  # judged as the IPv4 address it carries
-            ip = embedded
-    if (
-        ip.is_unspecified
-        or ip.is_multicast
-        or ip.is_link_local
-        or (ip.is_reserved and not ip.is_loopback)  # ::1 sits in a reserved IPv6 block
-        or ip in _CONTROL_PLANE
-    ):
-        return "is a control-plane or non-routable address"
-    if environment == "isolated_test":
-        if ip.is_loopback or ip.is_private:
-            return None
-        return "is a public address, and an isolated_test target must be local or private"
-    return None if ip.is_global else "is a private or loopback address, and staging must be public"
-
-
-def resolve(host: str, port: int, environment: str) -> list[str]:
-    """Every address of a host, all of which must be allowed; otherwise nothing is contacted."""
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise Unreachable(f"cannot resolve {_bundle.clean(host, 100)}") from exc
-    addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
-    if not addresses:
-        raise Unreachable(f"cannot resolve {_bundle.clean(host, 100)}")
-    for address in addresses:
-        why = refusal(address, environment)
-        if why:
-            raise Refused(f"{_bundle.clean(host, 100)} resolves to {address}, which {why}")
-    return addresses
-
-
-class _Pinned(http.client.HTTPConnection):
-    def __init__(self, host: str, port: int, address: str) -> None:
-        super().__init__(host, port, timeout=REQUEST_TIMEOUT_S)
-        self.address = address
-
-    def connect(self) -> None:
-        self.sock = socket.create_connection((self.address, self.port), self.timeout)
-
-
-class _PinnedTLS(http.client.HTTPSConnection):
-    def __init__(self, host: str, port: int, address: str) -> None:
-        super().__init__(
-            host, port, timeout=REQUEST_TIMEOUT_S, context=ssl.create_default_context()
-        )
-        self.address = address
-
-    def connect(self) -> None:
-        raw = socket.create_connection((self.address, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)  # type: ignore[attr-defined]
-
-
 @dataclass(frozen=True)
 class Reply:
     status: int
@@ -249,6 +191,7 @@ class Guard:
         environment: str,
         methods: tuple[str, ...],
         clock: Callable[[], float] = time.monotonic,
+        proxy: str | None = None,
     ) -> None:
         if environment not in ENVIRONMENTS:
             raise Refused(f"unknown environment {_bundle.clean(environment, 40)!r}")
@@ -258,6 +201,7 @@ class Guard:
             raise Refused(
                 f"{_bundle.clean(endpoint.authority, 100)} is not in network_tests.allowed_hosts"
             )
+        self.proxy = _proxy_address(proxy or os.environ.get(PROXY_VARIABLE))
         self.grant, self.endpoint, self.environment = grant, endpoint, environment
         self.methods = methods
         self.clock = clock
@@ -266,17 +210,12 @@ class Guard:
         self.notes: list[str] = []
         self.strays = 0
         self.refused_methods = 0
+        self.dropped_headers = 0
         self._failures = 0
         self._resolved = False
         self._lock = threading.Lock()
         self._gate = threading.BoundedSemaphore(grant.max_concurrency)
         self.deadline = clock() + grant.max_duration_seconds
-        # Checked before the first request, so a production-like or unknown target is refused
-        # without any traffic.
-        try:
-            resolve(endpoint.host, endpoint.port, environment)
-        except Unreachable as exc:
-            raise Refused(str(exc)) from exc
 
     def stop(self, why: str) -> None:
         with self._lock:
@@ -324,26 +263,16 @@ class Guard:
             raise Refused(f"request body exceeds {MAX_REQUEST_BODY} bytes")
         self.admit()
         with self._gate:
-            try:
-                addresses = resolve(self.endpoint.host, self.endpoint.port, self.environment)
-            except Unreachable:
-                self._failed()
-                raise
-            except Refused as exc:
-                if not self._resolved:
-                    raise  # the configured target was never acceptable: a configuration error
-                # It was acceptable and no longer is (a changed DNS answer): stop, keep what ran.
-                self.stop(f"the target's address changed and was refused: {exc}")
-                raise Stopped(self.stopped) from exc
-            self._resolved = True
-            connection = self._connect(addresses)
             sent = {k: v for k, v in headers.items() if k.lower() not in _HOP_BY_HOP}
+            for name in [k for k, v in sent.items() if _CONTROL.search(k) or _CONTROL.search(v)]:
+                del sent[name]  # the host refuses these; Schemathesis probes with a NUL byte
+                self.dropped_headers += 1
             sent["Connection"] = "close"
+            connection, target = self._connection(path, sent)
             try:
-                connection.request(
-                    method, self.endpoint.prefix + path, body=body or None, headers=sent
-                )
+                connection.request(method, target, body=body or None, headers=sent)
                 response = connection.getresponse()
+                self._check_marker(response)
                 data = response.read(MAX_RESPONSE_BODY + 1)
                 reply = Reply(
                     response.status,
@@ -352,29 +281,67 @@ class Guard:
                     len(data) > MAX_RESPONSE_BODY,
                 )
             except (OSError, http.client.HTTPException) as exc:
-                self._failed()
-                raise Unreachable(f"request failed: {type(exc).__name__}") from exc
+                self._interpret(exc)
+                raise  # not reached: _interpret always raises
             finally:
                 connection.close()
+        self._resolved = True
         self._succeeded()
         return reply
 
-    def _connect(self, addresses: list[str]) -> http.client.HTTPConnection:
-        """Connect to the first of the already-checked addresses that accepts, in resolver order."""
-        for address in addresses:
-            connection: http.client.HTTPConnection = (
-                _PinnedTLS(self.endpoint.host, self.endpoint.port, address)
-                if self.endpoint.scheme == "https"
-                else _Pinned(self.endpoint.host, self.endpoint.port, address)
+    def _connection(
+        self, path: str, headers: dict[str, str]
+    ) -> tuple[http.client.HTTPConnection, str]:
+        """A connection to the host's egress proxy and the request target to send over it."""
+        host, port, login = self.proxy
+        endpoint = self.endpoint
+        if endpoint.scheme == "https":
+            tls = http.client.HTTPSConnection(
+                host, port, timeout=REQUEST_TIMEOUT_S, context=ssl.create_default_context()
             )
-            try:
-                connection.connect()
-            except OSError:
-                connection.close()
-                continue
-            return connection
+            tunnel = {ENVIRONMENT_HEADER: self.environment, **login}
+            tls.set_tunnel(endpoint.host, endpoint.port, tunnel)
+            return tls, endpoint.prefix + path
+        headers[ENVIRONMENT_HEADER] = self.environment
+        headers.update(login)
+        plain = http.client.HTTPConnection(host, port, timeout=REQUEST_TIMEOUT_S)
+        return plain, f"http://{endpoint.hostport}{endpoint.prefix}{path}"
+
+    def _check_marker(self, response: http.client.HTTPResponse) -> None:
+        marker = response.getheader(EGRESS_HEADER)
+        if marker == "refused":
+            self._refused(response.reason)
+        if marker == "unreachable":
+            self._failed()
+            raise Unreachable("the host could not reach the target")
+
+    def _interpret(self, exc: Exception) -> None:
+        """Turn a failed exchange into the right error. A refused tunnel arrives as an OSError."""
+        match = re.match(r"Tunnel connection failed: (\d{3}) (.*)", str(exc), re.S)
+        if match:
+            if match.group(1) == "502":
+                self._failed()
+                raise Unreachable("the host could not reach the target") from exc
+            self._refused(match.group(2))
         self._failed()
-        raise Unreachable("cannot connect to any address of the target")
+        raise Unreachable(f"request failed: {type(exc).__name__}") from exc
+
+    def _refused(self, reason: str) -> None:
+        """The host refused a connection: ``reason`` is ``code: detail``. Always raises."""
+        code, _, detail = reason.partition(": ")
+        detail = _bundle.clean(detail or code, 200)
+        if code == "budget":
+            self.stop(detail)
+            raise Stopped(self.stopped)
+        if code == "address" and self._resolved:
+            # It was acceptable and no longer is (a changed DNS answer): stop, keep what ran.
+            self.stop(f"the target's address changed and was refused: {detail}")
+            raise Stopped(self.stopped)
+        if code == "busy":
+            self._failed()
+            raise Unreachable("the host's connection limit was reached")
+        # The configured target was never acceptable: a configuration error.
+        raise Refused(f"the host refused the connection ({code}): {detail}")
 
     def gaps(self) -> list[str]:
         out = []
@@ -392,20 +359,55 @@ class Guard:
             f"({self.environment})"
         )
 
+    def altered(self) -> str:
+        """What was changed on the way out, for the end of a report (empty when nothing was)."""
+        if not self.dropped_headers:
+            return ""
+        return f"; {self.dropped_headers} header(s) with control characters were not sent"
+
+
+def _proxy_address(url: str | None) -> tuple[str, int, dict[str, str]]:
+    """Host, port and the login header of the egress proxy (empty when it has no login)."""
+    if not url:
+        raise Refused(
+            "the host provided no egress proxy; a network check runs only under the host's "
+            f"sandbox ({PROXY_VARIABLE} is not set)"
+        )
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError as exc:
+        raise Refused("the egress proxy address is malformed") from exc
+    if parts.scheme != "http" or not host or not port:
+        raise Refused("the egress proxy address is malformed")
+    return host, port, _login(parts.username, parts.password)
+
+
+def _login(user: str | None, password: str | None) -> dict[str, str]:
+    if user is None:
+        return {}
+    secret = f"{unquote(user)}:{unquote(password or '')}".encode()
+    return {"Proxy-Authorization": "Basic " + base64.b64encode(secret).decode()}
+
 
 class Proxy:
     """A local forward proxy that lets a third-party client reach only the guarded target."""
 
     def __init__(self, guard: Guard) -> None:
         self.guard = guard
-        handler = _handler(guard)
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self._secret = secrets.token_urlsafe(24)  # other local processes can reach the port
+        handler = _handler(guard, self._secret)
+        try:
+            wanted = int(os.environ.get(LOCAL_PORT_VARIABLE) or 0)
+            self._server = http.server.ThreadingHTTPServer(("127.0.0.1", wanted), handler)
+        except (OSError, ValueError) as exc:
+            raise CheckError("cannot start the local proxy for the API tool") from exc
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self._server.server_address[1]}"
+        return f"http://{LOCAL_USER}:{self._secret}@127.0.0.1:{self._server.server_address[1]}"
 
     def __enter__(self) -> Proxy:
         self._thread.start()
@@ -416,7 +418,9 @@ class Proxy:
         self._server.server_close()
 
 
-def _handler(guard: Guard) -> type[http.server.BaseHTTPRequestHandler]:
+def _handler(guard: Guard, secret: str) -> type[http.server.BaseHTTPRequestHandler]:
+    wanted = _login(LOCAL_USER, secret)["Proxy-Authorization"].encode()
+
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
@@ -445,6 +449,9 @@ def _handler(guard: Guard) -> type[http.server.BaseHTTPRequestHandler]:
                 self.connection.shutdown(socket.SHUT_RDWR)
 
         def _forward(self) -> None:
+            given = self.headers.get("Proxy-Authorization", "").encode("latin-1", "replace")
+            if not hmac.compare_digest(given, wanted):
+                return self._abort()  # not the API tool: it carries the secret in its proxy URL
             parts = urlsplit(self.path)
             endpoint = guard.endpoint
             if (
