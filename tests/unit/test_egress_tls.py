@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import socket
 import ssl
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -209,6 +210,10 @@ def test_https_body_limit_and_response_limit_apply(monkeypatch: pytest.MonkeyPat
         assert broker.report().truncated == 1
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the broker runs on POSIX; Windows shutdown does not wake a blocked socket read",
+)
 def test_closing_the_broker_interrupts_a_client_tls_handshake() -> None:
     with tls_api() as (api, broker):
         client, server = socket.socketpair()
