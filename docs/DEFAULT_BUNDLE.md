@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with six, two of them dynamic checks that send requests to an isolated API (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with seven, three of them dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -335,3 +335,42 @@ The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-imple
 - Neither dynamic check proves a service is safe: `authorization` finds only the cases the target declared, and `api_contract` finds only what the OpenAPI file describes. Mutating methods are off by default and, when enabled, change whatever the fixture holds.
 - The checks do not run in `pull_request` context and are not launched from the TUI.
 - The license field of the descriptor is `UNLICENSED` until the project chooses one.
+
+
+## Curated DAST (E-BPR09, first part)
+
+`org.sarasec.security/dast` takes over `security.dast`. It is **off by default**. Existing manifests that set `checks.security.dast.engine: nuclei` must remove `engine` when registering the bundle; the plugin alias chooses the scanner, and settings belong under `plugin_checks.org.sarasec.security/dast`. Enabling it explicitly runs [Nuclei 3.11.1](https://github.com/projectdiscovery/nuclei/releases/tag/v3.11.1) with exactly two templates shipped and digest-pinned with the bundle:
+
+| Rule | Request below `base_url` | Evidence | Severity |
+|---|---|---|---|
+| `dast/sarasec-exposed-git-head` | `GET /.git/HEAD` | HTTP 200 with a Git HEAD reference | high |
+| `dast/sarasec-directory-listing` | `GET /` | HTTP 200 with an index title and parent-directory link | medium |
+
+These narrow rules detect public exposure patterns, not general application vulnerabilities. No template paths, arbitrary request paths or authentication headers can be supplied by the target. Nuclei's default catalog and user configuration are replaced with an isolated empty catalog/configuration. Updates, OAST, redirects, retries, probing, clustering, code, JavaScript, headless and fuzzing templates are not enabled. Only the two explicit template files run, one at a time. Another Nuclei version is incomplete.
+
+Each request goes through an authenticated, method/path-restricted local proxy and the host egress broker. The proxy exposes an HTTP view to Nuclei, then the guard reconstructs the original HTTP or HTTPS request. HTTPS retains host certificate/hostname verification and the request budget; there is no opaque scanner-owned tunnel. Only `GET` on the two previewed paths, without a body, is allowed. Staging requires public addresses; isolated fixtures require private/loopback addresses. Pull-request jobs cannot obtain a grant, and production is not an allowed environment. Cancellation and read-only execution use the existing sandbox.
+
+Coverage is **two templates only when each exchanged exactly one request and completed without gaps**. Missing or unsupported binaries, no requests, a partial run, unexpected paths/methods, a budget stop, redirects, rate limits, server errors, truncated responses and tool errors never become a pass. Findings already found before a budget stop are retained. Reports keep the pinned scanner version and template hashes, plus stable scenario references under `scenarios/dast`; this is a virtual location, not a claim that such a source file exists. Response bodies, request dumps, extracted values and scanner-supplied descriptions are discarded.
+
+### Synthetic local walkthrough
+
+Install the pinned Nuclei release on `PATH`, then start this loopback-only server in another terminal:
+
+```bash
+uv run python examples/demo_dast_server.py
+```
+
+The server returns fixed synthetic strings and never reads repository files. In the original terminal:
+
+```bash
+uv run sarasec plugins bundle add
+uv run sarasec plan --manifest examples/targets/dast/sarasec.yaml --dry-run
+uv run sarasec plan --manifest examples/targets/dast/sarasec.yaml --json
+uv run sarasec run --manifest examples/targets/dast/sarasec.yaml --repo .
+```
+
+The dry run performs no tool invocation or network I/O. Its text and JSON list both exact request URLs, the environment, allowlisted hosts and request/time/concurrency budgets. The same scope is shown in the TUI plan preview; the TUI still refuses to launch network checks, so execute this scan through the CLI. On a supported sandbox, the synthetic fixture produces two audit findings with two-template coverage; audit mode does not itself block policy. Stop the server with Ctrl-C afterwards. On Windows, planning works but scanner execution remains unavailable.
+
+![Actual TUI plan preview for the synthetic DAST fixture](assets/screenshots/06-dast-scope.png)
+
+Promptfoo red-teaming, model token/cost budgets and external-model opt-in are the remaining E-BPR09 work. They are not implemented by this DAST adapter.

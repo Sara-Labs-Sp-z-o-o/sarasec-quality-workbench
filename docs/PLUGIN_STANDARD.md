@@ -105,3 +105,10 @@ The decrypted request must use an origin-form path and one `Host` matching the C
 - aliases: the built-in key and its `off` switch are preserved, and an `engine` override is refused.
 
 **Not implemented yet:** the suite lives in this repository's tests and drives the two fixture plugins; it is not yet packaged for third-party packs to run against their own plugin. It is skipped on Windows, where plugin execution is refused. The TUI run screen applies the shared policy evaluator and can compare against a verified stored baseline for the selected target; exported baseline files, line diffs and rename maps remain CLI-only.
+
+
+### Optional HTTP preview metadata
+
+A plugin may declare `extensions.org.sarasec.http-preview` as a map from local check id to `base_url_option`, `environment_option`, and a bounded `requests` list of `{method, path}` entries. The first two names refer to validated effective settings. URLs must be HTTP(S), without credentials, query or fragment; environments are `isolated_test` or `staging`; paths are relative to the base URL and cannot contain controls, query, fragment or backslash. The host adds the manifest's allowlist and budgets to `network_preview` in the shared plan JSON and renders the same data in CLI and TUI previews. Disabled checks have no preview. Planning reads metadata only and never invokes a plugin or opens a socket.
+
+This optional extension is a declaration for operator review, **not permission or proof of what a plugin will send**. The host's grant and broker still enforce destinations and budgets. Older hosts may ignore the extension. The default DAST check additionally enforces its declared methods and paths with its local guard, and its conformance tests compare the declaration with the shipped templates. Malformed preview metadata on an enabled network check is a planning error.

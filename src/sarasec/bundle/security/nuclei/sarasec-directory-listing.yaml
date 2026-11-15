@@ -1,0 +1,20 @@
+id: sarasec-directory-listing
+info:
+  name: Public directory listing
+  author: sarasec
+  severity: medium
+http:
+  - method: GET
+    path: ["{{BaseURL}}/"]
+    redirects: false
+    max-redirects: 0
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: regex
+        part: body
+        regex: ['(?i)<title>Index of /[^<]*</title>']
+      - type: word
+        part: body
+        words: ['href="../"']

@@ -33,6 +33,14 @@ jobs:
         run: |
           uv tool install "schemathesis>=4,<5"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Nuclei (curated DAST fixture tests)
+        if: runner.os == 'Linux'
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/nuclei.zip" https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip
+          echo "ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6  $RUNNER_TEMP/nuclei.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/nuclei.zip" nuclei -d "$RUNNER_TEMP/nuclei-bin"
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "$RUNNER_TEMP/nuclei-bin/nuclei" "$HOME/.local/bin/nuclei"
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .

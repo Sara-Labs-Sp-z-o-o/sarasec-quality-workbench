@@ -12,6 +12,7 @@ Capture these screens in `docs/assets/screenshots/` from a **running** build usi
 | `02-modules.png` | Module toggles | Quality/security categories, off/audit/gate states and availability |
 | `03-run.png` | Scan plan or active scan | Checks selected, status and progress, errors distinguished from findings |
 | `04-findings.png` | Results and baseline comparison | New, existing and regressed issues; severity and filtering |
+| `06-dast-scope.png` | Synthetic DAST plan preview | Exact GET URLs, environment, allowlist and request/time/concurrency limits |
 | `05-finding-detail.png` | Agent-ready finding | Rule, source location, sanitized evidence and remediation verification instructions |
 
 Do not add broken README image links before the corresponding images are committed. Replace the README's "pending screenshots" note with actual captioned images only after visual review. Update changed screenshots in the same PR as the UI change.

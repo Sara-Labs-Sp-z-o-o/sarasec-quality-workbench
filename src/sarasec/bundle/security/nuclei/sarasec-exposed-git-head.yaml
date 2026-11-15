@@ -1,0 +1,17 @@
+id: sarasec-exposed-git-head
+info:
+  name: Public Git HEAD reference
+  author: sarasec
+  severity: high
+http:
+  - method: GET
+    path: ["{{BaseURL}}/.git/HEAD"]
+    redirects: false
+    max-redirects: 0
+    matchers-condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: regex
+        part: body
+        regex: ['(?m)^ref: refs/heads/[A-Za-z0-9/_.-]+\s*$']

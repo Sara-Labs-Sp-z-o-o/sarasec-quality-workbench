@@ -192,6 +192,7 @@ class Guard:
         methods: tuple[str, ...],
         clock: Callable[[], float] = time.monotonic,
         proxy: str | None = None,
+        paths: frozenset[str] | None = None,
     ) -> None:
         if environment not in ENVIRONMENTS:
             raise Refused(f"unknown environment {_bundle.clean(environment, 40)!r}")
@@ -202,6 +203,8 @@ class Guard:
                 f"{_bundle.clean(endpoint.authority, 100)} is not in network_tests.allowed_hosts"
             )
         self.proxy = _proxy_address(proxy or os.environ.get(PROXY_VARIABLE))
+        self.paths = paths
+        self.completed: dict[str, int] = {}
         self.grant, self.endpoint, self.environment = grant, endpoint, environment
         self.methods = methods
         self.clock = clock
@@ -259,6 +262,12 @@ class Guard:
             raise Refused(f"method {_bundle.clean(method, 20)} is not allowed for this check")
         if not _PATH.fullmatch(path):
             raise Refused("request path must start with / and contain no whitespace or #")
+        if self.paths is not None and path not in self.paths:
+            self.strays += 1
+            raise Refused("request path is outside the curated scope")
+        if self.paths is not None and body:
+            self.strays += 1
+            raise Refused("curated requests must not carry a body")
         if len(body) > MAX_REQUEST_BODY:
             raise Refused(f"request body exceeds {MAX_REQUEST_BODY} bytes")
         self.admit()
@@ -287,6 +296,8 @@ class Guard:
                 connection.close()
         self._resolved = True
         self._succeeded()
+        with self._lock:
+            self.completed[path] = self.completed.get(path, 0) + 1
         return reply
 
     def _connection(
@@ -396,10 +407,10 @@ def _login(user: str | None, password: str | None) -> dict[str, str]:
 class Proxy:
     """A local forward proxy that lets a third-party client reach only the guarded target."""
 
-    def __init__(self, guard: Guard) -> None:
+    def __init__(self, guard: Guard, *, http_bridge: bool = False) -> None:
         self.guard = guard
         self._secret = secrets.token_urlsafe(24)  # other local processes can reach the port
-        handler = _handler(guard, self._secret)
+        handler = _handler(guard, self._secret, http_bridge=http_bridge)
         try:
             wanted = int(os.environ.get(LOCAL_PORT_VARIABLE) or 0)
             self._server = http.server.ThreadingHTTPServer(("127.0.0.1", wanted), handler)
@@ -421,7 +432,9 @@ class Proxy:
         self._server.server_close()
 
 
-def _handler(guard: Guard, secret: str) -> type[http.server.BaseHTTPRequestHandler]:
+def _handler(
+    guard: Guard, secret: str, *, http_bridge: bool = False
+) -> type[http.server.BaseHTTPRequestHandler]:
     wanted = _login(LOCAL_USER, secret)["Proxy-Authorization"].encode()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -459,7 +472,7 @@ def _handler(guard: Guard, secret: str) -> type[http.server.BaseHTTPRequestHandl
             endpoint = guard.endpoint
             if (
                 parts.scheme != "http"
-                or endpoint.scheme != "http"
+                or (endpoint.scheme != "http" and not http_bridge)
                 or (parts.hostname or "").lower() != endpoint.host
                 or (parts.port or 80) != endpoint.port
             ):
