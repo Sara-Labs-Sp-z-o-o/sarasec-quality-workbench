@@ -227,6 +227,8 @@ PostHog signals are **runtime observations**, not static code violations; correl
 
 References: [PostHog Self-Driving](https://posthog.com/docs/self-driving), [Signals API](https://posthog.com/docs/api/signals-6), [PostHog API scopes](https://posthog.com/docs/api/scopes).
 
+**Implemented first part of E-BPR10:** explicit `sarasec signals posthog` acquisition from the documented recent scout-emissions endpoint, using `signal_scout:read`, followed by offline advisory snapshot ingestion through `org.sarasec.security/posthog`. Only emission/run UUIDs, priority, timestamps and selected project/region survive the fetch. Free-text titles/descriptions are replaced with a fixed title and evidence summary; source URLs are constructed from validated metadata. Snapshots have project/region binding, freshness checks, a visible row cap and no asserted revision correlation. See the [walkthrough and limits](../../docs/DEFAULT_BUNDLE.md#posthog-runtime-signals-e-bpr10-first-part). Local/cloud LLM review, direct error-tracking ingestion and self-hosted PostHog remain follow-up work.
+
 ## 8. Runner security, data protection and operations
 
 - **Process execution:** fixed argument arrays, no shell interpolation, allowlisted binaries and command templates, path canonicalization, symlink resolution, temp workspace outside target checkout, no untrusted deserialization, subprocess groups terminated on timeout/cancel, CPU/memory/file/output caps.

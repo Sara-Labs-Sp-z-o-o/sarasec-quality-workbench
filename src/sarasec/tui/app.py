@@ -43,7 +43,9 @@ class HelpScreen(ModalScreen[None]):
                 "M: modules  |  P: preview plan  |  R: run selected target  |  H: history\n"
                 "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
                 "Register targets with sarasec targets add <manifest>. "
-                "Profile selection does not run or save a scan."
+                "Profile selection does not run or save a scan.\n\n"
+                "PostHog: sarasec signals posthog fetches sanitized snapshots. "
+                "The signals.posthog scan reads them offline in advisory mode."
             )
 
 

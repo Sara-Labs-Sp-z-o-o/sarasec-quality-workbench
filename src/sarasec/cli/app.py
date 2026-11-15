@@ -14,6 +14,7 @@ from sarasec import __version__
 from sarasec.baseline import MAX_DIFF_BYTES, MAX_RENAME_BYTES, LineMap, parse_diff, parse_renames
 from sarasec.baseline.load import BaselineError, check_target, load_baseline_file, verified
 from sarasec.cli.plugins import plugins_app
+from sarasec.cli.signals import signals_app
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
@@ -41,6 +42,7 @@ config_app = typer.Typer(help="Inspect and validate target configuration.", no_a
 app.add_typer(targets_app, name="targets")
 app.add_typer(config_app, name="config")
 app.add_typer(plugins_app, name="plugins")
+app.add_typer(signals_app, name="signals")
 
 ManifestOpt = Annotated[Path | None, typer.Option("--manifest", help="Path to a manifest file.")]
 TargetOpt = Annotated[str | None, typer.Option("--target", help="Registered target id.")]
