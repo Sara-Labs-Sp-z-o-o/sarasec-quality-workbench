@@ -7,6 +7,7 @@ import json
 import socket
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import _net
@@ -15,6 +16,7 @@ from _bundle import CheckError
 from api_support import Api, proxy_for, serve
 
 from sarasec.core.egress import EgressBroker, resolve
+from sarasec.core.egress_tls import EgressTLS
 from sarasec.core.netgrant import NetworkGrant
 
 GRANT = _net.Grant(
@@ -336,8 +338,32 @@ def test_a_tls_target_is_reached_through_a_tunnel_the_host_can_refuse() -> None:
         authority = api.authority
     endpoint = _net.parse_endpoint(f"https://{authority}")
     grant = _net.Grant(("staging",), (authority,), 5, 60, 2)
-    broker = EgressBroker(NetworkGrant(("staging",), (authority,), 5, 60, 2))
+    broker = EgressBroker(
+        NetworkGrant(("staging",), (authority,), 5, 60, 2), tls=EgressTLS(["127.0.0.1"])
+    )
     with proxy_for(broker) as proxy:
         g = _net.Guard(grant, endpoint, "staging", _net.SAFE_METHODS, proxy=proxy)
         with pytest.raises(_net.Refused, match=r"\(address\)"):  # loopback is not public
             g.exchange("GET", "/health", {})
+
+
+def test_a_tls_guard_trusts_the_run_ca_and_observes_the_host_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = EgressTLS(["127.0.0.1"])
+    identity = EgressTLS(["127.0.0.1"])
+    identity.upstream.load_verify_locations(cadata=upstream.ca_pem.decode())
+    ca = tmp_path / "ca.pem"
+    ca.write_bytes(identity.ca_pem)
+    monkeypatch.setenv("SARASEC_EGRESS_CA", str(ca))
+    with serve(tls=upstream.contexts["127.0.0.1"]) as api:
+        network = NetworkGrant(("isolated_test",), (api.authority,), 1, 60, 2)
+        broker = EgressBroker(network, tls=identity)
+        endpoint = _net.parse_endpoint(f"https://{api.authority}")
+        allowed = _net.Grant(("isolated_test",), (api.authority,), 5, 60, 2)
+        with proxy_for(broker) as proxy:
+            g = _net.Guard(allowed, endpoint, "isolated_test", _net.SAFE_METHODS, proxy=proxy)
+            assert g.exchange("GET", "/health", {}).status == 200
+            with pytest.raises(_net.Stopped, match="request budget of 1"):
+                g.exchange("GET", "/health", {})
+        assert len(api.seen) == 1 and broker.report().requests == 1

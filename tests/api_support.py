@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+import ssl
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -90,9 +91,11 @@ def _handler(api: Api) -> type[BaseHTTPRequestHandler]:
 
 
 @contextmanager
-def serve(vulnerable: bool = False) -> Iterator[Api]:
+def serve(vulnerable: bool = False, *, tls: ssl.SSLContext | None = None) -> Iterator[Api]:
     api = Api(vulnerable)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(api))
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
     api.port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

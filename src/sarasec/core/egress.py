@@ -16,13 +16,12 @@ for every connection, however the plugin behaves:
   and every transfer are capped, redirects are never followed (a redirect target is just another
   connection that has to pass these checks) and nothing is sent upstream before the checks passed.
 
-A ``CONNECT`` tunnel must look like TLS: a handshake record that starts with the ClientHello
-byte, then a sequence of well-framed records, or it is refused or cut, so plain requests cannot
-ride through one uncounted. This is a framing check only; it does not verify a ClientHello or a
-TLS session. The host cannot see inside TLS, so a tunnel counts as one request however
-many requests travel in it. List only endpoints the plugin may talk to over TLS. A request whose
-target cannot be reached is counted as a gap unless the manifest lists it in
-``network_tests.unreachable_hosts`` (the plugin cannot grant itself that).
+A ``CONNECT`` is terminated with a per-command CA. It carries exactly one HTTP/1.x request;
+the host validates and forwards that request over independently verified upstream TLS, then
+closes both sides. Pipelined bytes are never forwarded. HTTP/2, nested CONNECT and protocol
+upgrades are not supported. The CONNECT reservation consumes one request unit even if TLS or
+the inner request fails, so repeated failed attempts cannot bypass the budget. A request whose
+target cannot be reached is a gap unless listed in ``network_tests.unreachable_hosts``.
 
 On macOS the relay has to listen on the host's loopback, where another local process could reach
 it, so every request must carry the run's secret (``Proxy-Authorization``, handed to the plugin
@@ -44,13 +43,15 @@ import os
 import re
 import selectors
 import socket
+import ssl
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
+from sarasec.core.egress_tls import EgressTLS
 from sarasec.core.netgrant import NetworkGrant
 
 PROXY_VARIABLE = "SARASEC_EGRESS_PROXY"
@@ -70,8 +71,6 @@ MAX_NOTES = 5
 CLOSE_GRACE_S = 2.0
 _OUTSIDE = frozenset({"not_listed", "address", "environment", "limit", "protocol"})
 _CHUNK = 65536
-_TLS_RECORD_HEAD = 5
-_TLS_MAX_RECORD = 16384 + 2048  # the most any TLS version allows in one record
 _DEFAULT_PORTS = (80, 443)
 _CONTROL_PLANE = frozenset(
     ipaddress.ip_address(a)
@@ -135,7 +134,7 @@ class _Idle(Exception):
 class EgressReport:
     """What the broker did for one run."""
 
-    requests: int  # connections admitted: each plain request and each tunnel
+    requests: int  # admitted HTTP requests; CONNECT reserves exactly one HTTPS request
     refused: int
     bytes_up: int
     bytes_down: int
@@ -240,9 +239,9 @@ class _Request:
         return values[0] if values else None
 
 
-def _read_request(client: socket.socket) -> _Request:
+def _read_request(client: socket.socket, timeout: float = HEAD_TIMEOUT_S) -> _Request:
     buffer = b""
-    deadline = time.monotonic() + HEAD_TIMEOUT_S
+    deadline = time.monotonic() + timeout
     while b"\r\n\r\n" not in buffer:
         if len(buffer) > MAX_HEAD_BYTES:
             raise Refusal("bad_request", f"request head exceeds {MAX_HEAD_BYTES} bytes")
@@ -264,6 +263,8 @@ def _read_request(client: socket.socket) -> _Request:
         raise Refusal("bad_request", f"request head exceeds {MAX_HEAD_BYTES} bytes")
     lines = head.decode("latin-1").split("\r\n")
     parts = lines[0].split(" ")
+    if parts == ["PRI", "*", "HTTP/2.0"]:
+        raise Refusal("protocol", "HTTP/2 is not supported")
     if len(parts) != 3 or parts[2] not in ("HTTP/1.0", "HTTP/1.1"):
         raise Refusal("bad_request", "not an HTTP/1.x request line")
     method, target, _version = parts
@@ -349,10 +350,12 @@ class EgressBroker:
         grant: NetworkGrant,
         *,
         token: str | None = None,
+        tls: EgressTLS | None = None,
         clock: Callable[[], float] = time.monotonic,
         resolver: Callable[[str, int], list[str]] = resolve,
     ) -> None:
         self.grant = grant
+        self.tls = tls
         self.token = token  # when set, every request must carry it (see the module docstring)
         self._clock = clock
         self._resolver = resolver
@@ -524,6 +527,8 @@ class EgressBroker:
         environments = self._environments(request)
         if not is_listed(target.host, target.port, self.grant.hosts):
             raise Refusal("not_listed", f"{target.host}:{target.port} is not in allowed_hosts")
+        if target.tunnel and (self.tls is None or target.host not in self.tls.contexts):
+            raise Refusal("protocol", "HTTPS requires host TLS inspection")
         length = 0 if target.tunnel else _body_length(request)
         self._admit()
         if not self._gate.acquire(timeout=HEAD_TIMEOUT_S):
@@ -538,7 +543,7 @@ class EgressBroker:
             self._track_upstream(upstream)
             try:
                 if target.tunnel:
-                    self._tunnel(client, upstream, request.leftover)
+                    self._https(client, upstream, target, request)
                 else:
                     body = self._read_body(client, request.leftover, length)
                     upstream.sendall(_forward_head(request, target, length) + body)
@@ -611,7 +616,9 @@ class EgressBroker:
     def _read_body(self, client: socket.socket, leftover: bytes, length: int) -> bytes:
         body = leftover[:length]
         while len(body) < length:
-            client.settimeout(HEAD_TIMEOUT_S)
+            if self._run_over():
+                raise Refusal("budget", "time budget reached while reading a request body")
+            client.settimeout(min(HEAD_TIMEOUT_S, max(0.01, self._deadline - self._clock())))
             try:
                 data = client.recv(min(_CHUNK, length - len(body)))
             except OSError as exc:
@@ -626,7 +633,9 @@ class EgressBroker:
         with selectors.DefaultSelector() as selector:
             selector.register(upstream, selectors.EVENT_READ)
             while not self._run_over():
-                if not selector.select(IDLE_TIMEOUT_S):
+                pending = isinstance(upstream, ssl.SSLSocket) and upstream.pending() > 0
+                wait = min(IDLE_TIMEOUT_S, max(0.01, self._deadline - self._clock()))
+                if not pending and not selector.select(wait):
                     self._cut("upstream went silent; response cut short")
                     return
                 data = upstream.recv(_CHUNK)
@@ -641,116 +650,107 @@ class EgressBroker:
                 client.sendall(data)
         self._cut("time budget reached during a response; response cut short")
 
-    @staticmethod
-    def _read_some(sock: socket.socket) -> bytes:
+    @contextlib.contextmanager
+    def _tls_socket(
+        self, sock: socket.socket, context: ssl.SSLContext, host: str | None = None
+    ) -> Iterator[ssl.SSLSocket]:
+        # wrap_socket detaches sock's fd. Transfer tracking under the shutdown lock so
+        # cancellation can always interrupt handshakes as well as application reads.
+        with self._lock:
+            if self._closed:
+                raise UpstreamError("the run has ended")
+            secured = context.wrap_socket(
+                sock,
+                server_side=host is None,
+                server_hostname=host,
+                do_handshake_on_connect=False,
+            )
+            self._open.discard(sock)
+            self._open.add(secured)
+        handshaken = False
         try:
-            return sock.recv(_CHUNK)
-        except OSError:  # includes a timeout
-            return b""
-
-    def _tunnel(self, client: socket.socket, upstream: socket.socket, leftover: bytes) -> None:
-        client.settimeout(HEAD_TIMEOUT_S)
-        client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        sent = {client: 0, upstream: 0}
-        other = {client: upstream, upstream: client}
-        records = _TlsRecords()
-        first = leftover
-        while len(first) < _TLS_RECORD_HEAD + 1:  # enough to see a ClientHello begin
-            more = self._read_some(client)
-            if not more:
-                break
-            first += more
-        if len(first) < _TLS_RECORD_HEAD + 1 or not records.accept(first):
-            self.reject("protocol", "a tunnel must carry TLS; the host cannot count requests in it")
-            return
-        sent[client] += len(first)
-        if sent[client] > MAX_UPLOAD_BYTES:
-            self._cut(f"tunnel over {MAX_UPLOAD_BYTES} bytes cut short")
-            return
-        self._count(len(first), 0)
-        upstream.settimeout(HEAD_TIMEOUT_S)
-        upstream.sendall(first)
-        idle_since = time.monotonic()
-        with selectors.DefaultSelector() as selector:
-            selector.register(client, selectors.EVENT_READ)
-            selector.register(upstream, selectors.EVENT_READ)
-            while selector.get_map() and not self._run_over():
-                events = selector.select(1.0)
-                if not events:
-                    if time.monotonic() - idle_since > IDLE_TIMEOUT_S:
-                        return  # an idle connection is not lost data
-                    continue
-                for key, _ in events:
-                    sock = key.fileobj
-                    assert isinstance(sock, socket.socket)
-                    data = sock.recv(_CHUNK)
-                    if not data:  # one side finished sending; the other may still answer
-                        selector.unregister(sock)
-                        with contextlib.suppress(OSError):
-                            other[sock].shutdown(socket.SHUT_WR)
-                        continue
-                    idle_since = time.monotonic()
-                    limit = MAX_UPLOAD_BYTES if sock is client else MAX_DOWNLOAD_BYTES
-                    if sock is client and not records.accept(data):
-                        self.reject("protocol", "a tunnel stopped being valid TLS and was cut")
-                        return
-                    sent[sock] += len(data)
-                    if sent[sock] > limit:
-                        self._cut(f"tunnel over {limit} bytes cut short")
-                        return
-                    self._count(
-                        len(data) if sock is client else 0, 0 if sock is client else len(data)
+            secured.settimeout(min(HEAD_TIMEOUT_S, max(0.01, self._deadline - self._clock())))
+            secured.do_handshake()
+            handshaken = True
+            if secured.selected_alpn_protocol() not in (None, "http/1.1"):
+                raise ssl.SSLError("only HTTP/1.1 is supported")
+            yield secured
+        finally:
+            if handshaken:
+                # Send close_notify before closing the transport. Otherwise TLS 1.3
+                # clients can fail while processing post-handshake messages at EOF.
+                # Keep the socket tracked, and never wait beyond a short close grace.
+                with contextlib.suppress(OSError):
+                    secured.settimeout(
+                        min(CLOSE_GRACE_S, max(0.01, self._deadline - self._clock()))
                     )
-                    other[sock].settimeout(HEAD_TIMEOUT_S)
-                    other[sock].sendall(data)
-            if selector.get_map():
-                self._cut("time budget reached inside a tunnel; connection cut short")
+                    secured.unwrap().close()
+            self._untrack(secured)
+            secured.close()
 
+    def _https(
+        self, client: socket.socket, upstream: socket.socket, target: _Target, outer: _Request
+    ) -> None:
+        assert self.tls is not None
+        # No early bytes are allowed after CONNECT; TLS begins after the 200 response.
+        if outer.leftover:
+            raise Refusal("protocol", "send TLS only after the CONNECT response")
+        with contextlib.ExitStack() as stack:
+            try:
+                remote = stack.enter_context(
+                    self._tls_socket(upstream, self.tls.upstream, target.host)
+                )
+            except OSError as exc:
+                if not is_listed(target.host, target.port, self.grant.unreachable_hosts):
+                    self._lost_target("upstream TLS verification or handshake failed")
+                raise UpstreamError("upstream TLS verification or handshake failed") from exc
+            client.settimeout(HEAD_TIMEOUT_S)
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            try:
+                local = stack.enter_context(
+                    self._tls_socket(client, self.tls.contexts[target.host])
+                )
+            except OSError:
+                self.reject("protocol", "client TLS handshake failed")
+                return
+            try:
+                request = _read_request(
+                    local, min(HEAD_TIMEOUT_S, max(0.01, self._deadline - self._clock()))
+                )
+                origin = self._https_target(request, target)
+                length = _body_length(request)
+                if len(request.leftover) > length:
+                    raise Refusal("protocol", "only one request per HTTPS connection")
+                body = self._read_body(local, request.leftover, length)
+                if self._run_over():
+                    raise Refusal("budget", "time budget reached before HTTPS request")
+                remote.sendall(_forward_head(request, origin, length) + body)
+                self._count(len(body), 0)
+                self._relay_response(remote, local)
+            except _Idle:
+                self._cut("HTTPS closed before sending a request")
+            except Refusal as refusal:
+                if refusal.code == "budget":
+                    self._cut(refusal.detail)
+                self._refuse(local, refusal)
+            except OSError:
+                self._cut("HTTPS exchange failed; response or request cut short")
 
-class _TlsRecords:
-    """Checks that what a client sends into a tunnel is a well-framed TLS record stream.
-
-    The host cannot read inside TLS, but it can refuse bytes that are not TLS-framed: the stream
-    must open with a handshake record whose first byte is the ClientHello type, and every record
-    header after it must be a valid one. That keeps plain requests out of a tunnel; it does not
-    verify a ClientHello or a session, so valid-looking records can still carry other bytes.
-    """
-
-    def __init__(self) -> None:
-        self._head = b""
-        self._left = 0  # bytes of the current record still to come
-        self._records = 0
-        self._hello_byte_due = False
-
-    def accept(self, data: bytes) -> bool:
-        """Whether ``data`` keeps the stream valid TLS framing."""
-        pos = 0
-        while pos < len(data):
-            if self._left:
-                if self._hello_byte_due:
-                    if data[pos] != 0x01:  # the first handshake message must be a ClientHello
-                        return False
-                    self._hello_byte_due = False
-                step = min(self._left, len(data) - pos)
-                self._left -= step
-                pos += step
-                continue
-            take = min(_TLS_RECORD_HEAD - len(self._head), len(data) - pos)
-            self._head += data[pos : pos + take]
-            pos += take
-            if len(self._head) < _TLS_RECORD_HEAD:
-                continue
-            kind, major, minor = self._head[0], self._head[1], self._head[2]
-            length = int.from_bytes(self._head[3:5], "big")
-            self._head = b""
-            if kind not in (20, 21, 22, 23) or major != 3 or not 1 <= minor <= 4:
-                return False
-            if length > _TLS_MAX_RECORD or (self._records == 0 and (kind != 22 or length == 0)):
-                return False
-            self._hello_byte_due = self._records == 0
-            self._records += 1
-            self._left = length
-        return True
+    def _https_target(self, request: _Request, target: _Target) -> _Target:
+        if request.method.upper() == "CONNECT" or request.header("upgrade") is not None:
+            raise Refusal("protocol", "nested tunnels and protocol upgrades are not supported")
+        if not request.target.startswith("/") or request.target.startswith("//"):
+            raise Refusal("protocol", "HTTPS requires an origin-form HTTP/1.x request")
+        if "#" in request.target or "\\" in request.target:
+            raise Refusal("bad_request", "invalid HTTPS request target")
+        hosts = [value.lower() for name, value in request.headers if name == "host"]
+        allowed = {f"{target.host}:{target.port}"}
+        if target.port == 443:
+            allowed.add(target.host)
+        if len(hosts) != 1 or hosts[0] not in allowed:
+            raise Refusal("protocol", "HTTPS Host must match the CONNECT destination")
+        self._environments(request)  # inner headers cannot widen the outer grant
+        return replace(target, tunnel=False, origin=request.target)
 
 
 class EgressServer:

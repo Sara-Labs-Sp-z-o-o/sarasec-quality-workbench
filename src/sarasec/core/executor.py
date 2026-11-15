@@ -34,6 +34,7 @@ from sarasec.core.egress import (
     EgressReport,
     EgressServer,
 )
+from sarasec.core.egress_tls import CA_VARIABLES, EgressTLS
 from sarasec.core.netgrant import NetworkGrant
 from sarasec.core.winjob import JobObject
 
@@ -577,7 +578,11 @@ def run_command(
             if problem is not None:
                 raise ExecError(f"cannot confine network access ({problem}); refusing to run it")
             token = secrets.token_urlsafe(24)
-            server = EgressServer(EgressBroker(spec.egress, token=token))
+            tls = EgressTLS(entry.split(":", 1)[0].lower() for entry in spec.egress.hosts)
+            ca_path = workspace / "egress-ca.pem"
+            ca_path.write_bytes(tls.ca_pem)
+            extra_env.update({name: str(ca_path) for name in CA_VARIABLES})
+            server = EgressServer(EgressBroker(spec.egress, token=token, tls=tls))
             stack.callback(server.close)
             extra_env[TOKEN_VARIABLE] = token
             if sys.platform == "darwin":
