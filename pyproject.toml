@@ -15,6 +15,7 @@ dependencies = [
     "pyyaml>=6.0",
     "platformdirs>=4.2",
     "textual>=6.12,<7",
+    "cryptography>=44",
 ]
 
 [project.scripts]

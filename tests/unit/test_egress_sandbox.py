@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from api_support import serve
 from test_plugin_execution import CLOCK, emit, make_plugin, manifest, only, register
 
 from sarasec.core import executor
+from sarasec.core.egress_tls import EgressTLS
 from sarasec.core.executor import CommandPolicy, CommandSpec, ExecStatus, run_command
 from sarasec.core.netgrant import NetworkGrant
 from sarasec.core.planner import Context, PlanStatus, build_plan
@@ -114,6 +116,49 @@ def test_a_granted_destination_is_reachable_through_the_broker(tmp_path: Path) -
     assert result.egress is not None
     assert result.egress.requests == 1 and result.egress.refused == 0
     assert result.egress.gaps() is None
+
+
+def test_https_in_the_real_sandbox_uses_the_run_ca_and_cannot_reuse_its_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = EgressTLS(["127.0.0.1"])
+
+    def identity(hosts: Iterable[str]) -> EgressTLS:
+        tls = EgressTLS(hosts)
+        tls.upstream.load_verify_locations(cadata=upstream.ca_pem.decode())
+        return tls
+
+    # Trust the fixture CA on the host, as an operator would trust a staging server CA.
+    monkeypatch.setattr(executor, "EgressTLS", identity)
+    with serve(tls=upstream.contexts["127.0.0.1"]) as api:
+        code = (
+            VIA_PROXY
+            + f"""
+import http.client, ssl
+ca = os.environ["SARASEC_EGRESS_CA"]
+assert all(os.environ[name] == ca for name in
+           ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"))
+assert "PRIVATE KEY" not in open(ca).read()
+context = ssl.create_default_context()
+conn = http.client.HTTPSConnection(_parts.hostname, _parts.port, context=context, timeout=5)
+conn.set_tunnel("127.0.0.1", {api.port}, {{"Proxy-Authorization": VIA_LOGIN}})
+conn.request("GET", "/health", headers={{"Connection": "keep-alive"}})
+reply = conn.getresponse()
+print(reply.status)
+reply.read()
+try:
+    conn.request("GET", "/second")
+    print(conn.getresponse().status)
+except (OSError, http.client.HTTPException):
+    print("blocked")
+conn.close()
+"""
+        )
+        result = run(code, grant(api.authority, max_requests=1), tmp_path)
+        assert lines(result) == ["200", "blocked"]
+        assert api.seen == [("GET", "/health", None)]
+        assert result.egress is not None and result.egress.requests == 1
+        assert result.egress.stopped == "request budget of 1 reached"
 
 
 def test_an_unlisted_destination_is_refused_and_reported(tmp_path: Path) -> None:

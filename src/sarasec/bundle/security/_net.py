@@ -297,7 +297,10 @@ class Guard:
         endpoint = self.endpoint
         if endpoint.scheme == "https":
             tls = http.client.HTTPSConnection(
-                host, port, timeout=REQUEST_TIMEOUT_S, context=ssl.create_default_context()
+                host,
+                port,
+                timeout=REQUEST_TIMEOUT_S,
+                context=ssl.create_default_context(cafile=os.environ.get("SARASEC_EGRESS_CA")),
             )
             tunnel = {ENVIRONMENT_HEADER: self.environment, **login}
             tls.set_tunnel(endpoint.host, endpoint.port, tunnel)
