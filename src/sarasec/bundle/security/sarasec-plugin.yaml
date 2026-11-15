@@ -217,3 +217,43 @@ checks:
     tools:
       - {name: schemathesis}
     entrypoint: {script: api_contract_check.py}
+  - id: dast
+    title: Curated web exposure checks (Nuclei)
+    description: >-
+      Runs Nuclei 3.11.1 with two bundled GET-only templates: public Git HEAD and directory
+      listing. No external templates, OAST, redirects, fuzzing, headless browser or code execution.
+      All requests use the host egress broker and a path-restricted local proxy. A partial,
+      unreachable or budget-limited run is incomplete. Off by default; staging or isolated only.
+    category: security
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.dast]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: HTTP(S) base URL whose host and port must be granted in network_tests.allowed_hosts.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: Declared non-production environment; determines permitted address classes.
+    tools: [{name: nuclei}]
+    inputs: []
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: dast_check.py}
+extensions:
+  org.sarasec.http-preview:
+    dast:
+      base_url_option: base_url
+      environment_option: environment
+      requests:
+        - {method: GET, path: /.git/HEAD}
+        - {method: GET, path: /}

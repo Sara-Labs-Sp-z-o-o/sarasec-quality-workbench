@@ -187,6 +187,11 @@ def plan(
     for e in result.entries:
         note = f"  ({e.reason})" if e.reason else ""
         typer.echo(f"  {e.key:<28} {e.mode:<9} {e.status.value}{note}")
+        if e.network_preview is not None:
+            from sarasec.plugins.network_preview import preview_lines
+
+            for line in preview_lines(e.network_preview):
+                typer.echo(f"    {safe_text(line)}")
 
 
 runs_app = typer.Typer(help="Inspect stored runs.", no_args_is_help=True)

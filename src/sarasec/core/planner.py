@@ -23,6 +23,7 @@ from sarasec.core.netgrant import network_grant
 from sarasec.findings.models import PluginProvenance
 from sarasec.plugins.compat import HOST_API
 from sarasec.plugins.config import CheckConfigError, effective_check_config
+from sarasec.plugins.network_preview import network_preview
 
 if TYPE_CHECKING:
     from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
@@ -61,6 +62,7 @@ class PlanEntry:
     engine: str | None
     reason: str | None
     plugin: PluginProvenance | None = None
+    network_preview: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -74,6 +76,8 @@ class PlanEntry:
         }
         if self.plugin is not None:  # absent for built-ins, so their plan digests are unchanged
             body["plugin"] = self.plugin.model_dump(mode="json")
+        if self.network_preview is not None:
+            body["network_preview"] = self.network_preview
         return body
 
 
@@ -150,11 +154,12 @@ def _plugin_entry(
         allowed = ", ".join(m.value for m in check.modes)
         raise PlanError(f"{registered.check_id}: mode {mode!r} is not allowed (use {allowed})")
     network = check.permissions.network
+    preview: dict[str, Any] | None = None
 
     def entry(
         status: PlanStatus, reason: str | None, ref: PluginProvenance | None = None
     ) -> PlanEntry:
-        return PlanEntry(key, mode, mode_source, status, network, engine, reason, ref)
+        return PlanEntry(key, mode, mode_source, status, network, engine, reason, ref, preview)
 
     if not plugin.available:
         why = f"plugin {plugin.plugin_id} is {plugin.availability.value}"
@@ -163,6 +168,11 @@ def _plugin_entry(
         config = effective_check_config(registered.check_id, check, settings)
     except CheckConfigError as exc:
         raise PlanError("; ".join((str(exc), *exc.problems))) from exc
+    if network:
+        try:
+            preview = network_preview(registered, config.values, manifest)
+        except ValueError as exc:
+            raise PlanError(f"{registered.check_id}: {exc}") from exc
     ref = PluginProvenance(
         plugin_id=plugin.plugin_id,
         plugin_version=plugin.version,
@@ -243,7 +253,7 @@ def build_plan(
             assert registry is not None
             mode, source, _, _ = effective_module(manifest, spec)
             builtin_cfg = manifest.checks.get(spec.group, {}).get(spec.name)
-            if builtin_cfg is not None and builtin_cfg.engine is not None:
+            if builtin_cfg is not None and builtin_cfg.engine is not None and mode is not Mode.OFF:
                 raise PlanError(f"{key}: engine selection does not apply to plugin check {owner}")
             alias_cfg = manifest.plugin_checks.get(owner)
             if builtin_cfg is None and alias_cfg is not None:

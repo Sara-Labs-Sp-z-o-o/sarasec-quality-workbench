@@ -1,0 +1,24 @@
+# Synthetic loopback fixture served by examples/demo_dast_server.py. Not a production target.
+schema_version: 1
+target:
+  id: dast-demo
+  repository: example-org/synthetic-dast
+  languages: [python]
+  environments: [isolated_test]
+execution:
+  default_profile: dast-demo
+  network: allowed
+network_tests:
+  allowed_environments: [isolated_test]
+  allowed_hosts: ["127.0.0.1:8765"]
+  max_requests: 2
+  max_duration_seconds: 60
+  max_concurrency: 1
+profiles:
+  dast-demo: [security.dast]
+plugin_checks:
+  org.sarasec.security/dast:
+    mode: audit
+    settings:
+      base_url: http://127.0.0.1:8765
+      environment: isolated_test

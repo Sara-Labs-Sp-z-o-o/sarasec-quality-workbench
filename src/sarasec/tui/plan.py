@@ -92,6 +92,13 @@ def render_plan(
             )
 
     details = Text()
+    for entry in plan.entries:
+        if entry.network_preview is not None:
+            from sarasec.plugins.network_preview import preview_lines
+
+            details.append(f"\nHTTP REQUEST SCOPE · {_safe(entry.key)}\n", style="bold cyan")
+            for line in preview_lines(entry.network_preview):
+                details.append(f"  {_safe(line)}\n")
     if not plan.entries:
         details.append("This profile contains no checks; nothing would be verified.\n")
     details.append("\nINTEGRATIONS", style="bold cyan")
