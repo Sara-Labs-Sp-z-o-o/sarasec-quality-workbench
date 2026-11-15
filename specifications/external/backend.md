@@ -286,7 +286,7 @@ The canonical public-facing name is **SaraSec Quality Workbench**, repository sl
 | **E-BPR06** | Architecture/complexity/duplicate/test-integrity modules and selective mutation runner | Synthetic false-positive and positive coverage; bounded execution; per-target thresholds. |
 | **E-BPR07** | Trivy container/IaC and performance-budget artifact adapter | Only applicable files analyzed; missing artifacts classified honestly. |
 | **E-BPR08** | Schemathesis API contracts and explicit ownership/persona tests | Isolated target allowlist and budgets verified; deliberate BOLA fixture detected; production refused. |
-| **E-BPR09** | Curated Nuclei DAST and Promptfoo red-teaming modules | Curated Nuclei DAST is implemented with two GET-only templates, off by default, dry-run scope/budgets, synthetic HTTP/HTTPS tests and no destructive templates. Promptfoo and its token/cost tests remain planned. |
+| **E-BPR09** | Curated Nuclei DAST and Promptfoo red-teaming modules | Curated Nuclei DAST is implemented with two GET-only templates, off by default, dry-run scope/budgets, synthetic HTTP/HTTPS tests and no destructive templates. Promptfoo synthetic literal-assertion cases, a positive control, token/cost dispatch reservations, external opt-in and local gateway tests are implemented. Usage/billing remain gateway-reported, not independently verified. |
 | **E-BPR10** | Local/cloud advisory AI adapters and optional read-only PostHog ingestion | No source upload without opt-in; suggestions nonblocking; least-privilege PostHog scopes. |
 | **E-BPR11** | Optional thin remote coordinator, shared runner protocol and authenticated artifact sync | Core local/CI workflows remain independent; target access boundaries and data retention tested. |
 

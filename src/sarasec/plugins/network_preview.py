@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from sarasec.plugins.registry import RegisteredCheck
 
 EXTENSION = "org.sarasec.http-preview"
+MODEL_EXTENSION = "org.sarasec.model-preview"
 
 
 def preview_lines(preview: dict[str, Any]) -> tuple[str, ...]:
@@ -20,7 +21,17 @@ def preview_lines(preview: dict[str, Any]) -> tuple[str, ...]:
         f"Scope: {preview['environment']}; allowed hosts: {hosts}",
         f"Budget: {preview['max_requests']} requests, {preview['max_duration_seconds']}s, "
         f"{preview['max_concurrency']} concurrent",
+        *((f"Model: {preview['model']}",) if "model" in preview else ()),
         *preview["requests"],
+        *(
+            f"Model allowance: {name}={value}"
+            for name, value in preview.get("model_budgets", {}).items()
+        ),
+        *(
+            (f"External API opt-in: {preview['external_api_opt_in']}",)
+            if "external_api_opt_in" in preview
+            else ()
+        ),
     )
 
 
@@ -36,11 +47,8 @@ def network_preview(
     spec = previews.get(registered.check.id)
     if spec is None:
         return None
-    if not isinstance(spec, dict) or set(spec) != {
-        "base_url_option",
-        "environment_option",
-        "requests",
-    }:
+    required = {"base_url_option", "environment_option", "requests"}
+    if not isinstance(spec, dict) or set(spec) != required:
         raise ValueError("HTTP preview needs base_url_option, environment_option and requests")
     url_key, env_key = spec["base_url_option"], spec["environment_option"]
     if not isinstance(url_key, str) or not isinstance(env_key, str):
@@ -94,7 +102,7 @@ def network_preview(
             raise ValueError("HTTP preview paths must be bounded origin paths")
         requests.append(f"{method} {base.rstrip('/')}{path}")
     limits = manifest.network_tests
-    return {
+    preview = {
         "environment": environment,
         "requests": requests,
         "allowed_hosts": list(limits.allowed_hosts),
@@ -102,3 +110,44 @@ def network_preview(
         "max_duration_seconds": limits.max_duration_seconds,
         "max_concurrency": limits.max_concurrency,
     }
+    model_previews = descriptor.extensions.get(MODEL_EXTENSION, {})
+    if not isinstance(model_previews, dict):
+        raise ValueError("model previews must map check ids to declarations")
+    model_spec = model_previews.get(registered.check.id)
+    if model_spec is None:
+        return preview
+    if not isinstance(model_spec, dict) or not {
+        "budget_options",
+        "model_option",
+        "consent_option",
+    } <= set(model_spec):
+        raise ValueError("model previews need budget_options, model_option and consent_option")
+    budgets = model_spec["budget_options"]
+    if not isinstance(budgets, list) or len(budgets) > 8:
+        raise ValueError("HTTP preview budget_options must be a short list")
+    values = {}
+    for name in budgets:
+        if (
+            not isinstance(name, str)
+            or name not in settings
+            or type(settings[name]) is not int
+            or not 0 <= settings[name] <= 1_000_000
+        ):
+            raise ValueError("HTTP preview budget options must name bounded integer settings")
+        values[name] = settings[name]
+    if values:
+        preview["model_budgets"] = values
+    if "consent_option" in model_spec:
+        name = model_spec["consent_option"]
+        if not isinstance(name, str) or type(settings.get(name)) is not bool:
+            raise ValueError("HTTP preview consent option must name a boolean setting")
+        preview["external_api_opt_in"] = settings[name]
+    if "model_option" in model_spec:
+        name = model_spec["model_option"]
+        value = settings.get(name) if isinstance(name, str) else None
+        if not isinstance(value, str) or not 1 <= len(value) <= 64 or not value.isprintable():
+            raise ValueError(
+                "HTTP preview model option must name a bounded printable string setting"
+            )
+        preview["model"] = value
+    return preview
