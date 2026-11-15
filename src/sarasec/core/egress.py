@@ -16,9 +16,10 @@ for every connection, however the plugin behaves:
   and every transfer are capped, redirects are never followed (a redirect target is just another
   connection that has to pass these checks) and nothing is sent upstream before the checks passed.
 
-A ``CONNECT`` tunnel may only carry TLS: it must open with a ClientHello and stay a sequence of
-well-framed TLS records, or it is refused or cut, so plain requests cannot ride through one
-uncounted. The host cannot see inside TLS, so a tunnel counts as one request however
+A ``CONNECT`` tunnel must look like TLS: a handshake record that starts with the ClientHello
+byte, then a sequence of well-framed records, or it is refused or cut, so plain requests cannot
+ride through one uncounted. This is a framing check only; it does not verify a ClientHello or a
+TLS session. The host cannot see inside TLS, so a tunnel counts as one request however
 many requests travel in it. List only endpoints the plugin may talk to over TLS. A request whose
 target cannot be reached is counted as a gap unless the manifest lists it in
 ``network_tests.unreachable_hosts`` (the plugin cannot grant itself that).
@@ -709,9 +710,10 @@ class EgressBroker:
 class _TlsRecords:
     """Checks that what a client sends into a tunnel is a well-framed TLS record stream.
 
-    The host cannot read inside TLS, but it can refuse bytes that are not TLS at all: the stream
-    must open with a handshake record holding a ClientHello, and every record header after it
-    must be a valid one. That keeps plain requests (or anything else) out of a tunnel.
+    The host cannot read inside TLS, but it can refuse bytes that are not TLS-framed: the stream
+    must open with a handshake record whose first byte is the ClientHello type, and every record
+    header after it must be a valid one. That keeps plain requests out of a tunnel; it does not
+    verify a ClientHello or a session, so valid-looking records can still carry other bytes.
     """
 
     def __init__(self) -> None:
