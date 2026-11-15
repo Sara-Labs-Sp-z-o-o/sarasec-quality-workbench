@@ -60,6 +60,7 @@ async def test_selection_reaches_profile_in_short_terminal(tmp_path: Path) -> No
     async with app.run_test(size=(80, 10)) as pilot:
         await pilot.press("down", "enter")
         await pilot.pause()
+        await pilot.wait_for_scheduled_animations()
         profile = app.query_one("#profile", Select)
         content = app.query_one("#content")
         assert app.selected_target is not None
