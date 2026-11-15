@@ -54,7 +54,11 @@ def https_client(
         assert status(head) == 200, head
         assert broker.tls is not None
         context = context or ssl.create_default_context(cadata=broker.tls.ca_pem.decode())
-        with context.wrap_socket(client, server_hostname=authority.rsplit(":", 1)[0]) as secured:
+        with context.wrap_socket(
+            client,
+            server_hostname=authority.rsplit(":", 1)[0],
+            suppress_ragged_eofs=False,  # require close_notify, not an abrupt transport close
+        ) as secured:
             yield secured
     finally:
         client.close()

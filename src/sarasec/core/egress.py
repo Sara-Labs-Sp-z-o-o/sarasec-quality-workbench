@@ -667,13 +667,24 @@ class EgressBroker:
             )
             self._open.discard(sock)
             self._open.add(secured)
+        handshaken = False
         try:
             secured.settimeout(min(HEAD_TIMEOUT_S, max(0.01, self._deadline - self._clock())))
             secured.do_handshake()
+            handshaken = True
             if secured.selected_alpn_protocol() not in (None, "http/1.1"):
                 raise ssl.SSLError("only HTTP/1.1 is supported")
             yield secured
         finally:
+            if handshaken:
+                # Send close_notify before closing the transport. Otherwise TLS 1.3
+                # clients can fail while processing post-handshake messages at EOF.
+                # Keep the socket tracked, and never wait beyond a short close grace.
+                with contextlib.suppress(OSError):
+                    secured.settimeout(
+                        min(CLOSE_GRACE_S, max(0.01, self._deadline - self._clock()))
+                    )
+                    secured.unwrap().close()
             self._untrack(secured)
             secured.close()
 
