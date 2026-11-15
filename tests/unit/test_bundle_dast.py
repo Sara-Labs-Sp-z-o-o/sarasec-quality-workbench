@@ -46,7 +46,11 @@ REAL = pytest.mark.skipif(
 
 @contextmanager
 def fixture_api(
-    *, vulnerable: bool = False, status: int = 200, tls: ssl.SSLContext | None = None
+    *,
+    vulnerable: bool = False,
+    status: int = 200,
+    tls: ssl.SSLContext | None = None,
+    head: str | None = None,
 ) -> Iterator[tuple[str, list[str]]]:
     seen: list[str] = []
 
@@ -63,6 +67,8 @@ def fixture_api(
                     if self.path.endswith("/.git/HEAD")
                     else b'<title>Index of /</title><a href="../">Parent Directory</a>'
                 )
+            if head is not None and self.path.endswith("/.git/HEAD"):
+                body = (head + "\n").encode()
             self.send_response(status)
             if 300 <= status < 400:
                 self.send_header("Location", "http://unlisted.invalid/secret")
@@ -164,7 +170,7 @@ def test_budget_stops_real_scanner_and_keeps_earlier_findings(tmp_path: Path) ->
     assert seen == ["/.git/HEAD"] and len(module.findings) == 1
 
 
-@pytest.mark.parametrize("status", [302, 429, 500])
+@pytest.mark.parametrize("status", [202, 206, 300, 302, 304, 399, 408, 425, 429, 500])
 @REAL
 def test_redirects_rate_limits_and_server_errors_are_not_clean_scans(
     tmp_path: Path, status: int
@@ -387,3 +393,51 @@ def test_templates_and_preview_match_and_only_declare_single_get_requests(tmp_pa
         assert http["path"] == ["{{BaseURL}}" + item["path"]]
         assert http["redirects"] is False
     assert entry.check.default_mode.value == "off"
+
+
+@REAL
+@pytest.mark.parametrize(
+    "head, exposed",
+    [
+        ("a" * 40, True),
+        ("B" * 64, True),
+        ("c" * 39, False),
+        ("ref: refs/heads/feature+release", True),
+        ("ref: refs/heads/feat@work", True),
+        ("ref: refs/heads/café", True),
+    ],
+)
+def test_git_head_formats_are_detected_but_short_hash_is_not(
+    tmp_path: Path, head: str, exposed: bool
+) -> None:
+    with fixture_api(head=head) as (url, seen):
+        module = module_of(
+            run_key(tmp_path, tmp_path, KEY, {"base_url": url}, dynamic=dynamic(url))
+        )
+    assert seen == ["/.git/HEAD", "/"]
+    assert module.status is (ModuleStatus.FINDINGS if exposed else ModuleStatus.PASSED)
+    assert len(module.findings) == int(exposed)
+    assert module.coverage and module.coverage.analyzed == 2
+
+
+def test_demo_deep_plan_survives_disabled_legacy_dast_engine(tmp_path: Path) -> None:
+    from sarasec.config.loader import load_manifest
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    registry = registry_with_bundle(tmp_path)
+    plan = build_plan(loaded.manifest, loaded.digest, "deep", Context.LOCAL, registry)
+    entry = next(entry for entry in plan.entries if entry.key == "security.dast")
+    assert entry.status is PlanStatus.DISABLED and entry.network_preview is None
+    assert len(plan.entries) > 1
+
+
+def test_cli_scope_preview_replaces_bidirectional_formatting_controls(tmp_path: Path) -> None:
+    url = "http://api.example.test/\u202ereverse"
+    m = manifest(KEY, {"base_url": url})
+    file = tmp_path / "manifest.yaml"
+    file.write_text(yaml.safe_dump(m.model_dump(mode="json")), encoding="utf-8")
+    installed = CliRunner().invoke(app, ["plugins", "bundle", "add"])
+    assert installed.exit_code == 0, installed.output
+    result = CliRunner().invoke(app, ["plan", "--manifest", str(file), "--profile", "p"])
+    assert result.exit_code == 0, result.output
+    assert "\u202e" not in result.output and "�reverse" in result.output

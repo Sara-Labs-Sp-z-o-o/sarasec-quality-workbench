@@ -253,7 +253,7 @@ def build_plan(
             assert registry is not None
             mode, source, _, _ = effective_module(manifest, spec)
             builtin_cfg = manifest.checks.get(spec.group, {}).get(spec.name)
-            if builtin_cfg is not None and builtin_cfg.engine is not None:
+            if builtin_cfg is not None and builtin_cfg.engine is not None and mode is not Mode.OFF:
                 raise PlanError(f"{key}: engine selection does not apply to plugin check {owner}")
             alias_cfg = manifest.plugin_checks.get(owner)
             if builtin_cfg is None and alias_cfg is not None:

@@ -191,7 +191,7 @@ def plan(
             from sarasec.plugins.network_preview import preview_lines
 
             for line in preview_lines(e.network_preview):
-                typer.echo(f"    {line}")
+                typer.echo(f"    {safe_text(line)}")
 
 
 runs_app = typer.Typer(help="Inspect stored runs.", no_args_is_help=True)

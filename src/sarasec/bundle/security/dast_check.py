@@ -210,17 +210,11 @@ def run(config: dict[str, Any]) -> Result:
             if guard.completed.get(template.path) != 1:
                 gaps.append(f"{template.id} did not exchange exactly one in-scope request")
                 continue
-            if guard.statuses.get(template.path, 500) >= 500 or guard.statuses.get(
-                template.path
-            ) in (
-                301,
-                302,
-                303,
-                307,
-                308,
-                429,
-            ):
-                gaps.append(f"{template.id} was redirected, rate limited or failed at the server")
+            status = guard.statuses.get(template.path, 500)
+            if status not in (200, 204, 401, 403, 404, 405, 410, 451):
+                gaps.append(
+                    f"{template.id} returned HTTP {status}; the response cannot complete the check"
+                )
                 continue
             findings.extend(found)
     gaps.extend([*guard.gaps(), *guard.notes])

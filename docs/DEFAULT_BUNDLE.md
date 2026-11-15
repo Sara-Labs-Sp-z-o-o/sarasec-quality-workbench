@@ -339,18 +339,18 @@ The limits of the sandbox in [the plugin standard](PLUGIN_STANDARD.md#host-imple
 
 ## Curated DAST (E-BPR09, first part)
 
-`org.sarasec.security/dast` takes over `security.dast`. It is **off by default**. Existing manifests that set `checks.security.dast.engine: nuclei` must remove `engine` when registering the bundle; the plugin alias chooses the scanner, and settings belong under `plugin_checks.org.sarasec.security/dast`. Enabling it explicitly runs [Nuclei 3.11.1](https://github.com/projectdiscovery/nuclei/releases/tag/v3.11.1) with exactly two templates shipped and digest-pinned with the bundle:
+`org.sarasec.security/dast` takes over `security.dast`. It is **off by default**. Existing manifests that set `checks.security.dast.engine: nuclei` must remove `engine` before enabling the registered alias (disabled legacy declarations remain valid); the plugin alias chooses the scanner, and settings belong under `plugin_checks.org.sarasec.security/dast`. Enabling it explicitly runs [Nuclei 3.11.1](https://github.com/projectdiscovery/nuclei/releases/tag/v3.11.1) with exactly two templates shipped and digest-pinned with the bundle:
 
 | Rule | Request below `base_url` | Evidence | Severity |
 |---|---|---|---|
-| `dast/sarasec-exposed-git-head` | `GET /.git/HEAD` | HTTP 200 with a Git HEAD reference | high |
+| `dast/sarasec-exposed-git-head` | `GET /.git/HEAD` | HTTP 200 with a Git HEAD reference or a standalone 40/64-hex detached commit hash | high |
 | `dast/sarasec-directory-listing` | `GET /` | HTTP 200 with an index title and parent-directory link | medium |
 
 These narrow rules detect public exposure patterns, not general application vulnerabilities. No template paths, arbitrary request paths or authentication headers can be supplied by the target. Nuclei's default catalog and user configuration are replaced with an isolated empty catalog/configuration. Updates, OAST, redirects, retries, probing, clustering, code, JavaScript, headless and fuzzing templates are not enabled. Only the two explicit template files run, one at a time. Another Nuclei version is incomplete.
 
 Each request goes through an authenticated, method/path-restricted local proxy and the host egress broker. The proxy exposes an HTTP view to Nuclei, then the guard reconstructs the original HTTP or HTTPS request. HTTPS retains host certificate/hostname verification and the request budget; there is no opaque scanner-owned tunnel. Only `GET` on the two previewed paths, without a body, is allowed. Staging requires public addresses; isolated fixtures require private/loopback addresses. Pull-request jobs cannot obtain a grant, and production is not an allowed environment. Cancellation and read-only execution use the existing sandbox.
 
-Coverage is **two templates only when each exchanged exactly one request and completed without gaps**. Missing or unsupported binaries, no requests, a partial run, unexpected paths/methods, a budget stop, redirects, rate limits, server errors, truncated responses and tool errors never become a pass. Findings already found before a budget stop are retained. Reports keep the pinned scanner version and template hashes, plus stable scenario references under `scenarios/dast`; this is a virtual location, not a claim that such a source file exists. Response bodies, request dumps, extracted values and scanner-supplied descriptions are discarded.
+Coverage is **two templates only when each exchanged exactly one request and completed without gaps**. HTTP 200/204 and definitive denial/not-found responses (401, 403, 404, 405, 410, 451) can complete a check; redirects, partial/asynchronous results, timeouts and other error statuses cannot. Missing or unsupported binaries, no requests, a partial run, unexpected paths/methods, a budget stop, redirects, rate limits, server errors, truncated responses and tool errors never become a pass. Findings already found before a budget stop are retained. Reports keep the pinned scanner version and template hashes, plus stable scenario references under `scenarios/dast`; this is a virtual location, not a claim that such a source file exists. Response bodies, request dumps, extracted values and scanner-supplied descriptions are discarded.
 
 ### Synthetic local walkthrough
 
