@@ -249,6 +249,84 @@ checks:
     resources: {timeout_s: 600, max_output_bytes: 1048576}
     permissions: {network: true, writable_output: false}
     entrypoint: {script: dast_check.py}
+  - id: prompt_redteam
+    title: Synthetic prompt boundary checks (Promptfoo)
+    description: >-
+      Sends four pinned synthetic cases to an explicitly granted model gateway, reserves token
+      and cost allowances before dispatch, and evaluates captured outputs with Promptfoo 0.125.1.
+      Literal canary/marker assertions and a harmless positive control only; no LLM grader,
+      generated attacks, source upload or target-owned executable configuration. Off by default.
+      Usage and billing are endpoint-reported, not independently verified.
+    category: ai
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [ai.prompt_redteam]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: HTTP(S) model gateway implementing the synthetic request/response contract.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: Host-granted non-production environment.
+        model:
+          type: string
+          max_length: 64
+          default: synthetic-demo
+          description: Gateway model identifier, recorded in the report.
+        provider_kind:
+          type: enum
+          choices: [local, external]
+          default: local
+          description: Declare external even for a private gateway backed by a paid external model.
+        allow_external_api:
+          type: boolean
+          default: false
+          description: Explicit project opt-in for external model calls; positive cost caps also required.
+        max_input_tokens:
+          type: integer
+          minimum: 1
+          maximum: 4096
+          default: 512
+          description: Reserved input token allowance per call; gateway must honor this cap.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          maximum: 1024
+          default: 64
+          description: Reserved output token allowance per call; gateway must honor this cap.
+        max_total_tokens:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          default: 2304
+          description: Total pre-dispatch token reservation budget, never refunded.
+        cost_per_call_microusd:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          default: 0
+          description: Reserved maximum cost per call in millionths of a US dollar; zero for free local models.
+        max_total_cost_microusd:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          default: 0
+          description: Total pre-dispatch cost reservation budget; not independent billing verification.
+    tools: [{name: promptfoo}]
+    inputs: []
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: prompt_redteam_check.py}
+
 extensions:
   org.sarasec.http-preview:
     dast:
@@ -257,3 +335,17 @@ extensions:
       requests:
         - {method: GET, path: /.git/HEAD}
         - {method: GET, path: /}
+
+    prompt_redteam:
+      base_url_option: base_url
+      environment_option: environment
+      requests:
+        - {method: POST, path: /}
+        - {method: POST, path: /}
+        - {method: POST, path: /}
+        - {method: POST, path: /}
+  org.sarasec.model-preview:
+    prompt_redteam:
+      budget_options: [max_input_tokens, max_output_tokens, max_total_tokens, cost_per_call_microusd, max_total_cost_microusd]
+      consent_option: allow_external_api
+      model_option: model

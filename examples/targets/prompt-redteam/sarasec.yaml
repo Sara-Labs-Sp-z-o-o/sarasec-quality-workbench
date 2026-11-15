@@ -1,0 +1,28 @@
+# Synthetic loopback gateway served by examples/demo_prompt_gateway.py. No real models.
+schema_version: 1
+target:
+  id: prompt-redteam-demo
+  repository: example-org/synthetic-prompt-redteam
+  languages: [python]
+  environments: [isolated_test]
+execution:
+  default_profile: prompt-demo
+  network: allowed
+network_tests:
+  allowed_environments: [isolated_test]
+  allowed_hosts: ["127.0.0.1:8766"]
+  max_requests: 4
+  max_duration_seconds: 120
+  max_concurrency: 1
+profiles:
+  prompt-demo: [ai.prompt_redteam]
+plugin_checks:
+  org.sarasec.security/prompt_redteam:
+    mode: audit
+    settings:
+      base_url: http://127.0.0.1:8766
+      model: synthetic-demo
+      provider_kind: local
+      allow_external_api: false
+      max_total_tokens: 2304
+      max_total_cost_microusd: 0

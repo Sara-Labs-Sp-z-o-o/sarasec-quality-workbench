@@ -41,6 +41,15 @@ jobs:
           unzip -q "$RUNNER_TEMP/nuclei.zip" nuclei -d "$RUNNER_TEMP/nuclei-bin"
           mkdir -p "$HOME/.local/bin"
           install -m 755 "$RUNNER_TEMP/nuclei-bin/nuclei" "$HOME/.local/bin/nuclei"
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: "24"
+      - name: Install pinned Promptfoo (synthetic gateway tests)
+        if: runner.os == 'Linux'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/promptfoo" --no-audit --no-fund promptfoo@0.125.1
+          echo "$RUNNER_TEMP/promptfoo/node_modules/.bin" >> "$GITHUB_PATH"
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
