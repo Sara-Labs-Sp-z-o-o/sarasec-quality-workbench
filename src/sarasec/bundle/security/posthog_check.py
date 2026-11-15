@@ -88,7 +88,7 @@ def parse_snapshot(
             raise CheckError("PostHog snapshot contains unexpected signal fields")
         ident, run = _uuid(row["id"]), _uuid(row["run_id"])
         priority = row["severity"]
-        if not isinstance(priority, str) or priority not in SEVERITIES:
+        if priority is not None and (not isinstance(priority, str) or priority not in SEVERITIES):
             raise CheckError("PostHog snapshot contains an invalid severity")
         emitted = _date(row["emitted_at"])
         if ident in seen or not start <= emitted < end:
@@ -99,9 +99,10 @@ def parse_snapshot(
         )
         found = _bundle.finding(
             "posthog.runtime_signal",
-            SEVERITIES[priority],
+            SEVERITIES[priority] if priority is not None else "info",
             artifact.path,
-            f"PostHog scout finding ({priority}); advisory runtime observation",
+            f"PostHog scout finding ({priority or 'priority not supplied'}); "
+            "advisory runtime observation",
             confidence="low",
             category="runtime_signal",
             diagnostic=ident,

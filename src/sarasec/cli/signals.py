@@ -134,7 +134,11 @@ def fetch_posthog(
     signals = []
     seen: set[str] = set()
     for row in rows:
-        if not isinstance(row, dict) or row.get("severity") not in ("P0", "P1", "P2", "P3", "P4"):
+        if (
+            not isinstance(row, dict)
+            or "severity" not in row
+            or row["severity"] not in (None, "P0", "P1", "P2", "P3", "P4")
+        ):
             raise FetchError("PostHog returned an invalid emission severity")
         ident, run = _uuid(row.get("id")), _uuid(row.get("run_id"))
         emitted = _date(row.get("emitted_at"))

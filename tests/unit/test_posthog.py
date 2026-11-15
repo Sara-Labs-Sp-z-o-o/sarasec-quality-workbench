@@ -60,8 +60,8 @@ def artifact(data: Any) -> Artifact:
     return Artifact("reports/posthog.json", json.dumps(data).encode(), "0" * 64)
 
 
-def parse(data: Any) -> tuple[list[dict[str, Any]], bool]:
-    return posthog_check.parse_snapshot(artifact(data), 17, "eu", 24, now=NOW)
+def parse(data: Any, *, now: datetime = NOW) -> tuple[list[dict[str, Any]], bool]:
+    return posthog_check.parse_snapshot(artifact(data), 17, "eu", 24, now=now)
 
 
 def fake_fetch(monkeypatch: pytest.MonkeyPatch, data: Any) -> list[tuple[str, str, str]]:
@@ -99,7 +99,7 @@ def test_fetch_projects_only_minimal_metadata(monkeypatch: pytest.MonkeyPatch) -
     assert set(params) == {"date_from", "date_to", "limit"} and params["limit"] == ["100"]
     assert data["signals"] == [emission()]
     assert TOKEN not in result.output and "private" not in result.output
-    findings, capped = parse(data)
+    findings, capped = parse(data, now=datetime.now(UTC))
     assert not capped and findings[0]["category"] == "runtime_signal"
     assert RUN in findings[0]["remediation_guidance"]
 
@@ -111,7 +111,20 @@ def test_empty_and_capped_fetches_are_explicit(
     fake_fetch(monkeypatch, rows)
     data = signals.fetch_posthog(17, signals.Region.EU, 24, 1)
     assert data["capped"] is bool(rows)
-    assert parse(data)[1] is bool(rows)
+    assert parse(data, now=datetime.now(UTC))[1] is bool(rows)
+
+
+def test_classified_and_unclassified_emissions_survive_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unknown_id = "00000000-0000-4000-8000-000000000003"
+    fake_fetch(monkeypatch, [emission(), emission(id=unknown_id, severity=None)])
+    data = signals.fetch_posthog(17, signals.Region.EU, 24, 100)
+    findings, capped = parse(data, now=datetime.now(UTC))
+    assert not capped and len(findings) == 2
+    assert findings[0]["severity"] == "high" and findings[1]["severity"] == "info"
+    assert "priority not supplied" in findings[1]["message"]
+    assert data["signals"][1]["severity"] is None
 
 
 @pytest.mark.parametrize(
@@ -319,6 +332,16 @@ def test_snapshot_validation_rejects_bad_or_extra_data_without_echoing_it(data: 
     with pytest.raises(CheckError) as exc:
         parse(data)
     assert TOKEN not in str(exc.value)
+
+
+def test_changing_fetch_time_cannot_refresh_an_old_window() -> None:
+    data = snapshot(
+        window_start=(NOW - timedelta(hours=48)).isoformat(),
+        window_end=(NOW - timedelta(hours=25)).isoformat(),
+        signals=[],
+    )
+    with pytest.raises(CheckError, match="stale"):
+        parse(data)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="plugin execution needs POSIX")
