@@ -140,8 +140,8 @@ def test_classified_and_unclassified_emissions_survive_together(
         [emission(emitted_at="2020-01-01T00:00:00Z")],
         [emission(), emission()],
         [emission(emitted_at="0001-01-01T00:00:00+23:00")],
-        b"[" * 2000,
-        b"x" * (signals.MAX_BYTES + 1),
+        pytest.param(b"[" * 2000, id="deeply-nested-json"),
+        pytest.param(b"x" * (signals.MAX_BYTES + 1), id="response-over-1-mib"),
     ],
 )
 def test_bad_fetches_emit_no_snapshot_or_raw_text(
