@@ -28,8 +28,10 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(autouse=True)
 def not_a_pull_request_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The suite itself may run in a pull request job, which would deny every network grant."""
-    for name in ("GITHUB_EVENT_NAME", "CI_MERGE_REQUEST_IID", "CHANGE_ID", "BITBUCKET_PR_ID"):
+    """Tests set their own CI context, independent of the CI job running this suite."""
+    from sarasec.core.netgrant import _CI_MARKERS
+
+    for name in _CI_MARKERS:
         monkeypatch.delenv(name, raising=False)
 
 

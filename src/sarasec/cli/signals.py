@@ -6,8 +6,12 @@ import http.client
 import json
 import os
 import re
+import socket
 import ssl
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any
@@ -16,7 +20,7 @@ from uuid import UUID
 
 import typer
 
-from sarasec.core.netgrant import in_pull_request_job
+from sarasec.core.netgrant import ci_network_restriction
 
 signals_app = typer.Typer(help="Fetch sanitized advisory runtime snapshots.", no_args_is_help=True)
 MAX_BYTES = 1024 * 1024
@@ -54,10 +58,43 @@ def _date(value: object) -> datetime:
         raise FetchError("PostHog returned an invalid emission timestamp") from None
 
 
+@contextmanager
+def _response_deadline(
+    sock: socket.socket,
+    deadline: float,
+    expired: threading.Event,
+) -> Iterator[None]:
+    """Interrupt header/body reads, including trickled chunk framing, at the deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise FetchError("PostHog fetch exceeded its time limit")
+
+    def expire() -> None:
+        expired.set()
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    # getresponse() may detach conn.sock and close its reference. Hold an extra I/O
+    # reference until the timer is joined, so its shutdown cannot see a recycled fd.
+    with sock.makefile("rb", buffering=0):
+        timer = threading.Timer(remaining, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
+
+
 def _get(host: str, path: str, token: str) -> bytes:
     """One HTTPS GET, no proxy environment, redirects, retries or response-body diagnostics."""
     deadline = time.monotonic() + TIMEOUT
     conn = http.client.HTTPSConnection(host, timeout=TIMEOUT, context=ssl.create_default_context())
+    response: http.client.HTTPResponse | None = None
+    expired = threading.Event()
     try:
         conn.request(
             "GET",
@@ -68,38 +105,49 @@ def _get(host: str, path: str, token: str) -> bytes:
                 "Accept-Encoding": "identity",
             },
         )
-        response = conn.getresponse()
-        if response.status != 200:
-            raise FetchError(f"PostHog returned HTTP {response.status}; no snapshot emitted")
-        if response.getheader("Content-Encoding", "identity").lower() != "identity":
-            raise FetchError("PostHog returned an unsupported content encoding")
-        length = response.getheader("Content-Length")
-        if length is not None and (
-            not length.isascii() or not length.isdecimal() or len(length) > 8
-        ):
-            raise FetchError("PostHog returned an invalid content length")
-        expected = int(length) if length is not None else None
-        if expected is not None and expected > MAX_BYTES:
-            raise FetchError("PostHog response exceeds 1 MiB")
-        data = bytearray()
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise FetchError("PostHog fetch exceeded its time limit")
-            if conn.sock is not None:
-                conn.sock.settimeout(remaining)
-            chunk = response.read1(min(65536, MAX_BYTES + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-            if len(data) > MAX_BYTES:
+        # Retain the actual socket before HTTPConnection can detach it for a closing
+        # response. Its public methods remain usable while response I/O references exist.
+        sock = conn.sock
+        if sock is None:
+            raise FetchError("PostHog connection has no response socket")
+        with _response_deadline(sock, deadline, expired):
+            response = conn.getresponse()
+            if response.status != 200:
+                raise FetchError(f"PostHog returned HTTP {response.status}; no snapshot emitted")
+            if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                raise FetchError("PostHog returned an unsupported content encoding")
+            length = response.getheader("Content-Length")
+            if length is not None and (
+                not length.isascii() or not length.isdecimal() or len(length) > 8
+            ):
+                raise FetchError("PostHog returned an invalid content length")
+            expected = int(length) if length is not None else None
+            if expected is not None and expected > MAX_BYTES:
                 raise FetchError("PostHog response exceeds 1 MiB")
-        if expected is not None and expected != len(data):
-            raise FetchError("PostHog response was truncated; no snapshot emitted")
-        return bytes(data)
+            data = bytearray()
+            while not response.isclosed():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise FetchError("PostHog fetch exceeded its time limit")
+                sock.settimeout(remaining)
+                chunk = response.read1(min(65536, MAX_BYTES + 1 - len(data)))
+                if expired.is_set() or time.monotonic() >= deadline:
+                    raise FetchError("PostHog fetch exceeded its time limit")
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > MAX_BYTES:
+                    raise FetchError("PostHog response exceeds 1 MiB")
+            if expected is not None and expected != len(data):
+                raise FetchError("PostHog response was truncated; no snapshot emitted")
+            return bytes(data)
     except (OSError, http.client.HTTPException):
+        if expired.is_set():
+            raise FetchError("PostHog fetch exceeded its time limit") from None
         raise FetchError("PostHog HTTPS request failed; no snapshot emitted") from None
     finally:
+        if response is not None:
+            response.close()
         conn.close()
 
 
@@ -107,8 +155,8 @@ def fetch_posthog(
     project_id: int, region: Region, lookback_hours: int, max_signals: int
 ) -> dict[str, Any]:
     """Fetch one bounded recent-emissions window, dropping all free text and extra fields."""
-    if in_pull_request_job():
-        raise FetchError("credentialed PostHog fetch is disabled in pull request jobs")
+    if restriction := ci_network_restriction():
+        raise FetchError(f"credentialed PostHog fetch is disabled: {restriction}")
     if not (1 <= project_id <= 2**31 and 1 <= lookback_hours <= 168 and 1 <= max_signals <= 200):
         raise FetchError("invalid PostHog project, lookback or signal limit")
     token = os.environ.get("SARASEC_POSTHOG_API_KEY", "")
@@ -177,6 +225,7 @@ def posthog(
 
     Makes one read-only HTTPS request. Never reads source or writes files. Redirect stdout
     to an artifact for offline signals.posthog ingestion. No PR-job fetches or write scopes.
+    In CI, a confirmed non-PR GitHub Actions event is required; unknown contexts are refused.
     """
     try:
         snapshot = fetch_posthog(project_id, region, lookback_hours, max_signals)

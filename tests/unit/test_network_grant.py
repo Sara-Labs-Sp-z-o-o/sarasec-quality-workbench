@@ -88,8 +88,15 @@ def test_production_is_not_an_environment_that_can_exist() -> None:
     [
         ("GITHUB_EVENT_NAME", "pull_request"),
         ("GITHUB_EVENT_NAME", "pull_request_target"),
+        ("GITHUB_EVENT_NAME", "merge_group"),
         ("CI_MERGE_REQUEST_IID", "7"),
+        ("CI_PIPELINE_SOURCE", "merge_request_event"),
         ("CHANGE_ID", "12"),
+        ("BITBUCKET_PR_ID", "3"),
+        ("CIRCLE_PULL_REQUEST", "https://github.com/example/demo/pull/7"),
+        ("CIRCLE_PULL_REQUESTS", "https://github.com/example/demo/pull/7"),
+        ("CIRCLE_PR_NUMBER", "7"),
+        ("GITHUB_HEAD_REF", "feature"),
     ],
 )
 def test_a_ci_pull_request_job_is_never_granted_even_with_a_local_context(
@@ -100,8 +107,32 @@ def test_a_ci_pull_request_job_is_never_granted_even_with_a_local_context(
 
 
 def test_a_push_job_is_not_mistaken_for_a_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     assert not isinstance(network_grant(manifest(), pull_request=False), str)
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"CI": "true"},
+        {"CI": "false"},
+        {"CI": ""},
+        {"GITHUB_ACTIONS": "true"},
+        {"GITHUB_EVENT_NAME": "push"},
+        {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_run"},
+        {"CIRCLECI": "true", "CIRCLE_BRANCH": "dev"},
+        {"GITLAB_CI": "true"},
+        {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push", "CIRCLECI": "true"},
+    ],
+)
+def test_ambiguous_ci_jobs_never_receive_network_grants(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+) -> None:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    assert "CI job context is unknown" in str(network_grant(manifest(), pull_request=False))
 
 
 def test_hosts_that_may_be_unreachable_must_be_listed_hosts() -> None:

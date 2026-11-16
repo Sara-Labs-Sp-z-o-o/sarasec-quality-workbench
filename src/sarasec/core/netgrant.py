@@ -2,7 +2,8 @@
 
 A descriptor's ``permissions.network`` is a request. The host grants it only when the target's
 manifest names where dynamic tests may go: ``execution.network`` is ``allowed``, the run is not a
-pull request, ``network_tests`` lists hosts, and at least one environment is both declared by the
+pull request or an ambiguous CI job, ``network_tests`` lists hosts, and at least one environment
+is both declared by the
 target and allowed for network tests. There is no production environment, so a production
 scan can never be granted.
 
@@ -46,7 +47,47 @@ class NetworkGrant:
         )
 
 
-_PULL_REQUEST_MARKERS = ("CI_MERGE_REQUEST_IID", "CHANGE_ID", "BITBUCKET_PR_ID")
+_PULL_REQUEST_MARKERS = (
+    "CI_MERGE_REQUEST_IID",
+    "CHANGE_ID",
+    "BITBUCKET_PR_ID",
+    "CIRCLE_PULL_REQUEST",
+    "CIRCLE_PULL_REQUESTS",
+    "CIRCLE_PR_NUMBER",
+    "GITHUB_HEAD_REF",
+    "GITHUB_BASE_REF",
+)
+_OTHER_CI_MARKERS = (
+    "CIRCLECI",
+    "CIRCLE_BUILD_NUM",
+    "CIRCLE_JOB",
+    "CIRCLE_WORKFLOW_ID",
+    "GITLAB_CI",
+    "CI_PIPELINE_SOURCE",
+    "CI_JOB_ID",
+    "JENKINS_URL",
+    "JENKINS_HOME",
+    "BUILD_ID",
+    "BUILD_NUMBER",
+    "BITBUCKET_BUILD_NUMBER",
+    "BITBUCKET_PIPELINE_UUID",
+    "TF_BUILD",
+    "BUILD_BUILDID",
+    "TRAVIS",
+    "DRONE",
+    "APPVEYOR",
+    "BUILDKITE",
+    "TEAMCITY_VERSION",
+)
+_CI_MARKERS = (
+    "CI",
+    "CONTINUOUS_INTEGRATION",
+    "GITHUB_ACTIONS",
+    "GITHUB_EVENT_NAME",
+    *_OTHER_CI_MARKERS,
+    *_PULL_REQUEST_MARKERS,
+)
+_NON_PR_GITHUB_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
 
 
 def in_pull_request_job() -> bool:
@@ -55,15 +96,41 @@ def in_pull_request_job() -> bool:
     The context is chosen by the caller, and a job that forgets it must not turn a pull
     request's manifest (which the author controls) into network traffic.
     """
-    if os.environ.get("GITHUB_EVENT_NAME", "").startswith("pull_request"):
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    if event.startswith("pull_request") or event == "merge_group":
+        return True
+    if os.environ.get("CI_PIPELINE_SOURCE") == "merge_request_event":
         return True
     return any(os.environ.get(name) for name in _PULL_REQUEST_MARKERS)
+
+
+def ci_network_restriction() -> str | None:
+    """Refuse PRs and ambiguous CI metadata before any credential or network use.
+
+    Local invocations have no CI markers. In CI, only an identified GitHub Actions job
+    with an explicitly supported non-PR event is currently understood. Absence of CircleCI
+    PR variables is not proof of a non-PR job: their availability varies by integration.
+    Environment metadata is a guard, not authentication of the job or its workflow.
+    """
+    if in_pull_request_job():
+        return "pull request CI jobs"
+    if not any(name in os.environ for name in _CI_MARKERS):
+        return None
+    if (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_EVENT_NAME") in _NON_PR_GITHUB_EVENTS
+        and not any(name in os.environ for name in _OTHER_CI_MARKERS)
+    ):
+        return None
+    return "CI job context is unknown; a confirmed non-PR event is required"
 
 
 def network_grant(manifest: Manifest, *, pull_request: bool) -> NetworkGrant | str:
     """The grant for this manifest, or the reason there is none."""
     if pull_request or in_pull_request_job():
         return "network checks do not run in pull_request context"
+    if restriction := ci_network_restriction():
+        return f"network checks are disabled: {restriction}"
     if manifest.execution.network != "allowed":
         return "execution.network is denied"
     tests = manifest.network_tests

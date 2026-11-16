@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import http.client
+import io
 import json
 import ssl
 import sys
@@ -154,13 +155,67 @@ def test_bad_fetches_emit_no_snapshot_or_raw_text(
 
 
 @pytest.mark.parametrize(
-    "marker", ["GITHUB_EVENT_NAME", "CI_MERGE_REQUEST_IID", "CHANGE_ID", "BITBUCKET_PR_ID"]
+    "marker",
+    [
+        "GITHUB_EVENT_NAME",
+        "CI_MERGE_REQUEST_IID",
+        "CHANGE_ID",
+        "BITBUCKET_PR_ID",
+        "CIRCLE_PULL_REQUEST",
+        "CIRCLE_PULL_REQUESTS",
+        "CIRCLE_PR_NUMBER",
+    ],
 )
 def test_pr_jobs_never_receive_credentials(monkeypatch: pytest.MonkeyPatch, marker: str) -> None:
     calls = fake_fetch(monkeypatch, [])
     monkeypatch.setenv(marker, "pull_request_target" if marker == "GITHUB_EVENT_NAME" else "1")
     result = runner.invoke(app, ["signals", "posthog", "--project-id", "17", "--region", "eu"])
     assert result.exit_code == 3 and "pull request" in result.output and not calls
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"CI": "true"},
+        {"CIRCLECI": "true"},
+        {"CIRCLECI": "true", "CIRCLE_PULL_REQUEST": ""},
+        {"GITHUB_ACTIONS": "true"},
+        {"GITHUB_EVENT_NAME": "push"},
+        {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_run"},
+        {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push", "CIRCLECI": "true"},
+    ],
+)
+def test_unknown_ci_context_refuses_fetch_before_token_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+) -> None:
+    calls = fake_fetch(monkeypatch, [])
+    monkeypatch.delenv("SARASEC_POSTHOG_API_KEY")
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    result = runner.invoke(app, ["signals", "posthog", "--project-id", "17", "--region", "eu"])
+    assert result.exit_code == 3 and "CI job context is unknown" in result.output
+    assert not result.stdout and not calls
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_known_non_pr_github_jobs_can_fetch(monkeypatch: pytest.MonkeyPatch, event: str) -> None:
+    calls = fake_fetch(monkeypatch, [])
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    assert signals.fetch_posthog(17, signals.Region.EU, 24, 100)["signals"] == []
+    assert len(calls) == 1
+
+
+def test_circle_pr_marker_overrides_a_non_pr_github_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_fetch(monkeypatch, [])
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("CIRCLE_PULL_REQUEST", "https://github.com/example/demo/pull/7")
+    with pytest.raises(signals.FetchError, match="pull request"):
+        signals.fetch_posthog(17, signals.Region.EU, 24, 100)
+    assert not calls
 
 
 @pytest.mark.parametrize("token", ["", "bad\r\nheader", "short", "x" * 513])
@@ -199,20 +254,39 @@ class Response:
         self, body: bytes = b"[]", status: int = 200, headers: dict[str, str] | None = None
     ) -> None:
         self.body, self.status, self.headers = body, status, headers or {}
+        self.closed = False
+
+    def isclosed(self) -> bool:
+        return self.closed
+
+    def close(self) -> None:
+        self.closed = True
 
     def getheader(self, name: str, default: str | None = None) -> str | None:
         return self.headers.get(name, default)
 
     def read1(self, amount: int) -> bytes:
         out, self.body = self.body[:amount], self.body[amount:]
+        if not self.body:
+            self.close()
         return out
 
 
-class Connection:
-    sock = None
+class Socket:
+    def makefile(self, mode: str, buffering: int) -> io.BytesIO:
+        return io.BytesIO()
 
+    def settimeout(self, timeout: float) -> None:
+        pass
+
+    def shutdown(self, how: int) -> None:
+        pass
+
+
+class Connection:
     def __init__(self, response: Response) -> None:
         self.response = response
+        self.sock = Socket()
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.closed = False
 
