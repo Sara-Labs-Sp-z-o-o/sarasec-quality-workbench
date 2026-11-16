@@ -181,6 +181,8 @@ def test_pr_jobs_never_receive_credentials(monkeypatch: pytest.MonkeyPatch, mark
         {"CIRCLECI": "true", "CIRCLE_PULL_REQUEST": ""},
         {"GITHUB_ACTIONS": "true"},
         {"GITHUB_EVENT_NAME": "push"},
+        {"GITHUB_REF": "refs/heads/dev"},
+        {"GITHUB_RUN_ID": "17"},
         {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_run"},
         {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push", "CIRCLECI": "true"},
     ],
@@ -213,6 +215,23 @@ def test_circle_pr_marker_overrides_a_non_pr_github_event(monkeypatch: pytest.Mo
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("CIRCLE_PULL_REQUEST", "https://github.com/example/demo/pull/7")
+    with pytest.raises(signals.FetchError, match="pull request"):
+        signals.fetch_posthog(17, signals.Region.EU, 24, 100)
+    assert not calls
+
+
+@pytest.mark.parametrize("event", [None, "push"])
+@pytest.mark.parametrize("ref", ["refs/pull/17/merge", "refs/pull/17/head"])
+def test_pr_refs_refuse_fetch_with_partial_or_conflicting_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    event: str | None,
+    ref: str,
+) -> None:
+    calls = fake_fetch(monkeypatch, [])
+    monkeypatch.setenv("GITHUB_REF", ref)
+    if event is not None:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     with pytest.raises(signals.FetchError, match="pull request"):
         signals.fetch_posthog(17, signals.Region.EU, 24, 100)
     assert not calls

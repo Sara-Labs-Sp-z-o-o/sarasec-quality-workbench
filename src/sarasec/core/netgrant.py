@@ -84,6 +84,9 @@ _CI_MARKERS = (
     "CONTINUOUS_INTEGRATION",
     "GITHUB_ACTIONS",
     "GITHUB_EVENT_NAME",
+    "GITHUB_REF",
+    "GITHUB_RUN_ID",
+    "GITHUB_JOB",
     *_OTHER_CI_MARKERS,
     *_PULL_REQUEST_MARKERS,
 )
@@ -98,6 +101,8 @@ def in_pull_request_job() -> bool:
     """
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     if event.startswith("pull_request") or event == "merge_group":
+        return True
+    if os.environ.get("GITHUB_REF", "").startswith("refs/pull/"):
         return True
     if os.environ.get("CI_PIPELINE_SOURCE") == "merge_request_event":
         return True
