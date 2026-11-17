@@ -107,11 +107,16 @@ def scope(source: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
             raise AdviceError("invalid source module")
         if module.get("key") not in config["allowed_modules"]:
             continue
-        if module.get("mode") not in ("audit", "gate") or module.get("status") != "findings":
+        if module.get("mode") not in ("audit", "gate") or module.get("status") not in (
+            "passed",
+            "findings",
+        ):
             raise AdviceError("selected source modules must have complete deterministic findings")
         findings = module.get("findings")
         if not isinstance(findings, list):
             raise AdviceError("invalid source findings")
+        if bool(findings) != (module["status"] == "findings"):
+            raise AdviceError("source module status is inconsistent with its findings")
         for finding in findings:
             if not isinstance(finding, dict):
                 raise AdviceError("invalid source finding")

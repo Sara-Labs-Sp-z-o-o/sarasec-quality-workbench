@@ -422,6 +422,38 @@ def test_advisory_input_cannot_be_recursively_reviewed(tmp_path: Path) -> None:
         ollama.prepare(load_manifest(path), tmp_path)
 
 
+def test_clean_allowlisted_modules_do_not_hide_other_diagnostics(tmp_path: Path) -> None:
+    path, _, _ = setup(tmp_path, allowed_modules=["quality.ruff", "security.sast"])
+    source = sealed(
+        record(
+            module(key="quality.ruff"),
+            module(key="security.sast", findings=(finding(rule="sast.test"),)),
+        )
+    )
+    (tmp_path / "source.json").write_text(source.model_dump_json())
+    _, _, _, selected, _ = ollama.prepare(load_manifest(path), tmp_path)
+    assert len(selected) == 1 and selected[0]["module"] == "security.sast"
+
+
+def test_an_all_clean_source_needs_no_model_request(tmp_path: Path) -> None:
+    path, _, _ = setup(tmp_path)
+    (tmp_path / "source.json").write_text(sealed(record(module())).model_dump_json())
+    with pytest.raises(AdviceError, match="empty"):
+        ollama.prepare(load_manifest(path), tmp_path)
+
+
+@pytest.mark.parametrize("status", [ModuleStatus.INCOMPLETE, ModuleStatus.PASSED])
+def test_incomplete_or_inconsistent_modules_are_not_accepted_as_complete(
+    tmp_path: Path,
+    status: ModuleStatus,
+) -> None:
+    path, _, _ = setup(tmp_path)
+    result = module(findings=(finding(),)).model_copy(update={"status": status})
+    (tmp_path / "source.json").write_text(sealed(record(result)).model_dump_json())
+    with pytest.raises(AdviceError):
+        ollama.prepare(load_manifest(path), tmp_path)
+
+
 @pytest.mark.parametrize(
     "changes",
     [
