@@ -112,7 +112,7 @@ def scope(source: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
             "findings",
         ):
             raise AdviceError("selected source modules must have complete deterministic findings")
-        findings = module.get("findings")
+        findings = module.get("findings", [])
         if not isinstance(findings, list):
             raise AdviceError("invalid source findings")
         if bool(findings) != (module["status"] == "findings"):
@@ -126,6 +126,8 @@ def scope(source: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
             seen.add((module["key"], fp))
             span = finding.get("span")
             if span is not None:
+                if isinstance(span, dict) and set(span) <= {"line_start", "line_end"}:
+                    span = {"line_start": span.get("line_start"), "line_end": span.get("line_end")}
                 if (
                     not isinstance(span, dict)
                     or set(span) != {"line_start", "line_end"}

@@ -454,6 +454,41 @@ def test_incomplete_or_inconsistent_modules_are_not_accepted_as_complete(
         ollama.prepare(load_manifest(path), tmp_path)
 
 
+@pytest.mark.parametrize("omission", ["line_end", "empty_findings"])
+def test_optional_source_fields_round_trip_through_offline_ingestion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    omission: str,
+) -> None:
+    with local_api() as api:
+        path, config, _ = setup(
+            tmp_path, port=api.port, allowed_modules=["quality.ruff", "security.sast"]
+        )
+        source = sealed(
+            record(module(key="quality.ruff"), module(key="security.sast", findings=(finding(),)))
+        ).model_dump(mode="json")
+        if omission == "line_end":
+            del source["modules"][1]["findings"][0]["span"]["line_end"]
+        else:
+            del source["modules"][0]["findings"]
+        (tmp_path / "source.json").write_text(json.dumps(source))
+        receipt = ollama.generate(*ollama.prepare(load_manifest(path), tmp_path))
+        (tmp_path / "advice.json").write_text(json.dumps(receipt))
+    monkeypatch.chdir(tmp_path)
+    result = llm_review_check.run(config)
+    assert result.analyzed == 1 and len(result.findings) == 1
+
+
+def test_source_type_coercions_are_refused_before_generation(tmp_path: Path) -> None:
+    with local_api() as api:
+        path, _, source = setup(tmp_path, port=api.port)
+        source["modules"][0]["findings"][0]["span"]["line_start"] = "3"
+        (tmp_path / "source.json").write_text(json.dumps(source))
+        with pytest.raises(AdviceError, match="range"):
+            ollama.prepare(load_manifest(path), tmp_path)
+        assert not api.calls
+
+
 @pytest.mark.parametrize(
     "changes",
     [

@@ -88,7 +88,9 @@ def prepare(
         raise AdviceError(
             "source report is invalid, corrupt or belongs to a different target"
         ) from None
-    source = record.model_dump(mode="json")
+    # Validate the same raw JSON representation that the standalone offline importer
+    # will see. Its contract normalizes supported omissions, but refuses coercions.
+    source = json.loads(raw)
     selected = contract.scope(source, config)
     # Opaque handles replace project identity, fingerprints, paths and source ranges.
     inputs = [
