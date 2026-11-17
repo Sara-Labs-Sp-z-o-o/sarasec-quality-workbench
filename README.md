@@ -16,6 +16,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 - Register first-party quality and security bundles: Ruff and mypy, report ingestion for TypeScript, ESLint, tests, coverage and dependencies, plus TruffleHog, Semgrep and Trivy (Dockerfile and IaC configuration) checks and performance budgets from Lighthouse and benchmark reports.
 - Run opt-in, curated Nuclei web exposure checks against explicitly granted staging or synthetic endpoints, with a request/budget preview; see the [DAST walkthrough](docs/DEFAULT_BUNDLE.md#curated-dast-e-bpr09-first-part).
 - Evaluate pinned synthetic model-boundary cases with Promptfoo, positive controls and token/cost dispatch limits; external calls require opt-in. See the [synthetic gateway walkthrough](docs/DEFAULT_BUNDLE.md#synthetic-prompt-boundary-tests-promptfoo).
+- Fetch minimal PostHog scout metadata with a read-only key and ingest sanitized snapshots offline as advisory runtime signals. See the [PostHog walkthrough](docs/DEFAULT_BUNDLE.md#posthog-runtime-signals-e-bpr10-first-part).
 - Compare findings with a baseline, apply policy and export reports; see the [CI and baselines guide](docs/CI_AND_BASELINES.md).
 - Use the terminal interface to select a target, preview a plan, edit session-only module drafts and launch a local run.
 

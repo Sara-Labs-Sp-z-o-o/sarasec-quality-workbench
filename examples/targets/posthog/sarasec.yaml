@@ -1,0 +1,18 @@
+# Synthetic snapshot only: examples/demo_posthog_snapshot.py. No PostHog connection.
+schema_version: 1
+target:
+  id: posthog-synthetic-demo
+  repository: example-org/synthetic-posthog
+  languages: [python]
+execution:
+  default_profile: signals-demo
+profiles:
+  signals-demo: [signals.posthog]
+plugin_checks:
+  org.sarasec.security/posthog:
+    mode: advisory
+    settings:
+      project_id: 17
+      region: eu
+      snapshot: posthog.json
+      max_age_hours: 24

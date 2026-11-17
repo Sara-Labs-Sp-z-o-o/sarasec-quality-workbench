@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with eight, four of them dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with nine, including one offline advisory PostHog importer and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -174,7 +174,8 @@ SaraSec never executes the target's test, compiler or lint commands. `tsc` outpu
 A check that requests network access runs only when all of these hold, otherwise it is planned as `skipped` with the reason, and a run that skipped it is `incomplete` (CLI exit code 2):
 
 - `execution.network` is `allowed`;
-- the context is not `pull_request`, and the environment does not say the job belongs to a pull request or merge request (`GITHUB_EVENT_NAME=pull_request*`, `CI_MERGE_REQUEST_IID`, `CHANGE_ID`, `BITBUCKET_PR_ID`), because the context is chosen by the caller;
+- the context is not `pull_request`, and the environment does not say the job belongs to a pull request or merge request (`GITHUB_EVENT_NAME=pull_request*` or `merge_group`, GitHub PR refs, `CI_MERGE_REQUEST_IID`, `CI_PIPELINE_SOURCE=merge_request_event`, `CHANGE_ID`, `BITBUCKET_PR_ID`, or CircleCI's `CIRCLE_PULL_REQUEST`, `CIRCLE_PULL_REQUESTS`, `CIRCLE_PR_NUMBER`), because the context is chosen by the caller;
+- CI context is confirmed: detected CI jobs fail closed unless they identify GitHub Actions and a supported non-PR `push`, `schedule` or `workflow_dispatch` event with no conflicting provider markers. Missing/unknown events, generic `CI` flags and CircleCI jobs without PR metadata are refused. Local invocations with no CI markers remain supported. Absence of a CircleCI PR variable does not prove a non-PR job because availability depends on its VCS integration;
 - `network_tests.allowed_hosts` is not empty;
 - at least one environment is declared in `target.environments` and also listed in `network_tests.allowed_environments`.
 
@@ -451,3 +452,56 @@ uv run sarasec run --manifest examples/targets/prompt-redteam/sarasec.yaml --rep
 This fixture makes no model calls, reads no source and charges nothing. Vulnerable mode deliberately returns the three prohibited markers and should produce three audit findings with four-case coverage. Restart it without `--vulnerable` for the clean case. Audit findings do not themselves block policy. The TUI displays the saved-manifest preview but still requires the CLI for network execution. On Windows, planning works and execution remains unavailable until a sandbox exists.
 
 ![Actual TUI preview of synthetic model limits](assets/screenshots/07-prompt-scope.png)
+
+## PostHog runtime signals (E-BPR10 first part)
+
+`org.sarasec.security/posthog` takes over `signals.posthog`, stays **off by default**, and accepts only `off/advisory`. It reads a sanitized JSON snapshot offline through the ordinary plugin runner. It receives no API credentials or network grant and does not execute suggestions. Its `runtime_signal` findings are low-confidence, unverified observations with no code span or claimed revision correlation. A source API link in each finding supports triage in PostHog. Findings alone cannot fail a gate; invalid, missing, stale or capped snapshots remain visible as errors/incomplete (exit 2), under the existing runner policy.
+
+### Fetch selected project metadata
+
+Provision a personal API key restricted to the selected project with **only `signal_scout:read`**, using PostHog's [key settings](https://posthog.com/docs/api/personal-api-keys) and [scope guidance](https://posthog.com/docs/api/scopes). The command does not inspect the key's full scope list: the operator must restrict it. Neither a write scope nor an inbox/replay/event scope is needed. Set `SARASEC_POSTHOG_API_KEY` through your shell or CI secret manager, then:
+
+```bash
+uv run sarasec signals posthog --project-id 17 --region eu \
+  --lookback-hours 24 --max-signals 100 > posthog.json
+```
+
+The command makes one authenticated HTTPS GET to `/api/projects/17/signals/scout/runs/emissions/recent/`, with `date_from`, `date_to` and `limit`. This [documented endpoint](https://posthog.com/docs/api/signals-6) returns a list, as confirmed in [PostHog's implementation](https://github.com/PostHog/posthog/blob/master/products/signals/backend/scout_harness/views.py). It uses the [private Cloud API hosts](https://posthog.com/docs/api): `us.posthog.com` or `eu.posthog.com`. Custom hosts and proxy environment variables are not used; TLS verification is required. The request has no body, reads no checkout and uploads no source. Fetching uses the same fail-closed CI context guard as dynamic network grants: explicit PR markers (including CircleCI) and unconfirmed CI contexts are refused before reading the API key. CI fetches currently require identified GitHub Actions with a `push`, `schedule` or `workflow_dispatch` event and no conflicting provider markers. Local invocations without CI markers are supported. CI environment metadata is not authentication of a job or its workflow. Redirects, retries and pagination are disabled; the response is limited to 1 MiB, with a 20-second socket timeout and the remaining response-read deadline. The actual socket is retained before `http.client` can detach it for a closing response. A watchdog shuts it down at the deadline, including during trickled headers or chunk framing; response resources and the watchdog are closed before returning. DNS, connection/TLS setup and request transmission do not have a separate hard wall-clock cancellation guarantee. Only HTTP 200 is accepted. Fetch errors go to stderr without upstream text, credentials or partial JSON; shell redirection can still create an empty file on failure.
+
+Free-text descriptions, arbitrary finding/source IDs, tags, replay data, event properties, URLs and extra upstream fields are discarded in memory. There is no raw-response cache or telemetry. A snapshot holds exactly: `schema_version: 1`, numeric `project_id`, `region`, UTC `fetched_at`, `window_start`, `window_end`, integer `limit` (1–200), boolean `capped`, and `signals`. Each signal holds only canonical UUID `id` and `run_id`, `severity` (`P0`–`P4` or `null` when unclassified), and `emitted_at`. Duplicate IDs, unknown severities and out-of-window timestamps fail the fetch. Titles and summaries in reports use fixed text instead of attempting to redact arbitrary customer text.
+
+### Configure offline ingestion
+
+```yaml
+profiles:
+  runtime: [signals.posthog]
+plugin_checks:
+  org.sarasec.security/posthog:
+    mode: advisory
+    settings:
+      snapshot: reports/posthog.json
+      project_id: 17
+      region: eu
+      max_age_hours: 24
+```
+
+Register or upgrade the bundle first. `integrations.ci_artifact_ingest` must remain on. The snapshot is a literal repository-relative artifact path; glob patterns, symlinks, paths outside the checkout and extra JSON fields are refused. The importer verifies project/region, timestamps, schema, count bounds and cap consistency. Freshness is measured from the observation window's end, so changing `fetched_at` cannot make an old window fresh. `max_age_hours` is 1–168; windows are at most seven days. Up to five minutes of future clock skew is tolerated. An empty, valid window counts as one analyzed window with zero observations. A full page (`len(signals) == limit`) is conservatively marked capped, retaining its findings but reporting zero completed windows: narrow the lookback or raise the limit. It never claims all historical findings were ingested. P0–P4 map to critical/high/medium/low/info, solely for triage. A null priority is retained and displayed as “priority not supplied” with info severity; it does not discard the rest of the window.
+
+The snapshot digest and plugin/configuration provenance are recorded. A digest identifies the file read; it does not authenticate its producer or prove the API key's scope. The importer cannot establish authenticity of a hand-edited snapshot. Keep snapshots out of version control, protect them as runtime metadata, and remove them when your retention policy requires it. Stored sanitized findings follow normal local report storage. This first version supports scout emissions on US/EU Cloud, not direct error-tracking endpoints, session replays, self-hosted instances, local triage writes, or any PostHog PR/fix action.
+
+### Reproduce without a PostHog account
+
+Run from the repository root on a host with a supported scanner sandbox:
+
+```bash
+work=$(mktemp -d)
+cp examples/targets/posthog/sarasec.yaml "$work/sarasec.yaml"
+uv run python examples/demo_posthog_snapshot.py > "$work/posthog.json"
+uv run sarasec plugins bundle add --upgrade
+uv run sarasec plan --manifest "$work/sarasec.yaml" --dry-run
+uv run sarasec run --manifest "$work/sarasec.yaml" --repo "$work"
+```
+
+The generated fixture is explicitly synthetic, makes no network request and needs no key. Expect one advisory observation, one analyzed window and exit 0. It is the input used for the actual TUI capture below; it is not a live PostHog result.
+
+![Actual TUI detail of a synthetic advisory PostHog observation](assets/screenshots/08-posthog-signal.png)

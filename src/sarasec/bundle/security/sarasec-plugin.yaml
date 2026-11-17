@@ -8,6 +8,47 @@ publisher: Sara Labs
 documentation: https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md
 license: UNLICENSED
 checks:
+  - id: posthog
+    title: PostHog runtime signals (offline snapshot)
+    description: >-
+      Reads a minimal sanitized scout-emissions snapshot from sarasec signals posthog.
+      Advisory runtime metadata only; no credentials, network, source correlation or fixes.
+    category: signals
+    kind: advisory
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", advisory]
+    default_mode: "off"
+    aliases: [signals.posthog]
+    config:
+      version: 1
+      options:
+        snapshot:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative sanitized snapshot path; no globs or symbolic links.
+        project_id:
+          type: integer
+          minimum: 0
+          maximum: 2147483648
+          default: 0
+          description: Expected PostHog project ID; zero leaves ingestion unconfigured.
+        region:
+          type: enum
+          choices: [us, eu]
+          default: us
+          description: Expected PostHog Cloud region.
+        max_age_hours:
+          type: integer
+          minimum: 1
+          maximum: 168
+          default: 24
+          description: Maximum age of the observation window end, in hours.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 30, max_output_bytes: 1048576}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: posthog_check.py}
   - id: secrets
     title: Secret scan (TruffleHog)
     description: >-
