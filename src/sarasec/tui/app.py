@@ -46,6 +46,8 @@ class HelpScreen(ModalScreen[None]):
                 "Profile selection does not run or save a scan.\n\n"
                 "PostHog: sarasec signals posthog fetches sanitized snapshots. "
                 "The signals.posthog scan reads them offline in advisory mode."
+                "\n\nLocal AI: sarasec assist review previews diagnostic metadata. "
+                "--send explicitly requests local advice; receipt ingestion stays advisory."
             )
 
 

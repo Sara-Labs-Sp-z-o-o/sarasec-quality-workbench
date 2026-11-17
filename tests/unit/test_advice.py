@@ -1,0 +1,491 @@
+"""Synthetic local Ollama protocol; no model weights, cloud accounts or real inference."""
+
+from __future__ import annotations
+
+import copy
+import json
+import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import llm_review_check
+import pytest
+import yaml
+from bundle_support import manifest, module_of, run_key
+from policy_support import finding, module, record, sealed
+from typer.testing import CliRunner
+
+from sarasec.advisory import contract, ollama
+from sarasec.advisory.contract import AdviceError
+from sarasec.bundle import BUNDLE_DIR
+from sarasec.cli.app import app
+from sarasec.config.loader import load_manifest
+from sarasec.findings.models import ModuleStatus, RunStatus, VerificationStatus
+from sarasec.policy import evaluate
+
+MODEL = "synthetic-local:latest"
+DIGEST = "a" * 64
+NOW = datetime.now(UTC)
+OWNER = "org.sarasec.security/llm_review"
+runner = CliRunner()
+
+
+def setup(root: Path, **overrides: Any) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    root.mkdir(parents=True, exist_ok=True)
+    original = finding(
+        rule="E501", path="src/PRIVATE_PATH.py", message="PRIVATE_MESSAGE"
+    ).model_copy(update={"evidence_excerpt": "PRIVATE_EVIDENCE"})
+    source = sealed(record(module(findings=(original,)))).model_dump(mode="json")
+    (root / "source.json").write_text(json.dumps(source))
+    config = {
+        "target_id": "t1",
+        "repository": "o/r",
+        "source_report": "source.json",
+        "receipt": "advice.json",
+        "model": MODEL,
+        "model_digest": DIGEST,
+        "allowed_modules": ["quality.ruff"],
+        "allow_local_review": True,
+        "retain_advice": True,
+        **overrides,
+    }
+    body = {
+        "schema_version": 1,
+        "target": {"id": "t1", "repository": "o/r", "languages": ["python"]},
+        "profiles": {"advice": ["assist.llm_review"]},
+        "plugin_checks": {OWNER: {"mode": "advisory", "settings": config}},
+    }
+    path = root / "sarasec.yaml"
+    path.write_text(yaml.safe_dump(body))
+    actual = ollama.settings(load_manifest(path))
+    return path, actual, source
+
+
+class LocalAPI:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, Any]] = []
+        self.tags = {
+            "models": [
+                {"name": MODEL, "digest": DIGEST, "size": 1024, "details": {"format": "gguf"}}
+            ]
+        }
+        self.shown = {"details": {"format": "gguf"}, "capabilities": ["completion"]}
+        self.result: dict[str, Any] = {
+            "model": MODEL,
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": 300,
+            "eval_count": 30,
+            "message": {
+                "role": "assistant",
+                "content": json.dumps(
+                    {
+                        "suggestions": [
+                            {
+                                "ref": "r0",
+                                "advice": "Review the configured line-length rule.",
+                            }
+                        ]
+                    }
+                ),
+            },
+        }
+        self.status = 200
+        self.encoding = "identity"
+        self.raw: bytes | None = None
+        self.length: int | None = None
+        self.port = 0
+        self.change_digest = False
+
+
+@contextmanager
+def local_api() -> Iterator[LocalAPI]:
+    state = LocalAPI()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: Any) -> None:
+            pass
+
+        def handle_request(self) -> None:
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = json.loads(raw) if raw else None
+            assert self.headers.get("Authorization") is None
+            state.calls.append((self.command, self.path, body))
+            value = (
+                state.tags
+                if self.path == "/api/tags"
+                else state.shown
+                if self.path == "/api/show"
+                else state.result
+            )
+            if state.change_digest and len(state.calls) == 4:
+                value = copy.deepcopy(state.tags)
+                value["models"][0]["digest"] = "b" * 64
+            output = state.raw if state.raw is not None else json.dumps(value).encode()
+            self.send_response(state.status)
+            self.send_header(
+                "Content-Length", str(state.length if state.length is not None else len(output))
+            )
+            self.send_header("Content-Encoding", state.encoding)
+            self.end_headers()
+            try:
+                self.wfile.write(output)
+            except OSError:
+                pass
+
+        do_GET = handle_request
+        do_POST = handle_request
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    state.port = server.server_port
+    worker = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+    worker.start()
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=2)
+
+
+def generate(
+    root: Path, api: LocalAPI, **options: Any
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    path, config, source = setup(root, port=api.port, **options)
+    prepared = ollama.prepare(load_manifest(path), root)
+    receipt = ollama.generate(*prepared)
+    (root / "advice.json").write_text(json.dumps(receipt))
+    return receipt, config, source
+
+
+def test_shared_contract_copy_is_identical() -> None:
+    assert Path(contract.__file__).read_bytes() == (BUNDLE_DIR / "security/_advice.py").read_bytes()
+
+
+def test_preview_makes_no_requests_and_lists_only_metadata(tmp_path: Path) -> None:
+    with local_api() as api:
+        path, _, _ = setup(tmp_path, port=api.port, allow_local_review=False)
+        result = runner.invoke(
+            app, ["assist", "review", "--manifest", str(path), "--repo", str(tmp_path)]
+        )
+        assert result.exit_code == 0, result.output
+        preview = json.loads(result.stdout)
+        assert preview["kind"] == "advice_preview" and not preview["sends_source"]
+        assert preview["inputs"] == {
+            "diagnostics": [{"ref": "r0", "rule_id": "E501", "severity": "medium"}]
+        }
+        assert not api.calls and "PRIVATE" not in result.output
+
+
+def test_generation_is_source_free_and_only_uses_fixed_endpoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://must-not-use.invalid")
+    with local_api() as api:
+        receipt, config, source = generate(tmp_path, api)
+    assert [(method, path) for method, path, _ in api.calls] == [
+        ("GET", "/api/tags"),
+        ("POST", "/api/show"),
+        ("POST", "/api/chat"),
+        ("GET", "/api/tags"),
+    ]
+    chat = api.calls[2][2]
+    serialized = json.dumps(chat)
+    for private in (
+        "PRIVATE",
+        source["target_id"],
+        source["modules"][0]["findings"][0]["fingerprint"],
+    ):
+        assert private not in serialized
+    assert chat["stream"] is False and chat["keep_alive"] == 0 and "tools" not in chat
+    assert chat["options"]["num_predict"] == config["max_output_tokens"]
+    assert receipt["scope"][0]["path"] == "src/PRIVATE_PATH.py"
+    assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="offline plugin execution needs POSIX")
+def test_offline_advice_cannot_change_a_deterministic_gate(tmp_path: Path) -> None:
+    with local_api() as api:
+        _, config, source = generate(tmp_path / "repo", api)
+    scan = run_key(tmp_path, tmp_path / "repo", "assist.llm_review", config, mode="advisory")
+    advice_module = module_of(scan)
+    assert advice_module.status is ModuleStatus.FINDINGS
+    (advice,) = advice_module.findings
+    assert advice.category == "model_suggestion" and advice.severity.value == "info"
+    assert (
+        advice.confidence.value == "low"
+        and advice.verification_status is VerificationStatus.UNVERIFIED
+    )
+    assert advice.path == "src/PRIVATE_PATH.py" and advice.span and advice.span.line_start == 3
+    head = sealed(record(module(findings=(finding(rule="E501"),)), advice_module))
+    base = sealed(record(module(), head="b" * 40))
+    verdict = evaluate(
+        head, manifest("assist.llm_review", config, mode="advisory"), baseline=base
+    ).verdict
+    assert source["target_id"] == "t1"
+    assert verdict and verdict.status is RunStatus.POLICY_FAILED
+    assert len(verdict.blocking) == 1 and verdict.blocking[0].module == "quality.ruff"
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"CI": "true"},
+        {"CIRCLE_PULL_REQUEST": "pr"},
+        {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request"},
+    ],
+)
+def test_ci_context_blocks_generation_before_any_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: dict[str, str],
+) -> None:
+    with local_api() as api:
+        path, _, _ = setup(tmp_path, port=api.port)
+        prepared = ollama.prepare(load_manifest(path), tmp_path)
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
+        with pytest.raises(AdviceError, match="disabled"):
+            ollama.generate(*prepared)
+        assert not api.calls
+
+
+def test_local_review_needs_affirmative_permission(tmp_path: Path) -> None:
+    with local_api() as api:
+        path, _, _ = setup(tmp_path, port=api.port, allow_local_review=False)
+        with pytest.raises(AdviceError, match="allow_local_review"):
+            ollama.generate(*ollama.prepare(load_manifest(path), tmp_path))
+        assert not api.calls
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "remote_tag",
+        "remote_show",
+        "no_weights",
+        "wrong_digest",
+        "no_completion",
+        "postflight_change",
+    ],
+)
+def test_model_preflight_and_postflight_refuse_unapproved_models(
+    tmp_path: Path, mutation: str
+) -> None:
+    with local_api() as api:
+        if mutation == "remote_tag":
+            api.tags["models"][0]["remote_host"] = "https://remote.invalid"
+        if mutation == "remote_show":
+            api.shown["remote_model"] = "remote"
+        if mutation == "no_weights":
+            api.tags["models"][0]["size"] = 0
+        if mutation == "wrong_digest":
+            api.tags["models"][0]["digest"] = "b" * 64
+        if mutation == "no_completion":
+            api.shown["capabilities"] = []
+        if mutation == "postflight_change":
+            api.change_digest = True
+        with pytest.raises(AdviceError):
+            generate(tmp_path, api)
+        if mutation != "postflight_change":
+            assert not any(path == "/api/chat" for _, path, _ in api.calls)
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"done": False},
+        {"done_reason": "length"},
+        {"model": "other"},
+        {"remote_host": "remote"},
+        {"prompt_eval_count": True},
+        {"eval_count": 9999},
+        {"eval_count": None},
+        {"message": {"role": "assistant", "tool_calls": [{"function": {"name": "execute"}}]}},
+        {"message": {"role": "assistant", "content": "not json"}},
+        {"message": {"role": "assistant", "content": '{"suggestions":[],"patch":"private"}'}},
+        {
+            "message": {
+                "role": "assistant",
+                "content": '{"suggestions":[{"ref":"r99","advice":"no"}]}',
+            }
+        },
+    ],
+)
+def test_incomplete_usage_and_malformed_model_results_never_emit_receipts(
+    tmp_path: Path, patch: dict[str, Any]
+) -> None:
+    with local_api() as api:
+        api.result.update(patch)
+        with pytest.raises(AdviceError):
+            generate(tmp_path, api)
+        assert not (tmp_path / "advice.json").exists()
+
+
+@pytest.mark.parametrize("fault", ["redirect", "encoding", "oversize", "truncated", "not_json"])
+def test_http_transport_failures_are_fixed_diagnostics(tmp_path: Path, fault: str) -> None:
+    with local_api() as api:
+        if fault == "redirect":
+            api.status = 302
+        if fault == "encoding":
+            api.encoding = "gzip"
+        if fault == "oversize":
+            api.length = ollama.MAX_BYTES + 1
+        if fault == "truncated":
+            api.length = ollama.MAX_BYTES
+        if fault == "not_json":
+            api.raw = b"private diagnostic text"
+        with pytest.raises(AdviceError) as exc:
+            generate(tmp_path, api)
+        assert "private diagnostic" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("model", "other"),
+        ("model_digest", "b" * 64),
+        ("source_sha256", "b" * 64),
+        ("source_run", "other"),
+        ("kind", "verified"),
+        ("provider", "cloud"),
+        ("schema_version", True),
+        ("scope", []),
+        ("limits", {}),
+        ("usage", {"input_tokens": True, "output_tokens": 1}),
+        ("created_at", "2020-01-01T00:00:00Z"),
+    ],
+)
+def test_receipt_tampering_is_rejected(tmp_path: Path, field: str, value: Any) -> None:
+    with local_api() as api:
+        receipt, config, source = generate(tmp_path, api)
+    original_hash = receipt["source_sha256"]
+    receipt[field] = value
+    with pytest.raises(AdviceError):
+        contract.validate_receipt(receipt, source, original_hash, config)
+
+
+def test_retention_off_never_imports_advice(tmp_path: Path) -> None:
+    with local_api() as api:
+        _, config, _ = generate(tmp_path, api, retain_advice=False)
+    assert llm_review_check.run(config).analyzed == 0
+
+
+def test_model_text_is_redacted_before_receipt_output(tmp_path: Path) -> None:
+    secret = "ghp_" + "x" * 36
+    with local_api() as api:
+        api.result["message"]["content"] = json.dumps(
+            {
+                "suggestions": [
+                    {"ref": "r0", "advice": f"Contact private@example.com; token={secret}"}
+                ]
+            }
+        )
+        receipt, _, _ = generate(tmp_path, api)
+    output = json.dumps(receipt)
+    assert secret not in output and "private@example.com" not in output
+    assert "[REDACTED]" in output
+
+
+def test_cli_send_emits_a_receipt_with_empty_advice(tmp_path: Path) -> None:
+    with local_api() as api:
+        path, config, source = setup(tmp_path, port=api.port)
+        api.result["message"]["content"] = '{"suggestions":[]}'
+        result = runner.invoke(
+            app, ["assist", "review", "--manifest", str(path), "--repo", str(tmp_path), "--send"]
+        )
+        assert result.exit_code == 0, result.output
+    receipt = json.loads(result.stdout)
+    assert receipt["kind"] == "model_suggestion" and receipt["suggestions"] == []
+    assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config) == []
+
+
+def test_oversized_model_advice_is_not_silently_truncated(tmp_path: Path) -> None:
+    with local_api() as api:
+        api.result["message"]["content"] = json.dumps(
+            {"suggestions": [{"ref": "r0", "advice": "x" * (contract.ADVICE_MAX + 1)}]}
+        )
+        with pytest.raises(AdviceError):
+            generate(tmp_path, api)
+
+
+def test_advisory_input_cannot_be_recursively_reviewed(tmp_path: Path) -> None:
+    path, config, _ = setup(tmp_path)
+    source = sealed(record(module(findings=(finding(),), mode="advisory")))
+    (tmp_path / "source.json").write_text(source.model_dump_json())
+    with pytest.raises(AdviceError, match="deterministic"):
+        ollama.prepare(load_manifest(path), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"model": "remote:cloud"},
+        {"model_digest": "bad"},
+        {"allowed_modules": []},
+        {"allowed_modules": ["quality.missing"]},
+        {"max_input_tokens": 8192},
+        {"max_input_tokens": 1024, "max_total_tokens": 1536},
+        {"source_report": "../private.json"},
+        {"receipt": "source.json"},
+        {"source_report": "./source.json"},
+        {"repository": "other/project"},
+    ],
+)
+def test_unconfigured_scopes_and_budget_stops_make_no_requests(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
+    with local_api() as api:
+        # Some errors are rejected while validating the settings, others during preparation.
+        with pytest.raises(AdviceError):
+            path, _, _ = setup(tmp_path, port=api.port, **changes)
+            ollama.prepare(load_manifest(path), tmp_path)
+        assert not api.calls
+
+
+def test_source_report_corruption_fails_before_preview(tmp_path: Path) -> None:
+    path, _, source = setup(tmp_path)
+    source["modules"][0]["findings"][0]["message"] = "changed after sealing"
+    (tmp_path / "source.json").write_text(json.dumps(source))
+    result = runner.invoke(
+        app, ["assist", "review", "--manifest", str(path), "--repo", str(tmp_path)]
+    )
+    assert result.exit_code == 3 and not result.stdout
+    assert "changed after sealing" not in result.output
+
+
+def test_receipt_references_must_be_unique_and_source_anchored(tmp_path: Path) -> None:
+    with local_api() as api:
+        receipt, config, source = generate(tmp_path, api)
+    for changes in (
+        [{"ref": "r0", "advice": "text"}] * 2,
+        [{"ref": "r0", "advice": "text", "patch": "never execute"}],
+        [{"ref": "r9", "advice": "text"}],
+    ):
+        with pytest.raises(AdviceError):
+            contract.validate_receipt(
+                {**receipt, "suggestions": changes}, source, receipt["source_sha256"], config
+            )
+    with pytest.raises(AdviceError):
+        contract.validate_receipt(
+            {**receipt, "scope": [{**receipt["scope"][0], "path": "elsewhere.py"}]},
+            source,
+            receipt["source_sha256"],
+            config,
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need POSIX")
+def test_source_symlink_and_out_of_root_paths_are_refused(tmp_path: Path) -> None:
+    path, _, _ = setup(tmp_path)
+    (tmp_path / "source.json").rename(tmp_path / "outside.json")
+    (tmp_path / "source.json").symlink_to(tmp_path / "outside.json")
+    with pytest.raises(AdviceError, match="symbolic link"):
+        ollama.prepare(load_manifest(path), tmp_path)
+    with pytest.raises(AdviceError):
+        contract.path("../outside.json")

@@ -6,12 +6,9 @@ import http.client
 import json
 import os
 import re
-import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any
@@ -21,6 +18,7 @@ from uuid import UUID
 import typer
 
 from sarasec.core.netgrant import ci_network_restriction
+from sarasec.core.response_deadline import response_deadline
 
 signals_app = typer.Typer(help="Fetch sanitized advisory runtime snapshots.", no_args_is_help=True)
 MAX_BYTES = 1024 * 1024
@@ -58,37 +56,6 @@ def _date(value: object) -> datetime:
         raise FetchError("PostHog returned an invalid emission timestamp") from None
 
 
-@contextmanager
-def _response_deadline(
-    sock: socket.socket,
-    deadline: float,
-    expired: threading.Event,
-) -> Iterator[None]:
-    """Interrupt header/body reads, including trickled chunk framing, at the deadline."""
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise FetchError("PostHog fetch exceeded its time limit")
-
-    def expire() -> None:
-        expired.set()
-        try:
-            sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-
-    # getresponse() may detach conn.sock and close its reference. Hold an extra I/O
-    # reference until the timer is joined, so its shutdown cannot see a recycled fd.
-    with sock.makefile("rb", buffering=0):
-        timer = threading.Timer(remaining, expire)
-        timer.daemon = True
-        timer.start()
-        try:
-            yield
-        finally:
-            timer.cancel()
-            timer.join()
-
-
 def _get(host: str, path: str, token: str) -> bytes:
     """One HTTPS GET, no proxy environment, redirects, retries or response-body diagnostics."""
     deadline = time.monotonic() + TIMEOUT
@@ -110,7 +77,7 @@ def _get(host: str, path: str, token: str) -> bytes:
         sock = conn.sock
         if sock is None:
             raise FetchError("PostHog connection has no response socket")
-        with _response_deadline(sock, deadline, expired):
+        with response_deadline(sock, deadline, expired):
             response = conn.getresponse()
             if response.status != 200:
                 raise FetchError(f"PostHog returned HTTP {response.status}; no snapshot emitted")

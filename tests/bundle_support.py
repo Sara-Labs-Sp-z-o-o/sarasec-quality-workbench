@@ -25,7 +25,13 @@ QUALITY_DIR = ROOT / "src" / "sarasec" / "bundle" / "quality"
 SECURITY_DIR = ROOT / "src" / "sarasec" / "bundle" / "security"
 PLUGIN_ID = "org.sarasec.quality"
 SECURITY_ID = "org.sarasec.security"
-PLUGINS = {"quality": PLUGIN_ID, "security": SECURITY_ID, "ai": SECURITY_ID, "signals": SECURITY_ID}
+PLUGINS = {
+    "quality": PLUGIN_ID,
+    "security": SECURITY_ID,
+    "ai": SECURITY_ID,
+    "signals": SECURITY_ID,
+    "assist": SECURITY_ID,
+}
 CLOCK = lambda: "2026-01-01T00:00:00+00:00"  # noqa: E731
 
 

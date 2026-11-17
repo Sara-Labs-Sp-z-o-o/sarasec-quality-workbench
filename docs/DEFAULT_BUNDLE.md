@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with nine, including one offline advisory PostHog importer and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots and local advice receipts), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with ten, including two offline advisory importers (PostHog and local model advice) and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -505,3 +505,80 @@ uv run sarasec run --manifest "$work/sarasec.yaml" --repo "$work"
 The generated fixture is explicitly synthetic, makes no network request and needs no key. Expect one advisory observation, one analyzed window and exit 0. It is the input used for the actual TUI capture below; it is not a live PostHog result.
 
 ![Actual TUI detail of a synthetic advisory PostHog observation](assets/screenshots/08-posthog-signal.png)
+
+## Local model advice (E-BPR10 second part)
+
+`org.sarasec.security/llm_review` takes over `assist.llm_review`. It is **off by default**, allows only `off/advisory`, and reads an advice receipt **offline**. It cannot call a model, modify files, waive a finding or initiate a fix. Findings are informational, low-confidence, unverified `model_suggestion` evidence with declared source-report ranges and model/source provenance. Advice is optional context for human review; it does not establish correctness or compliance. Deterministic checks in the same profile retain their policy authority. An advice-only profile's successful completion does not mean the source report's gates passed.
+
+### Preview, then explicitly send metadata
+
+`sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from an approved local daemon and print a receipt. Neither command writes files; the operator chooses whether to redirect stdout. Error diagnostics contain no raw provider text or rejected configuration values.
+
+The request contains only opaque handles, diagnostic rule IDs and severity. **Source, diffs, paths, spans, finding messages/evidence, project identity and fingerprints are not sent.** Repository/provider text is untrusted data; the fixed system prompt grants no authority and no tools. Model output must be structured JSON with at most one short (320-character) printable suggestion per known handle. Unknown handles, extra keys/actions, tool calls, partial generations, missing/invalid usage and oversized responses are errors. Recognized secret/email patterns are redacted before a receipt reaches stdout. Redaction is heuristic, not a proof that arbitrary model text is safe.
+
+Project configuration lives in the same typed plugin editor as other checks:
+
+```yaml
+plugin_checks:
+  org.sarasec.security/llm_review:
+    mode: advisory
+    settings:
+      target_id: example-app             # match target.id
+      repository: example-org/example-app
+      source_report: reports/source.json
+      receipt: reports/advice.json
+      model: your-local-model:tag
+      model_digest: <full-64-character-digest-from-api-tags>
+      allowed_modules: [quality.ruff, security.sast]
+      allow_local_review: true           # owned daemon, cloud disabled
+      retain_advice: false               # enable separately after reviewing the receipt
+      port: 11434
+      max_findings: 10
+      max_input_tokens: 4096
+      max_output_tokens: 512
+      max_total_tokens: 4608
+      timeout_s: 60
+      max_age_hours: 24
+```
+
+The source artifact must be an intact, sealed SaraSec run for the manifest target; literal repository-relative paths, regular files and the 8 MiB limit are enforced. Only complete `audit/gate` modules selected in `allowed_modules` supply input. Advisory/recursive input, empty scopes and scopes larger than `max_findings` are refused. The request's full JSON byte size must fit the input reservation, and input plus output reservations must fit the total. This is a conservative dispatch bound; tokenizer/template behavior and returned token counts belong to the daemon. `num_ctx`/`num_predict` are requested, and reported prompt/output/total counts must fit their limits. This does not attest token accounting or guarantee cancellation of daemon computation after a client timeout.
+
+### Local provider boundary
+
+The only provider in this version is **`ollama_local`**, through literal `127.0.0.1` and the configured port. Proxy variables, remote hosts, credentials, redirects, retries, model downloads and cloud APIs are unsupported. Start an owned Ollama daemon with **`OLLAMA_NO_CLOUD=1`** (or its documented local-only configuration), as described in [Ollama's FAQ](https://docs.ollama.com/faq). The project flag confirms operator approval; it cannot inspect or change a separately managed daemon's settings.
+
+The four bounded requests are [GET `/api/tags`](https://docs.ollama.com/api/tags), [POST `/api/show`](https://docs.ollama.com/api-reference/show-model-details), [POST `/api/chat`](https://docs.ollama.com/api/chat), then GET `/api/tags` again. The selected model must have the exact expected metadata digest, positive local weight size, GGUF format and text-completion capability. Advertised `remote_host`/`remote_model` fields and `:cloud` models are refused before diagnostic submission; the model metadata is checked again afterwards. These checks trust the local service's metadata and do not attest its actual execution location or prove the weights remained unchanged during inference. Keep its cloud features disabled and do not substitute a forwarding gateway.
+
+Generation is refused in PR jobs and detected CI with unconfirmed context, using the same shared CI guard as other network operations. The response size is at most 1 MiB per request, with a common time budget and the shared socket read-deadline watchdog. Socket operations have timeouts; setup/request transmission have no separate hard wall-clock cancellation guarantee. The chat is non-streaming, has no tools, requests thinking off and `keep_alive: 0`. Raw responses and thinking text are not cached or stored by SaraSec. This integration is protocol-tested with a synthetic daemon; actual model quality and GPU/runtime behavior are not covered by those fixtures.
+
+### Retention and offline ingestion
+
+Leave `retain_advice: false` to inspect a receipt without adding its advice to stored runs. With retention off the check remains incomplete and imports no model text. Set it true only when this project permits sanitized advice in its normal local reports/exports. There is no automatic source/receipt file deletion: the operator manages those artifacts and local report retention.
+
+The importer checks the exact source artifact SHA-256, declared target/repository/run/report identity, configured model, complete selected source anchors, usage/limits and receipt age. It reads no source files and receives no model access or credentials. Ranges come from the selected report, never the model. It does not re-scan or verify those ranges against the current checkout; the source report can be stale. Hashes/seals detect content changes, not producer authenticity. Protect the artifacts accordingly. Missing, malformed, stale or disallowed inputs remain errors/incomplete under existing exit-2 behavior; zero suggestions from a valid completed review still mean only that no advice was supplied.
+
+### Reproduce with a synthetic local daemon
+
+In one terminal, from the repository root:
+
+```bash
+uv run python examples/demo_ollama.py
+```
+
+In another terminal, create a disposable target, generate a real Ruff artifact, preview, explicitly request synthetic advice, then ingest it:
+
+```bash
+work=$(mktemp -d)
+cp examples/targets/local-advice/sarasec.yaml "$work/sarasec.yaml"
+mkdir "$work/src"
+printf 'import os\n' > "$work/src/example.py"
+uv run sarasec plugins bundle add --upgrade
+uv run sarasec run --manifest "$work/sarasec.yaml" --repo "$work" --profile source --json > "$work/source.json"
+uv run sarasec assist review --manifest "$work/sarasec.yaml" --repo "$work"
+uv run sarasec assist review --manifest "$work/sarasec.yaml" --repo "$work" --send > "$work/advice.json"
+uv run sarasec run --manifest "$work/sarasec.yaml" --repo "$work" --profile advice
+```
+
+This fixture uses port 11435, synthetic model metadata/usage and fixed advice. It never loads a model, downloads weights, reads source or calls a cloud account. Ruff alone reads the disposable source file. The fixture's retention permission is deliberately enabled for demonstration. Expect one informational, unverified model suggestion and advisory exit 0. Scanner execution still requires a supported OS sandbox. Cloud providers and source/diff context are separate follow-up work.
+
+![Actual TUI detail of explicitly synthetic local model advice](assets/screenshots/09-local-advice.png)
