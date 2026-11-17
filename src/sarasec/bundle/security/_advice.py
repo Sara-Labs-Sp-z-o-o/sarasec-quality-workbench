@@ -55,14 +55,14 @@ def text(value: Any, maximum: int) -> str:
     return value
 
 
-def path(value: Any) -> str:
+def path(value: Any, *, artifact: bool = True) -> str:
     relative = text(value, 512)
     if (
         relative.startswith(("/", "~"))
         or "\\" in relative
         or PureWindowsPath(relative).drive
         or ".." in PurePosixPath(relative).parts
-        or any(c in value for c in "*?[")
+        or (artifact and any(c in relative for c in "*?["))
         or str(PurePosixPath(relative)) != relative
     ):
         raise AdviceError("advice source path is not repository-relative")
@@ -148,7 +148,7 @@ def scope(source: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "module": text(module["key"], 128),
                     "fingerprint": fp,
-                    "path": path(finding.get("path")),
+                    "path": path(finding.get("path"), artifact=False),
                     "span": span,
                     "rule_id": text(finding.get("rule_id"), 128),
                     "severity": finding["severity"],

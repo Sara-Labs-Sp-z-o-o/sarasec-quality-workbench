@@ -489,6 +489,29 @@ def test_source_type_coercions_are_refused_before_generation(tmp_path: Path) -> 
         assert not api.calls
 
 
+def test_dynamic_route_names_are_source_metadata_not_artifact_globs(tmp_path: Path) -> None:
+    with local_api() as api:
+        path, config, _ = setup(tmp_path, port=api.port, allowed_modules=["quality.typescript"])
+        route = "src/app/[id]/page.tsx"
+        source = sealed(
+            record(
+                module(
+                    key="quality.typescript",
+                    engine="tsc",
+                    findings=(finding(rule="TS2345", path=route),),
+                )
+            )
+        )
+        (tmp_path / "source.json").write_text(source.model_dump_json())
+        receipt = ollama.generate(*ollama.prepare(load_manifest(path), tmp_path))
+        assert receipt["scope"][0]["path"] == route
+        assert "[id]" not in json.dumps(api.calls[2][2])
+    with pytest.raises(AdviceError):
+        contract.path("reports/[source].json")
+    with pytest.raises(AdviceError):
+        contract.path("../[id]/page.tsx", artifact=False)
+
+
 @pytest.mark.parametrize(
     "changes",
     [
