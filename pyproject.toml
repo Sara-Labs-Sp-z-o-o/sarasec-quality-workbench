@@ -21,8 +21,13 @@ dependencies = [
 [project.scripts]
 sarasec = "sarasec.cli.app:app"
 
+[project.optional-dependencies]
+coordinator = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
+
 [dependency-groups]
 dev = [
+    "sarasec-quality-workbench[coordinator]",
+    "httpx>=0.28,<1",
     "pytest>=8.2",
     "pytest-asyncio>=1.0,<2",
     "ruff>=0.6",
