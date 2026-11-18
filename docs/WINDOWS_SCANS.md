@@ -66,12 +66,15 @@ configuration before the runner can advertise it.
 ## Native boundary development
 
 Windows CI exercises a disposable less privileged AppContainer with an empty
-capability list and the existing process job. The fixture stages Python and
-Ruff binaries with read and execute access, stages a read-only target, and uses
+capability list and the existing process job. The fixture stages a small Win32 probe and
+Ruff with read and execute access, gives them a read-only target, and uses
 the AppContainer profile as private scratch space. It checks target writes,
 access to an unrelated file, and direct access to a live loopback listener.
 It also runs Ruff against the synthetic target. No ACLs on installed tools or
-real checkouts are changed.
+real checkouts are changed. To run it locally, use an x64 MSVC developer prompt
+to compile `tests/fixtures/windows_appcontainer_probe.c` with `cl /MT` and link
+`advapi32.lib ws2_32.lib`. Set `SARASEC_WINDOWS_PROBE` to the resulting executable's
+absolute path and run `uv run pytest -q tests/unit/test_windows_appcontainer.py`.
 
 This is a test of the native primitives. Production still needs safe staging
 for real checkouts and tool dependencies, verified workspace and profile

@@ -367,6 +367,8 @@ if sys.platform == "win32":
                     | _EXTENDED_STARTUPINFO_PRESENT
                     | subprocess.CREATE_NEW_PROCESS_GROUP
                 )
+                if appcontainer_sid is not None:
+                    flags |= subprocess.CREATE_NO_WINDOW
                 # Expose inheritable ends only for the actual creation call.
                 for handle in (read_in, write_out, write_err):
                     os.set_handle_inheritable(handle, True)
