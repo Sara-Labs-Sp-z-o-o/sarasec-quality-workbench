@@ -45,6 +45,7 @@ def test_every_rule_has_a_positive_and_a_negative_fixture() -> None:
     assert annotated("ok") == ids, "a rule without a negative fixture, or a stale fixture"
 
 
+@pytest.mark.security_integration
 @pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep is not installed")
 def test_semgrep_agrees_with_every_annotation(tmp_path: Path) -> None:
     # `semgrep --test` pairs a rule file with fixtures that share its file name stem.

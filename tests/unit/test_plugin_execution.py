@@ -685,6 +685,7 @@ def test_a_plugin_that_modifies_the_checkout_is_an_error(
 
 
 @pytest.mark.skipif(not sandbox_available(), reason="no OS sandbox on this host")
+@pytest.mark.security_integration
 def test_the_sandbox_blocks_writes_to_the_checkout(
     tmp_path: Path, store: Store, repo: Path
 ) -> None:

@@ -14,6 +14,7 @@ from bundle_support import (
     SECURITY_ID,
     fake_tool,
     module_of,
+    needs_sandbox,
     python_only_path,
     run_key,
 )
@@ -206,12 +207,14 @@ def test_unsafe_path_setting_is_refused(tmp_path: Path, repo: Path) -> None:
 
 
 @POSIX
+@needs_sandbox
+@pytest.mark.security_integration
 @pytest.mark.skipif(shutil.which("trufflehog") is None, reason="trufflehog is not installed")
 def test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it(
     tmp_path: Path, repo: Path
 ) -> None:
     (repo / "ok.py").write_text("x = 1\n")
-    record = run_key(tmp_path, repo, "security.secrets")
+    record = run_key(tmp_path, repo, "security.secrets", sandbox=True)
     module = module_of(record)
     assert module.status is ModuleStatus.FINDINGS, module.reason
     assert {(f.rule_id, f.path) for f in module.findings} == {("Github", "leak.py")}

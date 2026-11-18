@@ -55,3 +55,31 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest
+
+  security-scanners:
+    name: real security scanners (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: "3.12"
+          version: "0.11.0"
+      - name: Install bubblewrap (required Linux sandbox)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install verified, pinned security scanners
+        run: |
+          bash .github/scanners/install.sh "$RUNNER_TEMP/security-scanners"
+          echo "$RUNNER_TEMP/security-scanners/bin" >> "$GITHUB_PATH"
+      - run: uv sync --locked
+      - name: Require real scanner and confinement tests (no skips)
+        env:
+          SEMGREP_SEND_METRICS: "off"
+          SEMGREP_ENABLE_VERSION_CHECK: "0"
+        run: uv run pytest --require-security-scanners -m security_integration

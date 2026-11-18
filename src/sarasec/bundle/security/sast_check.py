@@ -87,6 +87,9 @@ def run(config: dict[str, Any]) -> Result:
     # failing fast, even for `--version`. The environment switches stop them before they start.
     os.environ["SEMGREP_ENABLE_VERSION_CHECK"] = "0"
     os.environ["SEMGREP_SEND_METRICS"] = "off"
+    # Eio's Linux backend requires io_uring, which the sandbox denies to prevent
+    # bypassing the Unix-socket filter. Its portable POSIX backend needs no grant.
+    os.environ["EIO_BACKEND"] = "posix"
     paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")] or ["."]
     if not RULES.is_file():
         raise CheckError("the SaraSec rule pack is missing from the plugin package")

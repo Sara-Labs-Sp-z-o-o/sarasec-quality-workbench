@@ -95,6 +95,7 @@ def run_key(
     registry: PluginRegistry | None = None,
     context: Context = Context.LOCAL,
     dynamic: dict[str, Any] | None = None,
+    sandbox: bool = False,
 ) -> RunRecord:
     registry = registry or registry_with_bundle(tmp_path)
     m = manifest(key, settings, mode=mode, ingest=ingest, dynamic=dynamic)
@@ -103,7 +104,7 @@ def run_key(
     if bin_dir is not None and search_path is None:
         search = f"{bin_dir}{os.pathsep}{search}"
     # Network checks run only inside the sandbox: the host's egress broker is the sole way out.
-    policy = CommandPolicy(frozenset(), search_path=search, sandbox=dynamic is not None)
+    policy = CommandPolicy(frozenset(), search_path=search, sandbox=sandbox or dynamic is not None)
     return execute_plan(
         plan, m, repo, merged_adapters({}, plan, m, registry), policy=policy, clock=CLOCK
     )

@@ -56,3 +56,6 @@ exclude = ["src/sarasec/bundle/quality/", "src/sarasec/bundle/security/", "tests
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "security_integration: real security scanners and confinement checks required by Linux security CI",
+]

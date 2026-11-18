@@ -194,6 +194,7 @@ SYNTHETIC_TOKEN = "ghp_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jK5"
 
 
 @needs_sandbox
+@pytest.mark.security_integration
 @pytest.mark.skipif(
     shutil.which("trufflehog") is None or shutil.which("semgrep") is None,
     reason="trufflehog and semgrep needed",
