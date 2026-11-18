@@ -8,6 +8,46 @@ publisher: Sara Labs
 documentation: https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md
 license: UNLICENSED
 checks:
+  - id: llm_review
+    title: Local model advice (offline receipt)
+    description: >-
+      Ingests an explicitly retained Ollama advice receipt linked to a deterministic report.
+      Advice is unverified and cannot gate, suppress findings, modify source or trigger fixes.
+    category: assist
+    kind: advisory
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", advisory]
+    default_mode: "off"
+    aliases: [assist.llm_review]
+    config:
+      version: 1
+      options:
+        target_id: {type: string, max_length: 64, default: "", description: Expected source target ID; match target.id.}
+        repository: {type: string, max_length: 129, default: "", description: Expected source owner/repository.}
+        source_report: {type: string, max_length: 256, default: "", description: Literal repository-relative run JSON artifact.}
+        receipt: {type: string, max_length: 256, default: "", description: Literal repository-relative advice receipt.}
+        model: {type: string, max_length: 128, default: "", description: Explicit local Ollama model name.}
+        model_digest: {type: string, max_length: 64, default: "", description: Full 64-character digest from Ollama model metadata.}
+        allowed_modules:
+          type: string_list
+          max_items: 16
+          max_length: 128
+          default: []
+          description: Selected complete deterministic modules; advisory input is refused.
+        allow_local_review: {type: boolean, default: false, description: Confirm an owned local-only Ollama daemon with cloud features disabled.}
+        retain_advice: {type: boolean, default: false, description: Permit sanitized advice to enter stored run reports.}
+        port: {type: integer, minimum: 1024, maximum: 65535, default: 11434, description: Loopback Ollama port; remote hosts are unsupported.}
+        max_findings: {type: integer, minimum: 1, maximum: 20, default: 10, description: Maximum selected findings; larger scopes are refused.}
+        max_input_tokens: {type: integer, minimum: 1024, maximum: 8192, default: 4096, description: Input byte reservation and accepted reported prompt-token ceiling.}
+        max_output_tokens: {type: integer, minimum: 64, maximum: 1024, default: 512, description: Requested and accepted reported output-token ceiling.}
+        max_total_tokens: {type: integer, minimum: 1088, maximum: 9216, default: 4608, description: Combined input and output reservation ceiling.}
+        timeout_s: {type: integer, minimum: 1, maximum: 120, default: 60, description: Total request sequence time budget; connection operations also time out.}
+        max_age_hours: {type: integer, minimum: 1, maximum: 168, default: 24, description: Maximum advice receipt age.}
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 30, max_output_bytes: 1048576}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: llm_review_check.py}
   - id: posthog
     title: PostHog runtime signals (offline snapshot)
     description: >-

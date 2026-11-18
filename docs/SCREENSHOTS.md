@@ -14,6 +14,7 @@ Capture these screens in `docs/assets/screenshots/` from a **running** build usi
 | `04-findings.png` | Results and baseline comparison | New, existing and regressed issues; severity and filtering |
 | `07-prompt-scope.png` | Synthetic prompt gateway plan | Four POSTs, model, token/cost allowances and external opt-in |
 | `08-posthog-signal.png` | Synthetic PostHog observation detail | Runtime category, unverified status, source metadata and triage link |
+| `09-local-advice.png` | Synthetic local-model advice detail | Unverified model suggestion, declared source range, model identity and human-review requirement |
 | `06-dast-scope.png` | Synthetic DAST plan preview | Exact GET URLs, environment, allowlist and request/time/concurrency limits |
 | `05-finding-detail.png` | Agent-ready finding | Rule, source location, sanitized evidence and remediation verification instructions |
 
