@@ -151,3 +151,12 @@ Exports decide nothing; they read the stored verdict. Text that originates in fi
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
 - Policy does not yet consume branch coverage, changed-line coverage or flaky-test history.
 - No GitHub check runs or inline annotations are published, and `findings list` is not implemented.
+
+## Shareable run summary
+
+Use `sarasec export --run-id RUN_ID --format run-summary` to produce a version 1 JSON
+artifact with target and repository identifiers, run ID, commit hash when present, scan report digest,
+recorded run status, completion time in Unix seconds, and total module and finding counts.
+It contains no paths, rule IDs, findings, scanner names, messages, evidence, or advice.
+The source report's digest and integrity seal must validate. The summary reflects the
+stored result and carries no proof of who produced it or whether policy was approved.
