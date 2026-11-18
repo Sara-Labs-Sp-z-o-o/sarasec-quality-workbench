@@ -75,3 +75,8 @@ leaves the local scan history untouched. Transport uses the system TLS trust
 store, sends at most one request and does not follow redirects or environment
 proxies. The existing CI context guard refuses transfers from PR or unknown
 CI environments. Supply the write credential only in trusted publishing jobs.
+
+The sync client uses one 15-second network deadline for DNS, connection attempts,
+TLS, writing the request and reading the response. Platform DNS lookups may
+outlive the deadline. The client allows one lookup per process at a time and
+returns a timeout without waiting for a stalled lookup to finish.
