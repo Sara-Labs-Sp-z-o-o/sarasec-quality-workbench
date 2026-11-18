@@ -36,7 +36,7 @@ from sarasec.core.egress import (
 )
 from sarasec.core.egress_tls import CA_VARIABLES, EgressTLS
 from sarasec.core.netgrant import NetworkGrant
-from sarasec.core.winjob import CREATE_SUSPENDED, JobObject, resume_suspended_process
+from sarasec.core.winjob import JobObject, WindowsProcess
 
 IS_WINDOWS = sys.platform == "win32"
 POLL_INTERVAL_S = 0.02
@@ -400,7 +400,7 @@ class _ExitWatch:
     unreaped and ``failed`` is set, so the caller reports the run as not started.
     """
 
-    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+    def __init__(self, proc: subprocess.Popen[bytes] | WindowsProcess) -> None:
         self.proc = proc
         self.failed: str | None = None
         self._done = False
@@ -479,19 +479,6 @@ def _kill_stragglers(watch: _ExitWatch) -> None:
     if sys.platform == "win32" or not watch.group_reserved:
         return
     _killpg(watch.proc.pid, hard=True)
-
-
-def _start_in_job(proc: subprocess.Popen[bytes], stack: contextlib.ExitStack) -> JobObject:
-    """Assign while the primary thread is suspended and then resume it (Windows only)."""
-    job = JobObject()
-    stack.callback(job.close)
-    try:
-        job.assign(int(getattr(proc, "_handle")))  # noqa: B009
-        resume_suspended_process(proc.pid)
-        return job
-    except BaseException:
-        job.close()
-        raise
 
 
 def _kill_tree(watch: _ExitWatch, job: JobObject | None = None) -> None:
@@ -624,47 +611,31 @@ def run_command(
             argv = [*wrapper, *command]
         env = build_env(spec, policy, workspace)
         env.update(extra_env)
-        kwargs: dict[str, object] = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
-        else:
-            kwargs["start_new_session"] = True
-            if spec.cpu_seconds is not None or spec.max_file_bytes is not None:
-                kwargs["preexec_fn"] = lambda: _limits(spec)
-        proc: subprocess.Popen[bytes] | None = None
+        proc: subprocess.Popen[bytes] | WindowsProcess
         job: JobObject | None = None
         try:
-            proc = subprocess.Popen(  # noqa: S603
-                argv,
-                cwd=cwd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                shell=False,
-                pass_fds=pass_fds,
-                **kwargs,  # type: ignore[call-overload]
-            )
             if sys.platform == "win32":
-                job = _start_in_job(proc, stack)
-        except BaseException as exc:
-            if sys.platform == "win32" and proc is not None:
-                # Assignment may fail while the process is still suspended.
-                # Terminate by its original handle rather than by PID.
-                with contextlib.suppress(OSError):
-                    proc.kill()
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    proc.wait(timeout=KILL_GRACE_S)
-                for stream in (proc.stdout, proc.stderr):
-                    if stream is not None:
-                        stream.close()
-            if not isinstance(exc, OSError):
-                raise
-            detail = exc.strerror or str(exc)
-            if proc is not None:
-                detail = f"cannot contain the process tree: {detail}"
+                job = JobObject()
+                stack.callback(job.close)
+                proc = job.start(argv, cwd, env, stack)
             else:
-                detail = f"{type(exc).__name__}: {detail}"
+                proc = subprocess.Popen(  # noqa: S603
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    shell=False,
+                    pass_fds=pass_fds,
+                    start_new_session=True,
+                    preexec_fn=(
+                        (lambda: _limits(spec))
+                        if spec.cpu_seconds is not None or spec.max_file_bytes is not None
+                        else None
+                    ),
+                )
+        except OSError as exc:
             return ExecResult(
                 ExecStatus.FAILED_TO_START,
                 None,
@@ -672,7 +643,7 @@ def run_command(
                 b"",
                 time.monotonic() - start,
                 False,
-                detail,
+                exc.strerror or str(exc),
             )
 
         if server is not None:
