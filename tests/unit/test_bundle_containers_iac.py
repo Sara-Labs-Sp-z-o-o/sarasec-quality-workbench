@@ -12,7 +12,14 @@ from typing import Any
 import containers_iac_check as check
 import pytest
 from _bundle import CheckError
-from bundle_support import SECURITY_ID, fake_tool, module_of, python_only_path, run_key
+from bundle_support import (
+    SECURITY_ID,
+    fake_tool,
+    module_of,
+    needs_sandbox,
+    python_only_path,
+    run_key,
+)
 
 from sarasec.findings.models import ModuleStatus, RunStatus
 
@@ -425,6 +432,8 @@ spec:
 
 
 @POSIX
+@needs_sandbox
+@pytest.mark.security_integration
 @pytest.mark.skipif(shutil.which("trivy") is None, reason="trivy is not installed")
 def test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw(
     tmp_path: Path,
@@ -437,7 +446,7 @@ def test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_sa
     (repo / "deploy" / "pod.yaml").write_text(POD)
     (repo / "deploy" / "other.yaml").write_text("name: x\nvalue: 1\n")
     (repo / ".trivyignore").write_text("DS-0001\n")
-    record = run_key(tmp_path, repo, "security.containers_iac")
+    record = run_key(tmp_path, repo, "security.containers_iac", sandbox=True)
     module = module_of(record)
     assert module.status is ModuleStatus.FINDINGS, module.reason
     found = {(f.path, f.rule_id) for f in module.findings}
@@ -463,6 +472,8 @@ TERRAFORM = (
 
 
 @POSIX
+@needs_sandbox
+@pytest.mark.security_integration
 @pytest.mark.skipif(shutil.which("trivy") is None, reason="trivy is not installed")
 def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     tmp_path: Path,
@@ -475,7 +486,9 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     (repo / "docker").mkdir()
     (repo / "docker" / "Dockerfile").write_text("#trivy:ignore:DS-0002\n" + DOCKERFILE)
     scoped = module_of(
-        run_key(tmp_path, repo, "security.containers_iac", {"paths": ["infra", "k8s"]})
+        run_key(
+            tmp_path, repo, "security.containers_iac", {"paths": ["infra", "k8s"]}, sandbox=True
+        )
     )
     assert scoped.status is ModuleStatus.FINDINGS, scoped.reason
     assert {f.path for f in scoped.findings} == {"infra/main.tf", "k8s/pod.yaml"}
@@ -486,7 +499,7 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     assert scoped.coverage and "1 terraform" in (scoped.coverage.detail or "")
     assert "dockerfile" not in (scoped.coverage.detail or ""), "outside the chosen paths"
     (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
-    whole = module_of(run_key(tmp_path, repo, "security.containers_iac"))
+    whole = module_of(run_key(tmp_path, repo, "security.containers_iac", sandbox=True))
     assert whole.status is ModuleStatus.INCOMPLETE
     assert whole.reason is not None and "Dockerfile-prod" in whole.reason
     assert any(f.rule_id == "suppression/inline" for f in whole.findings)

@@ -463,6 +463,7 @@ def test_a_partial_run_keeps_what_completed(bench: Bench) -> None:
 
 @each
 @pytest.mark.skipif(not sandbox_available(), reason="no OS sandbox on this host")
+@pytest.mark.security_integration
 def test_a_plugin_check_runs_offline(
     bench: Bench, subject: Subject, monkeypatch: pytest.MonkeyPatch
 ) -> None:

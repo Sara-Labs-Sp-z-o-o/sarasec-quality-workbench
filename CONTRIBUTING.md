@@ -13,6 +13,8 @@ uv run pytest
 
 CI runs ruff, mypy and pytest on Linux and Windows. Optionally, `uv run mypy --platform win32` type-checks the Windows code paths from any machine and catches POSIX-only calls (`os.killpg`, `resource`, `signal.SIGKILL`) before CI does. Guard such calls with a literal `sys.platform == "win32"` check, which mypy understands.
 
+The separate Linux [real security-scanner job](docs/SECURITY_SCANNER_CI.md) requires pinned, integrity-verified Trivy, Semgrep and TruffleHog plus a working OS sandbox. Its selected real-tool and confinement tests must run without skips. Follow that guide when updating scanner versions or reproducing the job locally.
+
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
 
 ## Branch and review workflow

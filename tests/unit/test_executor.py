@@ -234,6 +234,7 @@ needs_sandbox = pytest.mark.skipif(
 
 
 @needs_sandbox
+@pytest.mark.security_integration
 def test_direct_connections_are_blocked_with_or_without_a_network_grant(
     target: Path, listener: int
 ) -> None:
@@ -296,6 +297,7 @@ WRITE = (
 
 
 @needs_sandbox
+@pytest.mark.security_integration
 def test_target_is_read_only_but_the_private_workspace_is_writable(
     target: Path, tmp_path: Path
 ) -> None:
@@ -320,6 +322,7 @@ UNIX_CONNECT = (
 
 
 @needs_sandbox
+@pytest.mark.security_integration
 def test_host_unix_sockets_are_unreachable_with_or_without_network(target: Path) -> None:
     if sys.platform == "win32":
         pytest.skip("Unix sockets are not available on Windows")
@@ -425,6 +428,7 @@ def _processes_with(marker: str) -> list[int]:
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux PID namespace")
 @needs_sandbox
+@pytest.mark.security_integration
 def test_detached_grandchild_dies_with_a_timed_out_command(target: Path) -> None:
     marker = f"sarasec-escape-{os.getpid()}-{time.monotonic_ns()}"
     pol = CommandPolicy(frozenset({PY.name}), search_path=str(PY.parent))

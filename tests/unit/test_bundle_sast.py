@@ -11,7 +11,15 @@ from typing import Any
 import pytest
 import sast_check
 from _bundle import CheckError
-from bundle_support import ROOT, SECURITY_ID, fake_tool, module_of, python_only_path, run_key
+from bundle_support import (
+    ROOT,
+    SECURITY_ID,
+    fake_tool,
+    module_of,
+    needs_sandbox,
+    python_only_path,
+    run_key,
+)
 
 from sarasec.findings.models import ModuleStatus, RunStatus
 
@@ -225,6 +233,8 @@ def test_missing_tool_is_incomplete(tmp_path: Path, repo: Path) -> None:
 
 
 @POSIX
+@needs_sandbox
+@pytest.mark.security_integration
 @pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep is not installed")
 def test_real_semgrep_finds_every_positive_and_nothing_in_the_negatives(
     tmp_path: Path,
@@ -234,7 +244,7 @@ def test_real_semgrep_finds_every_positive_and_nothing_in_the_negatives(
     fixtures = ROOT / "tests" / "fixtures" / "sast"
     shutil.copy(fixtures / "sarasec-sast.py", repo / "app.py")
     shutil.copy(fixtures / "sarasec-sast.js", repo / "app.js")
-    record = run_key(tmp_path, repo, "security.sast")
+    record = run_key(tmp_path, repo, "security.sast", sandbox=True)
     module = module_of(record)
     assert module.status is ModuleStatus.FINDINGS, module.reason
     assert module.coverage and module.coverage.analyzed == 2

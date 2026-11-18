@@ -11,6 +11,7 @@ The repository's [root README](../README.md) is the landing page. This index kee
 5. [Plugin standard](PLUGIN_STANDARD.md) — contract for independently versioned checks, trust boundaries, lifecycle and conformance. Registration and bounded execution are implemented; its status section lists what is and is not enforced.
 6. [Default bundle](DEFAULT_BUNDLE.md) — the first-party quality checks (Ruff, mypy, TypeScript, ESLint, test results, coverage) and security checks (TruffleHog, OSV-Scanner reports, Semgrep): install, inputs, configuration, outcomes and limitations.
 7. [CI, baselines and policy](CI_AND_BASELINES.md) — baseline comparison, thresholds, waivers, exit codes, exports and the GitHub Actions example.
+   [Real security-scanner CI](SECURITY_SCANNER_CI.md) covers verified tool pins, the required execution environment, no-skip integration tests and version updates.
 
 ## Documentation deliverables as implementation progresses
 
