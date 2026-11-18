@@ -6,8 +6,12 @@ import http.client
 import ipaddress
 import os
 import re
+import socket
+import ssl
 import threading
 import time
+from collections.abc import Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -24,6 +28,14 @@ from sarasec.remote.summary import (
 
 TIMEOUT_S = 15
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_DNS_SLOT = threading.Lock()
+AddressInfo = tuple[
+    socket.AddressFamily,
+    socket.SocketKind,
+    int,
+    str,
+    tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes],
+]
 
 
 class SyncError(ValueError):
@@ -81,6 +93,73 @@ def endpoint(url: str, *, allow_loopback_http: bool) -> Endpoint:
     raise error
 
 
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("sync deadline expired")
+    return remaining
+
+
+def _addresses(destination: Endpoint, deadline: float) -> Sequence[AddressInfo]:
+    host, port = destination.host, destination.port
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if literal.version == 4:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (host, port))]
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", (host, port, 0, 0))]
+
+    _remaining(deadline)
+    # getaddrinfo cannot be cancelled on all platforms. Reserve one slot until
+    # it returns, even if the caller times out. The worker owns no connection
+    # or credentials, and the CLI can exit while it is still blocked.
+    if not _DNS_SLOT.acquire(blocking=False):
+        raise SyncError("coordinator DNS lookup is still busy; retry after it finishes")
+    resolved: Future[Sequence[AddressInfo]] = Future()
+
+    def resolve() -> Sequence[AddressInfo]:
+        try:
+            return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        finally:
+            _DNS_SLOT.release()
+
+    def lookup() -> None:
+        try:
+            resolved.set_result(resolve())
+        except Exception as exc:
+            resolved.set_exception(exc)
+
+    try:
+        threading.Thread(target=lookup, name="sarasec-sync-dns", daemon=True).start()
+    except RuntimeError:
+        _DNS_SLOT.release()
+        raise SyncError("could not start the coordinator DNS lookup") from None
+    return resolved.result(timeout=_remaining(deadline))
+
+
+def _connect(destination: Endpoint, deadline: float) -> socket.socket:
+    addresses = _addresses(destination, deadline)
+    for family, kind, protocol, _, address in addresses:
+        _remaining(deadline)
+        try:
+            sock = socket.socket(family, kind, protocol)
+        except OSError:
+            continue
+        try:
+            sock.settimeout(_remaining(deadline))
+            sock.connect(address)
+            return sock
+        except OSError:
+            sock.close()
+        except BaseException:
+            sock.close()
+            raise
+    _remaining(deadline)
+    raise OSError("could not connect to any coordinator address")
+
+
 def _exchange(
     destination: Endpoint, method: str, path: str, body: bytes | None = None
 ) -> tuple[int, bytes]:
@@ -90,8 +169,7 @@ def _exchange(
     if not re.fullmatch(r"[0-9a-f]{64}", token):
         raise SyncError("set SARASEC_SYNC_TOKEN to the project credential")
     deadline = time.monotonic() + TIMEOUT_S
-    conn_type = http.client.HTTPSConnection if destination.tls else http.client.HTTPConnection
-    conn = conn_type(destination.host, destination.port, timeout=TIMEOUT_S)
+    conn: http.client.HTTPConnection | None = None
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
@@ -102,11 +180,23 @@ def _exchange(
     response = None
     expired = threading.Event()
     try:
-        conn.request(method, path, body=body, headers=headers)
-        sock = conn.sock
-        if sock is None:
-            raise SyncError("coordinator did not open a response socket")
+        context = ssl.create_default_context() if destination.tls else None
+        if context is None:
+            conn = http.client.HTTPConnection(destination.host, destination.port)
+        else:
+            context.set_alpn_protocols(["http/1.1"])
+            if context.post_handshake_auth is not None:
+                context.post_handshake_auth = True
+            conn = http.client.HTTPSConnection(destination.host, destination.port, context=context)
+        sock = _connect(destination, deadline)
+        conn.sock = sock
+        if context is not None:
+            sock.settimeout(_remaining(deadline))
+            sock = context.wrap_socket(sock, server_hostname=destination.host)
+            conn.sock = sock
+        sock.settimeout(_remaining(deadline))
         with response_deadline(sock, deadline, expired):
+            conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
             if method == "GET" and response.status == 200:
                 if (
@@ -120,14 +210,22 @@ def _exchange(
             else:
                 content = b""
         if expired.is_set():
-            raise SyncError("coordinator response timed out")
+            raise TimeoutError("sync deadline expired")
+        _remaining(deadline)
         return response.status, content
+    except TimeoutError:
+        raise SyncError(
+            "coordinator sync timed out; check DNS and coordinator availability"
+        ) from None
     except (OSError, http.client.HTTPException, UnicodeError):
-        raise SyncError("coordinator connection failed or timed out") from None
+        if expired.is_set():
+            raise SyncError("coordinator sync timed out; check coordinator availability") from None
+        raise SyncError("coordinator connection failed") from None
     finally:
         if response is not None:
             response.close()
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def push(destination: Endpoint, summary: RunSummary) -> bool:
