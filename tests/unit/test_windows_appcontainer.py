@@ -20,7 +20,7 @@ from sarasec.core.winjob import JobObject
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows AppContainer")
 
 PROBE = r"""
-import ctypes, json, socket, sys
+import ctypes, json, os, socket, sys
 from ctypes import wintypes
 from pathlib import Path
 
@@ -71,6 +71,7 @@ is_lpac, capability_count = token_policy()
 checks = {
     "lpac": is_lpac,
     "capabilities": capability_count,
+    "private_local_appdata": Path(os.environ["LOCALAPPDATA"]).is_relative_to(scratch.parent),
     "target_read": target.read_text(encoding="utf-8") == "import os\n",
     "target_write": try_io(lambda: target.write_text("changed", encoding="utf-8")),
     "target_create": try_io(lambda: target.with_name("created").touch()),
@@ -132,6 +133,8 @@ def _listener() -> Iterator[int]:
 def _run(sid: int, argv: list[str], cwd: Path, workspace: Path) -> tuple[int, str, str]:
     env = {
         "SystemRoot": os.environ["SystemRoot"],
+        # CreateProcessW needs this entry to redirect the child's local app data.
+        "LOCALAPPDATA": os.environ["LOCALAPPDATA"],
         "PATH": str(Path(argv[0]).parent),
         "HOME": str(workspace),
         "TEMP": str(workspace),
@@ -192,6 +195,7 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(tmp_path: 
         assert json.loads(output) == {
             "lpac": True,
             "capabilities": 0,
+            "private_local_appdata": True,
             "target_read": True,
             "target_write": False,
             "target_create": False,
