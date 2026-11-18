@@ -12,8 +12,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -185,15 +185,15 @@ def test_missing_cwd_and_missing_binary(policy: CommandPolicy, tmp_path: Path) -
         run_command(CommandSpec(("definitely-not-installed",), tmp_path), empty)
 
 
-@POSIX_ONLY
-def test_exec_failure_is_failed_to_start(policy: CommandPolicy, target: Path) -> None:
+def test_exec_failure_is_failed_to_start(target: Path) -> None:
     bad = target.parent / "bin"
     bad.mkdir()
-    exe = bad / "tool"
+    name = "tool.exe" if sys.platform == "win32" else "tool"
+    exe = bad / name
     exe.write_text("not executable")
     exe.chmod(0o755)
-    pol = CommandPolicy(frozenset({"tool"}), search_path=str(bad), sandbox=False)
-    r = run_command(CommandSpec(("tool",), target), pol)
+    pol = CommandPolicy(frozenset({name}), search_path=str(bad), sandbox=False)
+    r = run_command(CommandSpec((name,), target), pol)
     assert r.status is ExecStatus.FAILED_TO_START and not r.ok
 
 
@@ -620,58 +620,43 @@ def test_unsupported_platforms_fail_closed_with_an_actionable_message() -> None:
     assert message is not None and "macOS" in message and "Linux" in message
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows environment block")
+def test_windows_job_preserves_native_environment_name_semantics() -> None:
+    from sarasec.core import winjob
+
+    block = getattr(winjob, "_environment_block")  # noqa: B009
+    result = block({"Path": "old", "PATH": "new", "=C:": r"C:\work", "ß": "one", "SS": "two"})
+    assert set(result.split("\0")) == {"", "PATH=new", r"=C:=C:\work", "ß=one", "SS=two"}
+    with pytest.raises(OSError, match="invalid Windows environment"):
+        block({"PATH": "a\0OTHER=b"})
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object startup")
-@pytest.mark.parametrize("failure", [None, "assign", "resume"])
-def test_windows_command_waits_for_job_assignment(
-    policy: CommandPolicy,
-    target: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    failure: str | None,
+def test_windows_refuses_launch_if_job_list_cannot_be_set(
+    policy: CommandPolicy, target: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sarasec.core.winjob import JobObject
+    from sarasec.core import winjob
 
-    marker = target / "started"
-    assign = JobObject.assign
-    start = executor._start_in_job
-    launched: list[subprocess.Popen[bytes]] = []
+    kernel = getattr(winjob, "_k32")  # noqa: B009
+    update = kernel.UpdateProcThreadAttribute
 
-    def remember(proc: subprocess.Popen[bytes], stack: ExitStack) -> JobObject:
-        launched.append(proc)
-        return start(proc, stack)
+    def refuse_job_list(*args: Any) -> int:
+        if args[2] == 0x0002000D:
+            return 0
+        return int(update(*args))
 
-    def delayed_assign(job: JobObject, handle: int) -> None:
-        # Deliberately leave a gap long enough for an unsuspended command to run.
-        deadline = time.monotonic() + 0.75
-        while time.monotonic() < deadline and not marker.exists():
-            time.sleep(0.02)
-        assert not marker.exists()
-        if failure == "assign":
-            raise OSError("fixture refused assignment")
-        assign(job, handle)
+    def unexpected_launch(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("command launch must not be attempted without a job attribute")
 
-    def refuse_resume(_pid: int) -> None:
-        raise OSError("fixture refused resume")
-
-    monkeypatch.setattr(JobObject, "assign", delayed_assign)
-    if failure == "resume":
-        monkeypatch.setattr(executor, "resume_suspended_process", refuse_resume)
-    monkeypatch.setattr(executor, "_start_in_job", remember)
-    spec = py(target, f"from pathlib import Path; Path({str(marker)!r}).touch()")
-    try:
-        result = run_command(spec, policy)
-        assert len(launched) == 1 and launched[0].poll() is not None
-        if failure:
-            assert result.status is ExecStatus.FAILED_TO_START
-            assert "fixture refused" in (result.detail or "")
-            assert not marker.exists()
-        else:
-            assert result.ok, result
-            assert marker.exists()
-    finally:
-        for proc in launched:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=2)
+    monkeypatch.setattr(kernel, "UpdateProcThreadAttribute", refuse_job_list)
+    monkeypatch.setattr(kernel, "CreateProcessW", unexpected_launch)
+    monkeypatch.setattr(subprocess, "Popen", unexpected_launch)
+    marker = target / "unexpected"
+    result = run_command(
+        py(target, f"from pathlib import Path; Path({str(marker)!r}).touch()"), policy
+    )
+    assert result.status is ExecStatus.FAILED_TO_START and "set job list" in (result.detail or "")
+    assert not marker.exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows detached process")
@@ -729,26 +714,42 @@ def test_windows_detached_child_stops_with_the_job(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object startup")
-def test_windows_startup_interrupt_reaps_the_suspended_process(
-    policy: CommandPolicy, target: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    started: list[subprocess.Popen[bytes]] = []
+def test_windows_job_reaps_child_when_host_dies_at_startup(target: Path) -> None:
+    heartbeat = target / "heartbeat"
+    payload = (
+        "import pathlib, time\n"
+        f"path = pathlib.Path({str(heartbeat)!r})\n"
+        "deadline = time.monotonic() + 10\n"
+        "while time.monotonic() < deadline:\n"
+        "    with path.open('ab') as stream: stream.write(b'x')\n"
+        "    time.sleep(0.03)\n"
+    )
+    # Exit immediately after the real CreateProcessW call, before the launcher
+    # returns a process wrapper or can do any post-creation work.
+    host = f"""
+import os, pathlib, sys, time
+from contextlib import ExitStack
+from sarasec.core import winjob
+path = pathlib.Path({str(heartbeat)!r})
+create = winjob._k32.CreateProcessW
 
-    def interrupted(proc: subprocess.Popen[bytes], _stack: object) -> None:
-        started.append(proc)
-        raise KeyboardInterrupt
+def die_after_creation(*args):
+    if not create(*args):
+        return 0
+    deadline = time.monotonic() + 5
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    os._exit(27 if path.exists() else 28)
 
-    monkeypatch.setattr(executor, "_start_in_job", interrupted)
-    marker = target / "unexpected"
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            run_command(
-                py(target, f"from pathlib import Path; Path({str(marker)!r}).touch()"), policy
-            )
-        assert len(started) == 1 and started[0].poll() is not None
-        assert not marker.exists()
-    finally:
-        for proc in started:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=2)
+winjob._k32.CreateProcessW = die_after_creation
+with ExitStack() as stack:
+    job = winjob.JobObject()
+    stack.callback(job.close)
+    job.start([sys.executable, '-c', {payload!r}], path.parent, os.environ, stack)
+"""
+    result = subprocess.run([sys.executable, "-c", host], capture_output=True, timeout=15)
+    assert result.returncode == 27, result.stderr.decode(errors="replace")
+    time.sleep(0.15)
+    size = heartbeat.stat().st_size
+    time.sleep(0.3)
+    assert heartbeat.stat().st_size == size, "child survived abrupt host exit"
