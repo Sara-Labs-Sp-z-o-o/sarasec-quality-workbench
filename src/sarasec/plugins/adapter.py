@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from sarasec.config.loader import canonical_json
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
-from sarasec.core.executor import CommandSpec, ExecStatus, run_command
+from sarasec.core.executor import CommandSpec, ExecStatus, require_platform_sandbox, run_command
 from sarasec.core.netgrant import GRANT_VARIABLE, NetworkGrant, network_grant
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
@@ -184,6 +184,7 @@ class PluginCheckAdapter:
         entry = check.entrypoint
         assert entry is not None
 
+        require_platform_sandbox(ctx.policy)
         for tool in check.tools:
             if shutil.which(tool.name, path=ctx.policy.search_path) is None:
                 return AdapterResult(

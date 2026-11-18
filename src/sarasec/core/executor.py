@@ -313,6 +313,11 @@ def egress_support(platform: str | None = None) -> str | None:
     elif platform.startswith("linux"):
         if shutil.which("bwrap", path=_SYSTEM_PATH) is None:
             return "bubblewrap (bwrap) is not installed; install it to confine network access"
+    elif platform == "win32":
+        return (
+            "native Windows has no supported network sandbox; run this check on macOS or "
+            "in a Linux environment with a working bubblewrap sandbox"
+        )
     else:
         return (
             f"{platform} has no sandbox that restricts network destinations; network access "
@@ -543,6 +548,15 @@ class _Capture:
             return b"".join(self.chunks)
 
 
+def require_platform_sandbox(policy: CommandPolicy) -> None:
+    """Report the native Windows limitation before checking for scanner tools."""
+    if policy.sandbox and IS_WINDOWS:
+        raise ExecError(
+            "cannot confine the command on native Windows; refusing to run. "
+            "Run the scan on macOS or in a Linux environment with a working bubblewrap sandbox."
+        )
+
+
 def run_command(
     spec: CommandSpec,
     policy: CommandPolicy,
@@ -553,6 +567,7 @@ def run_command(
         raise ExecError("argv must be a non-empty sequence of NUL-free strings")
     if spec.timeout_s <= 0 or spec.max_output_bytes <= 0:
         raise ExecError("timeout and output cap must be positive")
+    require_platform_sandbox(policy)
     cwd = spec.cwd.resolve()
     if not cwd.is_dir():
         raise ExecError(f"working directory does not exist: {cwd}")
