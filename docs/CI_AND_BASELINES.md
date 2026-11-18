@@ -160,3 +160,9 @@ recorded run status, completion time in Unix seconds, and total module and findi
 It contains no paths, rule IDs, findings, scanner names, messages, evidence, or advice.
 The source report's digest and integrity seal must validate. The summary reflects the
 stored result and carries no proof of who produced it or whether policy was approved.
+
+The coordinator storage layer is separate from the local run history. It keys summaries by
+target, repository, and run ID. An identical retry keeps its original expiry, and a report with
+the same run ID and a different summary is rejected while the first is retained. Expiry is
+based on the coordinator's receipt time. Reads hide expired rows, and new uploads and
+maintenance pruning remove expired rows and clear their content from the active database. The per-project cap rejects excess uploads.
