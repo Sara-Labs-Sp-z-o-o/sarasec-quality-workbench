@@ -1,0 +1,28 @@
+# Uses examples/demo_ollama.py: synthetic metadata/advice, no real inference.
+schema_version: 1
+target:
+  id: advice-synthetic-demo
+  repository: example-org/synthetic-local-advice
+  languages: [python]
+execution:
+  default_profile: advice
+profiles:
+  source: [quality.ruff]
+  advice: [assist.llm_review]
+plugin_checks:
+  org.sarasec.quality/ruff:
+    mode: audit
+    settings: {paths: [src]}
+  org.sarasec.security/llm_review:
+    mode: advisory
+    settings:
+      target_id: advice-synthetic-demo
+      repository: example-org/synthetic-local-advice
+      source_report: source.json
+      receipt: advice.json
+      model: synthetic-local:latest
+      model_digest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      allowed_modules: [quality.ruff]
+      port: 11435
+      allow_local_review: true
+      retain_advice: true
