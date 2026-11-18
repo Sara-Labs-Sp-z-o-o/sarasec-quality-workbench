@@ -10,6 +10,8 @@ The option checks that all three executables are on `PATH` and that the real OS 
 
 The job runs all six existing real-tool tests: TruffleHog's synthetic token and report redaction; Semgrep's positive/negative adapter fixtures and `--test` rule annotations; both Trivy Dockerfile/Kubernetes/Terraform and incomplete-coverage scenarios; and the combined sandboxed security CLI run. Real scanner adapter runs use the OS sandbox. Confinement tests also exercise read-only targets, workspace-only writes, denied direct TCP and Unix sockets, offline plugins, and cleanup of a detached descendant after timeout. Only synthetic fixtures are scanned; external secret verification and scanner database/rule updates are disabled by the bundled adapters.
 
+Semgrep's adapter selects Eio's portable POSIX backend (`EIO_BACKEND=posix`). The default Linux backend in the pinned Semgrep release fails at `io_uring_queue_init` inside the sandbox. Selecting the [supported POSIX backend](https://github.com/ocaml-multicore/eio/blob/07069de0954fd2d991d7b2f6ea555f28c7abc2d4/lib_main/eio_main.ml) keeps the existing `io_uring` and Unix-socket restrictions in force. The real Linux adapter and CLI tests exercise this compatibility setting.
+
 ## Verified pins
 
 | Scanner | Version | Installation and integrity |
