@@ -33,6 +33,9 @@ if sys.platform == "win32":
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
     _PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
     _PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000D
+    _PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
+    _PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY = 0x0002000F
+    _ALL_APPLICATION_PACKAGES_OPT_OUT = 1
     _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
     _CREATE_UNICODE_ENVIRONMENT = 0x00000400
     _STARTF_USESTDHANDLES = 0x00000100
@@ -102,6 +105,14 @@ if sys.platform == "win32":
         _fields_ = [
             ("StartupInfo", _StartupInfo),
             ("lpAttributeList", wintypes.LPVOID),
+        ]
+
+    class _SecurityCapabilities(ctypes.Structure):
+        _fields_ = [
+            ("AppContainerSid", wintypes.LPVOID),
+            ("Capabilities", wintypes.LPVOID),
+            ("CapabilityCount", wintypes.DWORD),
+            ("Reserved", wintypes.DWORD),
         ]
 
     class _ProcessInformation(ctypes.Structure):
@@ -272,7 +283,13 @@ if sys.platform == "win32":
                 raise
 
         def start(
-            self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], stack: ExitStack
+            self,
+            argv: Sequence[str],
+            cwd: Path,
+            env: Mapping[str, str],
+            stack: ExitStack,
+            *,
+            appcontainer_sid: int | None = None,
         ) -> WindowsProcess:
             if self._handle is None:
                 raise OSError("Windows job is closed")
@@ -283,12 +300,17 @@ if sys.platform == "win32":
                 read_in = msvcrt.get_osfhandle(stdin.fileno())
                 handles = (wintypes.HANDLE * 3)(read_in, write_out, write_err)
                 jobs = (wintypes.HANDLE * 1)(self._handle)
+                # An LPAC opts out of broad All Application Packages rights.
+                # An empty capability list gives the process no network access.
+                count = 2 if appcontainer_sid is None else 4
                 size = ctypes.c_size_t()
-                _k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
+                _k32.InitializeProcThreadAttributeList(None, count, 0, ctypes.byref(size))
                 _check(bool(size.value), "size of process attribute list")
                 attributes = ctypes.create_string_buffer(size.value)
                 _check(
-                    _k32.InitializeProcThreadAttributeList(attributes, 2, 0, ctypes.byref(size)),
+                    _k32.InitializeProcThreadAttributeList(
+                        attributes, count, 0, ctypes.byref(size)
+                    ),
                     "InitializeProcThreadAttributeList",
                 )
                 child.callback(_k32.DeleteProcThreadAttributeList, attributes)
@@ -304,6 +326,26 @@ if sys.platform == "win32":
                     ),
                     "set job list",
                 )
+
+                if appcontainer_sid is not None:
+                    security = _SecurityCapabilities(appcontainer_sid, None, 0, 0)
+                    packages_policy = wintypes.DWORD(_ALL_APPLICATION_PACKAGES_OPT_OUT)
+                    for key, value in (
+                        (_PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security),
+                        (_PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, packages_policy),
+                    ):
+                        _check(
+                            _k32.UpdateProcThreadAttribute(
+                                attributes,
+                                0,
+                                key,
+                                ctypes.byref(value),
+                                ctypes.sizeof(value),
+                                None,
+                                None,
+                            ),
+                            "set AppContainer policy",
+                        )
 
                 startup = _StartupInfoEx()
                 startup.StartupInfo.cb = ctypes.sizeof(startup)
@@ -325,6 +367,8 @@ if sys.platform == "win32":
                     | _EXTENDED_STARTUPINFO_PRESENT
                     | subprocess.CREATE_NEW_PROCESS_GROUP
                 )
+                if appcontainer_sid is not None:
+                    flags |= subprocess.CREATE_NO_WINDOW
                 # Expose inheritable ends only for the actual creation call.
                 for handle in (read_in, write_out, write_err):
                     os.set_handle_inheritable(handle, True)
@@ -368,7 +412,13 @@ else:
         """Importable stub on POSIX."""
 
         def start(
-            self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], stack: ExitStack
+            self,
+            argv: Sequence[str],
+            cwd: Path,
+            env: Mapping[str, str],
+            stack: ExitStack,
+            *,
+            appcontainer_sid: int | None = None,
         ) -> WindowsProcess:
             raise NotImplementedError
 

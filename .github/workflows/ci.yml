@@ -54,7 +54,24 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest
+      - name: Probe native Windows AppContainer boundaries
+        if: runner.os == 'Windows'
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw "The native boundary fixture requires MSVC" }
+          $env:SARASEC_WINDOWS_PROBE = Join-Path $env:RUNNER_TEMP 'sarasec-appcontainer-probe.exe'
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'tests\fixtures\windows_appcontainer_probe.c'
+          Push-Location $env:RUNNER_TEMP
+          try {
+            $build = 'call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl /nologo /W4 /WX /MT "{1}" /Fe:"{2}" advapi32.lib ws2_32.lib' -f $vs, $fixture, $env:SARASEC_WINDOWS_PROBE
+            cmd /d /c $build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          uv run pytest -q tests/unit/test_windows_appcontainer.py
+      - run: uv run pytest --ignore=tests/unit/test_windows_appcontainer.py
 
   security-scanners:
     name: real security scanners (Linux)
