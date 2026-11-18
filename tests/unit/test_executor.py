@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -600,3 +601,137 @@ def test_a_broken_exit_watch_kills_the_group_and_reports_not_started(
 def test_unsupported_platforms_fail_closed_with_an_actionable_message() -> None:
     message = executor.egress_support("win32")
     assert message is not None and "macOS" in message and "Linux" in message
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object startup")
+@pytest.mark.parametrize("failure", [None, "assign", "resume"])
+def test_windows_command_waits_for_job_assignment(
+    policy: CommandPolicy,
+    target: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str | None,
+) -> None:
+    from sarasec.core.winjob import JobObject
+
+    marker = target / "started"
+    assign = JobObject.assign
+    start = executor._start_in_job
+    launched: list[subprocess.Popen[bytes]] = []
+
+    def remember(proc: subprocess.Popen[bytes], stack: ExitStack) -> JobObject:
+        launched.append(proc)
+        return start(proc, stack)
+
+    def delayed_assign(job: JobObject, handle: int) -> None:
+        # Deliberately leave a gap long enough for an unsuspended command to run.
+        deadline = time.monotonic() + 0.75
+        while time.monotonic() < deadline and not marker.exists():
+            time.sleep(0.02)
+        assert not marker.exists()
+        if failure == "assign":
+            raise OSError("fixture refused assignment")
+        assign(job, handle)
+
+    def refuse_resume(_pid: int) -> None:
+        raise OSError("fixture refused resume")
+
+    monkeypatch.setattr(JobObject, "assign", delayed_assign)
+    if failure == "resume":
+        monkeypatch.setattr(executor, "resume_suspended_process", refuse_resume)
+    monkeypatch.setattr(executor, "_start_in_job", remember)
+    spec = py(target, f"from pathlib import Path; Path({str(marker)!r}).touch()")
+    try:
+        result = run_command(spec, policy)
+        assert len(launched) == 1 and launched[0].poll() is not None
+        if failure:
+            assert result.status is ExecStatus.FAILED_TO_START
+            assert "fixture refused" in (result.detail or "")
+            assert not marker.exists()
+        else:
+            assert result.ok, result
+            assert marker.exists()
+    finally:
+        for proc in launched:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows detached process")
+@pytest.mark.parametrize(
+    "status", [ExecStatus.TIMEOUT, ExecStatus.CANCELLED, ExecStatus.OUTPUT_LIMIT]
+)
+def test_windows_detached_child_stops_with_the_job(
+    policy: CommandPolicy, target: Path, status: ExecStatus
+) -> None:
+    heartbeat = target / "heartbeat"
+    child = (
+        "import pathlib, time\n"
+        f"path = pathlib.Path({str(heartbeat)!r})\n"
+        "deadline = time.monotonic() + 15\n"
+        "while time.monotonic() < deadline:\n"
+        "    with path.open('ab') as stream: stream.write(b'x')\n"
+        "    time.sleep(0.03)\n"
+    )
+    parent = (
+        "import pathlib, subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', "
+        f"{child!r}], creationflags=subprocess.DETACHED_PROCESS)\n"
+        f"while not pathlib.Path({str(heartbeat)!r}).exists(): time.sleep(0.02)\n"
+    )
+    parent += (
+        "while True: print('x' * 2000, flush=True)\n"
+        if status is ExecStatus.OUTPUT_LIMIT
+        else "time.sleep(30)\n"
+    )
+    cancel = threading.Event()
+
+    def cancel_once_started() -> None:
+        deadline = time.monotonic() + 8
+        while not heartbeat.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        cancel.set()
+
+    if status is ExecStatus.CANCELLED:
+        threading.Thread(target=cancel_once_started, daemon=True).start()
+    result = run_command(
+        py(
+            target,
+            parent,
+            timeout_s=3 if status is ExecStatus.TIMEOUT else 10,
+            max_output_bytes=4096,
+        ),
+        policy,
+        cancel=cancel,
+    )
+    assert result.status is status, result
+    assert heartbeat.exists()
+    size = heartbeat.stat().st_size
+    time.sleep(0.25)
+    assert heartbeat.stat().st_size == size, "detached descendant survived cleanup"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object startup")
+def test_windows_startup_interrupt_reaps_the_suspended_process(
+    policy: CommandPolicy, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[subprocess.Popen[bytes]] = []
+
+    def interrupted(proc: subprocess.Popen[bytes], _stack: object) -> None:
+        started.append(proc)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(executor, "_start_in_job", interrupted)
+    marker = target / "unexpected"
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run_command(
+                py(target, f"from pathlib import Path; Path({str(marker)!r}).touch()"), policy
+            )
+        assert len(started) == 1 and started[0].poll() is not None
+        assert not marker.exists()
+    finally:
+        for proc in started:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)

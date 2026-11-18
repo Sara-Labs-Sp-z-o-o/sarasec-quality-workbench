@@ -36,7 +36,7 @@ from sarasec.core.egress import (
 )
 from sarasec.core.egress_tls import CA_VARIABLES, EgressTLS
 from sarasec.core.netgrant import NetworkGrant
-from sarasec.core.winjob import JobObject
+from sarasec.core.winjob import CREATE_SUSPENDED, JobObject, resume_suspended_process
 
 IS_WINDOWS = sys.platform == "win32"
 POLL_INTERVAL_S = 0.02
@@ -476,30 +476,24 @@ def _kill_stragglers(watch: _ExitWatch) -> None:
     _killpg(watch.proc.pid, hard=True)
 
 
-def _attach_job(proc: subprocess.Popen[bytes]) -> JobObject | None:
-    """Put a freshly started process into a kill-on-close job (Windows only)."""
+def _start_in_job(proc: subprocess.Popen[bytes], stack: contextlib.ExitStack) -> JobObject:
+    """Assign while the primary thread is suspended and then resume it (Windows only)."""
     job = JobObject()
+    stack.callback(job.close)
     try:
         job.assign(int(getattr(proc, "_handle")))  # noqa: B009
-    except OSError:
+        resume_suspended_process(proc.pid)
+        return job
+    except BaseException:
         job.close()
-        if proc.poll() is not None:
-            return None  # already exited; nothing left to track
         raise
-    return job
 
 
 def _kill_tree(watch: _ExitWatch, job: JobObject | None = None) -> None:
     proc = watch.proc
     if sys.platform == "win32":
-        if job is not None:
-            job.terminate()  # covers descendants even after the parent has exited
-        else:
-            subprocess.run(  # noqa: S603
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],  # noqa: S607
-                capture_output=True,
-                check=False,
-            )
+        assert job is not None
+        job.close()  # Kill descendants before waiting for their inherited pipes.
         return
     if watch.exited():
         _kill_stragglers(watch)
@@ -617,11 +611,13 @@ def run_command(
         env.update(extra_env)
         kwargs: dict[str, object] = {}
         if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
         else:
             kwargs["start_new_session"] = True
             if spec.cpu_seconds is not None or spec.max_file_bytes is not None:
                 kwargs["preexec_fn"] = lambda: _limits(spec)
+        proc: subprocess.Popen[bytes] | None = None
+        job: JobObject | None = None
         try:
             proc = subprocess.Popen(  # noqa: S603
                 argv,
@@ -634,7 +630,26 @@ def run_command(
                 pass_fds=pass_fds,
                 **kwargs,  # type: ignore[call-overload]
             )
-        except OSError as exc:
+            if sys.platform == "win32":
+                job = _start_in_job(proc, stack)
+        except BaseException as exc:
+            if sys.platform == "win32" and proc is not None:
+                # Assignment may fail while the process is still suspended.
+                # Terminate by its original handle rather than by PID.
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=KILL_GRACE_S)
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        stream.close()
+            if not isinstance(exc, OSError):
+                raise
+            detail = exc.strerror or str(exc)
+            if proc is not None:
+                detail = f"cannot contain the process tree: {detail}"
+            else:
+                detail = f"{type(exc).__name__}: {detail}"
             return ExecResult(
                 ExecStatus.FAILED_TO_START,
                 None,
@@ -642,7 +657,7 @@ def run_command(
                 b"",
                 time.monotonic() - start,
                 False,
-                f"{type(exc).__name__}: {exc.strerror}",
+                detail,
             )
 
         if server is not None:
@@ -666,24 +681,6 @@ def run_command(
                 False,
                 watch.failed,
             )
-        job: JobObject | None = None
-        if sys.platform == "win32":
-            try:
-                job = _attach_job(proc)
-            except OSError as exc:
-                _kill_tree(watch)
-                with contextlib.suppress(Exception):
-                    proc.wait(timeout=KILL_GRACE_S)
-                return ExecResult(
-                    ExecStatus.FAILED_TO_START,
-                    None,
-                    b"",
-                    b"",
-                    time.monotonic() - start,
-                    False,
-                    f"cannot contain the process tree: {exc.strerror}",
-                )
-
         out, err = _Capture(spec.max_output_bytes), _Capture(spec.max_output_bytes)
         threads = [
             threading.Thread(target=out.feed, args=(proc.stdout,), daemon=True),
@@ -728,9 +725,6 @@ def run_command(
                 if stream is not None:
                     with contextlib.suppress(Exception):
                         stream.close()
-            if job is not None:
-                job.close()
-
         truncated = out.exceeded.is_set() or err.exceeded.is_set()
         if status is ExecStatus.COMPLETED and truncated:
             status = ExecStatus.OUTPUT_LIMIT
