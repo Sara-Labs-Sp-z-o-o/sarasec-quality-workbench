@@ -62,3 +62,18 @@ contain the whole process tree, including detached children and startup races,
 and reap it on normal exit, timeout, cancellation and output overflow. Windows
 CI must exercise real plugin execution and failure paths on the supported
 configuration before the runner can advertise it.
+
+## Native boundary development
+
+Windows CI exercises a disposable less privileged AppContainer with an empty
+capability list and the existing process job. The fixture stages Python and
+Ruff binaries with read and execute access, stages a read-only target, and uses
+the AppContainer profile as private scratch space. It checks target writes,
+access to an unrelated file, and direct access to a live loopback listener.
+It also runs Ruff against the synthetic target. No ACLs on installed tools or
+real checkouts are changed.
+
+This is a test of the native primitives. Production still needs safe staging
+for real checkouts and tool dependencies, verified workspace and profile
+cleanup, and broker-mediated egress for approved grants.
+[Microsoft AppContainer API](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
