@@ -24,7 +24,18 @@ if sys.platform == "win32":
     _userenv = ctypes.WinDLL("userenv", use_last_error=True)
     _advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _base = ctypes.WinDLL("kernelbase", use_last_error=True)
     _ole = ctypes.WinDLL("ole32")
+
+    _SidArray = ctypes.POINTER(wintypes.LPVOID)
+    _base.DeriveCapabilitySidsFromName.restype = wintypes.BOOL
+    _base.DeriveCapabilitySidsFromName.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_SidArray),
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(_SidArray),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
 
     _userenv.CreateAppContainerProfile.restype = ctypes.c_long
     _userenv.CreateAppContainerProfile.argtypes = [
@@ -97,9 +108,38 @@ if sys.platform == "win32":
                 _kernel.LocalFree(text)
             yield AppContainer(sid.value, sid_text, _profile_path(sid_text))
 
+    @contextmanager
+    def _registry_read_capability() -> Iterator[int]:
+        """Keep the Windows registryRead SID valid through process creation."""
+        groups, capabilities = _SidArray(), _SidArray()
+        group_count, count = wintypes.DWORD(), wintypes.DWORD()
+        if not _base.DeriveCapabilitySidsFromName(
+            "registryRead",
+            ctypes.byref(groups),
+            ctypes.byref(group_count),
+            ctypes.byref(capabilities),
+            ctypes.byref(count),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if count.value != 1 or not capabilities[0]:
+                raise OSError("Unexpected Windows registryRead capability SID")
+            yield int(capabilities[0])
+        finally:
+            for sids, length in ((groups, group_count.value), (capabilities, count.value)):
+                for index in range(length):
+                    _kernel.LocalFree(sids[index])
+                _kernel.LocalFree(sids)
+
+
 else:
 
     @contextmanager
     def disposable_profile() -> Iterator[AppContainer]:
         raise OSError("AppContainer requires Windows")
+        yield  # pragma: no cover
+
+    @contextmanager
+    def _registry_read_capability() -> Iterator[int]:
+        raise OSError("Windows capability SID requires Windows")
         yield  # pragma: no cover

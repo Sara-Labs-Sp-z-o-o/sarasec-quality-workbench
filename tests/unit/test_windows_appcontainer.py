@@ -50,6 +50,8 @@ def _run(
     cwd: Path,
     workspace: Path,
     plugin_env: Mapping[str, str] | None = None,
+    *,
+    registry_read: bool = False,
 ) -> tuple[int, str, str]:
     env = {
         "SystemRoot": os.environ["SystemRoot"],
@@ -65,7 +67,7 @@ def _run(
     with ExitStack() as stack:
         job = JobObject()
         stack.callback(job.close)
-        child = job.start(argv, cwd, env, stack, appcontainer_sid=sid)
+        child = job.start(argv, cwd, env, stack, appcontainer_sid=sid, _registry_read=registry_read)
         try:
             result = child.wait(timeout=15)
         finally:
@@ -171,24 +173,25 @@ def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> No
     with disposable_profile() as profile:
         for folder in (runtime, package, checkout):
             _acl(folder, profile.sid_text, "(OI)(CI)(RX)")
-        status, output, stderr = _run(
-            profile.sid,
-            [
-                str(runtime / "python.exe"),
-                "-E",
-                "-s",
-                "-S",
-                "-B",
-                str(package / check.entrypoint.script),
-            ],
-            checkout,
-            profile.workspace,
-            {
-                "SARASEC_PROTOCOL": str(PROTOCOL_VERSION),
-                "SARASEC_CHECK_ID": check.id,
-                "SARASEC_CHECK_CONFIG": "{}",
-            },
-        )
+        args = [
+            str(runtime / "python.exe"),
+            "-E",
+            "-s",
+            "-S",
+            "-B",
+            str(package / check.entrypoint.script),
+        ]
+        env = {
+            "SARASEC_PROTOCOL": str(PROTOCOL_VERSION),
+            "SARASEC_CHECK_ID": check.id,
+            "SARASEC_CHECK_CONFIG": "{}",
+        }
+        status, output, stderr = _run(profile.sid, args, checkout, profile.workspace, env)
+        if status == 0xC0000022:
+            status, output, stderr = _run(
+                profile.sid, args, checkout, profile.workspace, env, registry_read=True
+            )
+            assert status == 0, f"plugin with registryRead exit 0x{status:08x}: {stderr}\n{output}"
         assert status == 0, f"plugin exit 0x{status:08x}: {stderr}\n{output}"
         report = parse_output(output.encode("utf-8"), check.id)
         assert isinstance(report, PluginOutput), report

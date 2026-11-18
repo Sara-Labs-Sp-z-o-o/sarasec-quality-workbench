@@ -29,6 +29,8 @@ if sys.platform == "win32":
     from functools import cmp_to_key
     from itertools import groupby
 
+    from sarasec.core.winappcontainer import _registry_read_capability
+
     _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
     _PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
@@ -106,6 +108,9 @@ if sys.platform == "win32":
             ("StartupInfo", _StartupInfo),
             ("lpAttributeList", wintypes.LPVOID),
         ]
+
+    class _SidAndAttributes(ctypes.Structure):
+        _fields_ = [("Sid", wintypes.LPVOID), ("Attributes", wintypes.DWORD)]
 
     class _SecurityCapabilities(ctypes.Structure):
         _fields_ = [
@@ -290,10 +295,16 @@ if sys.platform == "win32":
             stack: ExitStack,
             *,
             appcontainer_sid: int | None = None,
+            _registry_read: bool = False,
         ) -> WindowsProcess:
             if self._handle is None:
                 raise OSError("Windows job is closed")
+            if _registry_read and appcontainer_sid is None:
+                raise OSError("Windows registryRead SID requires an AppContainer")
             with ExitStack() as child:
+                registry_read_sid = (
+                    child.enter_context(_registry_read_capability()) if _registry_read else None
+                )
                 stdout, write_out = _pipe(stack, child)
                 stderr, write_err = _pipe(stack, child)
                 stdin = child.enter_context(open(os.devnull, "rb"))
@@ -301,7 +312,6 @@ if sys.platform == "win32":
                 handles = (wintypes.HANDLE * 3)(read_in, write_out, write_err)
                 jobs = (wintypes.HANDLE * 1)(self._handle)
                 # An LPAC opts out of broad All Application Packages rights.
-                # An empty capability list gives the process no network access.
                 count = 2 if appcontainer_sid is None else 4
                 size = ctypes.c_size_t()
                 _k32.InitializeProcThreadAttributeList(None, count, 0, ctypes.byref(size))
@@ -329,6 +339,12 @@ if sys.platform == "win32":
 
                 if appcontainer_sid is not None:
                     security = _SecurityCapabilities(appcontainer_sid, None, 0, 0)
+                    if registry_read_sid is not None:
+                        capability = _SidAndAttributes(registry_read_sid, 4)  # SE_GROUP_ENABLED
+                        security.Capabilities = ctypes.cast(
+                            ctypes.byref(capability), wintypes.LPVOID
+                        )
+                        security.CapabilityCount = 1
                     packages_policy = wintypes.DWORD(_ALL_APPLICATION_PACKAGES_OPT_OUT)
                     for key, value in (
                         (_PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security),
@@ -419,6 +435,7 @@ else:
             stack: ExitStack,
             *,
             appcontainer_sid: int | None = None,
+            _registry_read: bool = False,
         ) -> WindowsProcess:
             raise NotImplementedError
 
