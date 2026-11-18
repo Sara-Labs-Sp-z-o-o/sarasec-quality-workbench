@@ -421,7 +421,7 @@ def export_run(
     ] = None,
     force: Annotated[bool, typer.Option("--force", help="Overwrite an existing file.")] = False,
 ) -> None:
-    """Export a stored run as JSON, Markdown, SARIF, an agent brief or a CI summary.
+    """Export a stored run as JSON, Markdown, SARIF or a summary.
 
     Writes only the file you name, never into a scanned checkout on its own.
     """

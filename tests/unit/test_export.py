@@ -238,7 +238,9 @@ def test_the_agent_brief_carries_what_is_incomplete() -> None:
     assert brief["verdict"] == {"status": "incomplete", "exit_code": 2}
 
 
-@pytest.mark.parametrize("fmt", [f for f in ExportFormat if f is not ExportFormat.JSON])
+@pytest.mark.parametrize(
+    "fmt", [f for f in ExportFormat if f not in (ExportFormat.JSON, ExportFormat.RUN_SUMMARY)]
+)
 def test_a_run_without_a_verdict_cannot_be_exported(fmt: ExportFormat) -> None:
     with pytest.raises(ExportError, match="no verdict"):
         export(sealed(record(module())), fmt)
@@ -246,7 +248,7 @@ def test_a_run_without_a_verdict_cannot_be_exported(fmt: ExportFormat) -> None:
 
 @pytest.mark.parametrize("fmt", list(ExportFormat))
 def test_every_format_is_deterministic(fmt: ExportFormat) -> None:
-    run = blocked()
+    run = blocked().model_copy(update={"run_id": "a" * 32})
     assert export(run, fmt) == export(run, fmt)
 
 

@@ -25,6 +25,7 @@ from sarasec.findings.models import (
     Severity,
     Verdict,
 )
+from sarasec.remote.summary import SummaryError, summarize
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 MAX_TABLE_ROWS = 200
@@ -39,6 +40,7 @@ class ExportFormat(StrEnum):
     SARIF = "sarif"
     AGENT_JSON = "agent-json"
     SUMMARY = "summary"
+    RUN_SUMMARY = "run-summary"
 
 
 class ExportError(Exception):
@@ -359,8 +361,16 @@ def to_agent_json(record: RunRecord) -> str:
     return json.dumps(brief, indent=2, sort_keys=True) + "\n"
 
 
+def to_run_summary(record: RunRecord) -> str:
+    try:
+        return summarize(record).model_dump_json(indent=2) + "\n"
+    except SummaryError as exc:
+        raise ExportError(str(exc)) from exc
+
+
 EXPORTERS: dict[ExportFormat, Callable[[RunRecord], str]] = {
     ExportFormat.JSON: to_json,
+    ExportFormat.RUN_SUMMARY: to_run_summary,
     ExportFormat.MARKDOWN: to_markdown,
     ExportFormat.SARIF: to_sarif,
     ExportFormat.AGENT_JSON: to_agent_json,
