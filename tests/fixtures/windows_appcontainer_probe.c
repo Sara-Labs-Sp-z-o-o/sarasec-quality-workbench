@@ -1,6 +1,7 @@
 /* Harmless Win32 fixture for the capability-free AppContainer. */
 #include <winsock2.h>
 #include <windows.h>
+#include <sddl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -55,11 +56,42 @@ static int check_network(const wchar_t *port, BOOL sandboxed)
     return 0;
 }
 
+static int check_token(void)
+{
+    HANDLE token, impersonation;
+    DWORD appcontainer, size, granted;
+    TOKEN_GROUPS capabilities;
+    PSECURITY_DESCRIPTOR descriptor;
+    PRIVILEGE_SET privileges;
+    GENERIC_MAPPING mappings = {0};
+    BOOL allowed;
+
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token));
+    CHECK(GetTokenInformation(token, TokenIsAppContainer,
+                              &appcontainer, sizeof(appcontainer), &size) && appcontainer);
+    CHECK(GetTokenInformation(token, TokenCapabilities,
+                              &capabilities, sizeof(capabilities), &size));
+    CHECK(capabilities.GroupCount == 0);
+    CHECK(DuplicateToken(token, SecurityIdentification, &impersonation));
+    CloseHandle(token);
+
+    /* AppContainer and LPAC accounts get different rights from this descriptor. */
+    CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        L"O:SYG:SYD:(A;;0x3;;;WD)(A;;0x1;;;S-1-15-2-1)(A;;0x2;;;S-1-15-2-2)",
+        SDDL_REVISION_1, &descriptor, NULL));
+    size = sizeof(privileges);
+    CHECK(AccessCheck(descriptor, impersonation, MAXIMUM_ALLOWED, &mappings,
+                      &privileges, &size, &granted, &allowed));
+    CHECK(allowed && granted == 2);
+    LocalFree(descriptor);
+    CloseHandle(impersonation);
+    return 0;
+}
+
 int wmain(int argc, const wchar_t *argv[])
 {
-    HANDLE token, file;
-    DWORD lpac, size, length, written;
-    TOKEN_GROUPS capabilities;
+    HANDLE file;
+    DWORD size, length, written;
     wchar_t appdata[32768];
     char byte;
 
@@ -67,13 +99,9 @@ int wmain(int argc, const wchar_t *argv[])
         return check_network(argv[1], FALSE);
     }
     CHECK(argc == 7);
-    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
-    CHECK(GetTokenInformation(token, TokenIsLessPrivilegedAppContainer,
-                              &lpac, sizeof(lpac), &size) && lpac);
-    CHECK(GetTokenInformation(token, TokenCapabilities,
-                              &capabilities, sizeof(capabilities), &size));
-    CHECK(capabilities.GroupCount == 0);
-    CloseHandle(token);
+    if (check_token() != 0) {
+        return 1;
+    }
 
     length = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, ARRAYSIZE(appdata));
     CHECK(length > 0 && length < ARRAYSIZE(appdata));
