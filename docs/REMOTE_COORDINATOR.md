@@ -53,3 +53,25 @@ SQLite directory and backups as you would other project metadata.
   removes expired records on startup, periodically while running, and during
   successful writes. Expiry is a database retention policy and does not erase
   copies made in backups or exports.
+
+## Publish and fetch from the CLI
+
+Use an HTTPS origin supplied by your operator. Preview prints the exact JSON
+on standard output and the destination on standard error. Add `--send` to publish.
+
+```bash
+uv run sarasec sync push --run-id RUN_ID --url https://coordinator.example
+SARASEC_SYNC_TOKEN="$DEMO_WRITE" uv run sarasec sync push \
+  --run-id RUN_ID --url https://coordinator.example --send
+SARASEC_SYNC_TOKEN="$DEMO_READ" uv run sarasec sync pull \
+  --run-id RUN_ID --target demo --repository example-org/demo \
+  --url https://coordinator.example
+```
+
+For a local walkthrough, use `http://127.0.0.1:8765` with
+`--allow-loopback-http` and disposable credentials. Pull writes JSON to
+standard output. The client verifies the target, repository and run ID and
+leaves the local scan history untouched. Transport uses the system TLS trust
+store, sends at most one request and does not follow redirects or environment
+proxies. The existing CI context guard refuses transfers from PR or unknown
+CI environments. Supply the write credential only in trusted publishing jobs.

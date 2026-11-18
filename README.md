@@ -19,6 +19,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 - Fetch minimal PostHog scout metadata with a read-only key and ingest sanitized snapshots offline as advisory runtime signals. See the [PostHog walkthrough](docs/DEFAULT_BUNDLE.md#posthog-runtime-signals-e-bpr10-first-part).
 - Preview selected diagnostic metadata for an approved local Ollama model, explicitly request unverified advice, and ingest its receipt offline. No source is sent. See the [local advice walkthrough](docs/DEFAULT_BUNDLE.md#local-model-advice-e-bpr10-second-part).
 - Compare findings with a baseline, apply policy and export reports; see the [CI and baselines guide](docs/CI_AND_BASELINES.md).
+- Preview and exchange bounded run summaries with an optional authenticated coordinator. See the [coordinator guide](docs/REMOTE_COORDINATOR.md).
 - Use the terminal interface to select a target, preview a plan, edit session-only module drafts and launch a local run.
 
 A missing or unavailable check is reported as incomplete, not passed. Scanner commands require a supported OS sandbox; execution is refused when one is unavailable, including on Windows for now. See the [bundle guide](docs/DEFAULT_BUNDLE.md) and [known limitations](CONTRIBUTING.md#known-limitations-and-test-gaps) for details.
