@@ -229,6 +229,23 @@ def test_execution_is_refused_when_no_sandbox_exists(
         run_command(py(target, "print(1)", egress=GRANT), pol)
 
 
+@pytest.mark.parametrize("grant", [None, GRANT], ids=["offline", "network-grant"])
+def test_native_windows_refuses_before_looking_up_a_scanner(
+    target: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    grant: NetworkGrant | None,
+) -> None:
+    monkeypatch.setattr(executor, "IS_WINDOWS", True)
+
+    def unexpected(*_args: object) -> str:
+        pytest.fail("native Windows must refuse before resolving the scanner")
+
+    monkeypatch.setattr(executor, "resolve_binary", unexpected)
+    spec = CommandSpec(("example-scanner",), target, egress=grant)
+    with pytest.raises(ExecError, match=r"native Windows.*refusing.*bubblewrap"):
+        run_command(spec, CommandPolicy(frozenset({"example-scanner"})))
+
+
 needs_sandbox = pytest.mark.skipif(
     not executor.sandbox_available(), reason="no sandbox on this host"
 )

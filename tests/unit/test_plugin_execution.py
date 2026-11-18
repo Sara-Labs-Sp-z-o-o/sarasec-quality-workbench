@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from sarasec.cli.app import app
 from sarasec.config.schema import Manifest
+from sarasec.core import executor
 from sarasec.core.executor import CommandPolicy, sandbox_available
 from sarasec.core.planner import Context, PlanError, PlanStatus, build_plan
 from sarasec.core.runner import execute_plan
@@ -157,6 +158,17 @@ def run(
 def only(record: RunRecord):  # type: ignore[no-untyped-def]
     assert len(record.modules) == 1
     return record.modules[0]
+
+
+def test_native_windows_reports_sandbox_limitation_before_missing_tool(
+    tmp_path: Path, store: Store, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(executor, "IS_WINDOWS", True)
+    pkg = make_plugin(tmp_path / "pkg", check={"tools": [{"name": "no-such-tool-xyz"}]})
+    registry = register(store, pkg)
+    result = only(run(manifest(), registry, repo, policy=CommandPolicy(frozenset())))
+    assert result.status is ModuleStatus.ERROR
+    assert "cannot confine the command on native Windows" in (result.reason or "")
 
 
 # ---- happy path and provenance ---------------------------------------------------------
