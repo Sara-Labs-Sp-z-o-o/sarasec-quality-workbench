@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from sarasec.bundle import load_lock
-from sarasec.core.winappcontainer import disposable_profile
+from sarasec.core.winappcontainer import _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
 from sarasec.plugins.adapter import PROTOCOL_VERSION, PluginOutput, parse_output
 from sarasec.plugins.package import copy_package
@@ -81,7 +81,10 @@ def _run(
         )
 
 
-def test_appcontainer_enforces_read_only_inputs_and_offline_execution(tmp_path: Path) -> None:
+@pytest.mark.parametrize("registry_read", [False, True], ids=["no-capabilities", "registry-read"])
+def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
+    tmp_path: Path, registry_read: bool
+) -> None:
     probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
     if not probe_source:
         pytest.skip("compile the Win32 probe and set SARASEC_WINDOWS_PROBE")
@@ -113,6 +116,10 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(tmp_path: 
             checkout,
             profile.workspace,
         )
+        expected_capabilities = []
+        if registry_read:
+            with _registry_read_capability() as (_, sid_text):
+                expected_capabilities.append(sid_text)
         status, output, stderr = _run(
             profile.sid,
             [
@@ -123,9 +130,11 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(tmp_path: 
                 str(scratch),
                 str(profile.workspace),
                 str(port),
+                *expected_capabilities,
             ],
             checkout,
             profile.workspace,
+            registry_read=registry_read,
         )
         assert status == 0 and ruff_status == 1, (
             f"native probe exit 0x{status:08x}: {stderr}\n{output}\n"
@@ -186,12 +195,9 @@ def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> No
             "SARASEC_CHECK_ID": check.id,
             "SARASEC_CHECK_CONFIG": "{}",
         }
-        status, output, stderr = _run(profile.sid, args, checkout, profile.workspace, env)
-        if status == 0xC0000022:
-            status, output, stderr = _run(
-                profile.sid, args, checkout, profile.workspace, env, registry_read=True
-            )
-            assert status == 0, f"plugin with registryRead exit 0x{status:08x}: {stderr}\n{output}"
+        status, output, stderr = _run(
+            profile.sid, args, checkout, profile.workspace, env, registry_read=True
+        )
         assert status == 0, f"plugin exit 0x{status:08x}: {stderr}\n{output}"
         report = parse_output(output.encode("utf-8"), check.id)
         assert isinstance(report, PluginOutput), report

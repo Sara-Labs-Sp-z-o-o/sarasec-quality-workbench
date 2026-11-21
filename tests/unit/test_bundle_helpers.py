@@ -295,9 +295,17 @@ def test_run_tool_stops_a_tool_that_floods_either_stream(stream: str) -> None:
     assert time.monotonic() - started < 30, "the tool is killed, not waited for"
 
 
-def test_run_tool_returns_both_streams_within_the_caps() -> None:
-    code = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
-    proc = _bundle.run_tool([sys.executable, "-c", code], max_stdout=100, max_stderr=100)
+def test_run_tool_closes_stdin_and_returns_both_streams() -> None:
+    code = """
+import sys
+assert sys.stdin.read() == ""
+print("out")
+print("err", file=sys.stderr)
+sys.exit(3)
+"""
+    proc = _bundle.run_tool(
+        [sys.executable, "-c", code], max_stdout=100, max_stderr=100, timeout=10
+    )
     assert (proc.returncode, proc.stdout.strip(), proc.stderr.strip()) == (3, b"out", b"err")
 
 

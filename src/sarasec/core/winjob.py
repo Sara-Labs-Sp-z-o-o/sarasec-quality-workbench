@@ -303,7 +303,7 @@ if sys.platform == "win32":
                 raise OSError("Windows registryRead SID requires an AppContainer")
             with ExitStack() as child:
                 registry_read_sid = (
-                    child.enter_context(_registry_read_capability()) if _registry_read else None
+                    child.enter_context(_registry_read_capability())[0] if _registry_read else None
                 )
                 stdout, write_out = _pipe(stack, child)
                 stderr, write_err = _pipe(stack, child)

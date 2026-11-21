@@ -631,7 +631,7 @@ def run_tool(
     try:
         proc = subprocess.Popen(
             argv,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if sys.platform == "win32" else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=cwd,
@@ -659,6 +659,9 @@ def run_tool(
     deadline = time.monotonic() + timeout
     timed_out = False
     try:
+        # Windows AppContainer may deny reopening NUL. A closed pipe gives the same EOF.
+        if proc.stdin is not None:
+            proc.stdin.close()
         while not watch.failed and not watch.exited():
             if over.is_set():
                 break

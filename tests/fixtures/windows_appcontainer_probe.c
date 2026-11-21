@@ -56,12 +56,13 @@ static int check_network(const wchar_t *port, BOOL sandboxed)
     return 0;
 }
 
-static int check_token(void)
+static int check_token(const wchar_t *capability)
 {
     HANDLE token, impersonation;
     DWORD appcontainer, size, granted;
     TOKEN_GROUPS capabilities;
     PSECURITY_DESCRIPTOR descriptor;
+    PSID expected;
     PRIVILEGE_SET privileges;
     GENERIC_MAPPING mappings = {0};
     BOOL allowed;
@@ -71,7 +72,14 @@ static int check_token(void)
                               &appcontainer, sizeof(appcontainer), &size) && appcontainer);
     CHECK(GetTokenInformation(token, TokenCapabilities,
                               &capabilities, sizeof(capabilities), &size));
-    CHECK(capabilities.GroupCount == 0);
+    if (capability == NULL) {
+        CHECK(capabilities.GroupCount == 0);
+    } else {
+        CHECK(capabilities.GroupCount == 1);
+        CHECK(ConvertStringSidToSidW(capability, &expected));
+        CHECK(EqualSid(capabilities.Groups[0].Sid, expected));
+        LocalFree(expected);
+    }
     CHECK(DuplicateToken(token, SecurityIdentification, &impersonation));
     CloseHandle(token);
 
@@ -98,8 +106,8 @@ int wmain(int argc, const wchar_t *argv[])
     if (argc == 2) {
         return check_network(argv[1], FALSE);
     }
-    CHECK(argc == 7);
-    if (check_token() != 0) {
+    CHECK(argc == 7 || argc == 8);
+    if (check_token(argv[7]) != 0) {
         return 1;
     }
 
