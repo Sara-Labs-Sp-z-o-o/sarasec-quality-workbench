@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from sarasec.core.snapshot import SnapshotError, snapshot_tree
+from sarasec.plugins.package import PackageError, copy_package, package_digest
 
 
 def make(tmp_path: Path) -> Path:
@@ -167,3 +169,30 @@ def test_symlinks_are_recorded_not_followed(tmp_path: Path) -> None:
 def test_not_a_directory(tmp_path: Path) -> None:
     with pytest.raises(SnapshotError):
         snapshot_tree(tmp_path / "missing")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS directory junction")
+def test_windows_walks_refuse_a_junction(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "fixture.txt").write_bytes(b"outside the tree")
+    link = root / "src" / "junction"
+    command = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+    result = subprocess.run(
+        [str(command), "/d", "/c", "mklink", "/J", str(link), str(outside)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert link.is_junction()
+    try:
+        with pytest.raises(SnapshotError, match="Windows reparse point src/junction"):
+            snapshot_tree(root)
+        with pytest.raises(PackageError, match="Windows reparse point: src/junction"):
+            package_digest(root)
+        with pytest.raises(PackageError, match="Windows reparse point: src/junction"):
+            copy_package(root, tmp_path / "stage")
+    finally:
+        link.rmdir()

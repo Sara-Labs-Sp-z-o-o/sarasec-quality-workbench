@@ -1,9 +1,9 @@
 """Content digest of a local plugin package directory.
 
 The digest covers relative paths, sizes and contents, not timestamps or permissions, so
-the same package contents always produce the same digest. Symlinks and special files
-are refused: a package must be self-contained. Python bytecode caches are excluded
-because importing a package writes them.
+the same package contents always produce the same digest. Symlinks, Windows junctions and
+special files are refused because a package must be self-contained. Python bytecode caches are
+excluded because importing a package writes them.
 """
 
 from __future__ import annotations
@@ -39,6 +39,19 @@ def package_digest(root: Path) -> str:
     return scan_package(root)[0]
 
 
+def _entry_stat(path: Path, root: Path) -> os.stat_result:
+    rel = path.relative_to(root).as_posix()
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        raise PackageError(f"cannot stat {rel}: {exc.strerror}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        raise PackageError(f"plugin package contains a symlink: {rel}")
+    if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise PackageError(f"plugin package contains a Windows reparse point: {rel}")
+    return st
+
+
 def copy_package(
     root: Path, dest: Path, *, max_files: int | None = None, max_bytes: int | None = None
 ) -> None:
@@ -48,8 +61,8 @@ def copy_package(
     what was reviewed; a copy made for execution must not carry them, or the interpreter
     could load code the digest never covered. The same file-count and size limits as the
     digest are enforced while copying (on the bytes actually read), so a package that grew
-    since registration is refused before it can fill the disk. Symlinks and special files are
-    refused. Callers must digest ``dest`` afterwards.
+    since registration is refused before it can fill the disk. Symlinks, Windows junctions
+    and special files are refused. Callers must digest ``dest`` afterwards.
     """
     file_limit = MAX_FILES if max_files is None else max_files
     byte_limit = MAX_TOTAL_BYTES if max_bytes is None else max_bytes
@@ -70,10 +83,8 @@ def copy_package(
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=fail):
             base = Path(dirpath)
             target = dest / base.relative_to(root)
-            for d in list(dirnames):
-                if (base / d).is_symlink():
-                    rel = (base / d).relative_to(root).as_posix()
-                    raise PackageError(f"plugin package contains a symlink: {rel}")
+            for d in dirnames:
+                _entry_stat(base / d, root)
             dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS)
             for d in dirnames:
                 count += 1
@@ -85,9 +96,7 @@ def copy_package(
                     continue
                 path = base / name
                 rel = path.relative_to(root).as_posix()
-                st = path.lstat()
-                if stat.S_ISLNK(st.st_mode):
-                    raise PackageError(f"plugin package contains a symlink: {rel}")
+                st = _entry_stat(path, root)
                 if not stat.S_ISREG(st.st_mode):
                     raise PackageError(f"plugin package contains a special file: {rel}")
                 count += 1
@@ -129,22 +138,15 @@ def scan_package(
 
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=fail):
         base = Path(dirpath)
-        for d in list(dirnames):
-            if (base / d).is_symlink():
-                rel = (base / d).relative_to(root).as_posix()
-                raise PackageError(f"plugin package contains a symlink: {rel}")
+        for d in dirnames:
+            _entry_stat(base / d, root)
         dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS)
         for name in sorted(filenames):
             path = base / name
             rel = path.relative_to(root).as_posix()
             if name.endswith(_EXCLUDED_SUFFIXES):
                 continue
-            try:
-                st = path.lstat()
-            except OSError as exc:
-                raise PackageError(f"cannot stat {rel}: {exc.strerror}") from exc
-            if stat.S_ISLNK(st.st_mode):
-                raise PackageError(f"plugin package contains a symlink: {rel}")
+            st = _entry_stat(path, root)
             if not stat.S_ISREG(st.st_mode):
                 raise PackageError(f"plugin package contains a special file: {rel}")
             count += 1
