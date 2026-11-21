@@ -60,7 +60,7 @@ static int check_token(const wchar_t *capability)
 {
     HANDLE token, impersonation;
     DWORD appcontainer, size, granted;
-    TOKEN_GROUPS capabilities;
+    TOKEN_GROUPS *capabilities;
     PSECURITY_DESCRIPTOR descriptor;
     PSID expected;
     PRIVILEGE_SET privileges;
@@ -70,16 +70,20 @@ static int check_token(const wchar_t *capability)
     CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token));
     CHECK(GetTokenInformation(token, TokenIsAppContainer,
                               &appcontainer, sizeof(appcontainer), &size) && appcontainer);
-    CHECK(GetTokenInformation(token, TokenCapabilities,
-                              &capabilities, sizeof(capabilities), &size));
+    CHECK(!GetTokenInformation(token, TokenCapabilities, NULL, 0, &size) &&
+          GetLastError() == ERROR_INSUFFICIENT_BUFFER && size > 0 && size <= 65536);
+    capabilities = malloc(size);
+    CHECK(capabilities != NULL);
+    CHECK(GetTokenInformation(token, TokenCapabilities, capabilities, size, &size));
     if (capability == NULL) {
-        CHECK(capabilities.GroupCount == 0);
+        CHECK(capabilities->GroupCount == 0);
     } else {
-        CHECK(capabilities.GroupCount == 1);
+        CHECK(capabilities->GroupCount == 1);
         CHECK(ConvertStringSidToSidW(capability, &expected));
-        CHECK(EqualSid(capabilities.Groups[0].Sid, expected));
+        CHECK(EqualSid(capabilities->Groups[0].Sid, expected));
         LocalFree(expected);
     }
+    free(capabilities);
     CHECK(DuplicateToken(token, SecurityIdentification, &impersonation));
     CloseHandle(token);
 

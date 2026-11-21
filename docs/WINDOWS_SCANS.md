@@ -76,6 +76,11 @@ to compile `tests/fixtures/windows_appcontainer_probe.c` with `cl /MT` and link
 `advapi32.lib ws2_32.lib`. Set `SARASEC_WINDOWS_PROBE` to the resulting executable's
 absolute path and run `uv run pytest -q tests/unit/test_windows_appcontainer.py`.
 
+The bundled Ruff plugin has a separate Windows CI test. It runs staged Python
+with the read-only `registryRead` capability and keeps network capabilities
+disabled. The same native boundary probe checks the token and repeats the
+filesystem and loopback tests with this capability.
+
 This is a test of the native primitives. Production still needs safe staging
 for real checkouts and tool dependencies, verified workspace and profile
 cleanup, and broker-mediated egress for approved grants.
