@@ -40,7 +40,15 @@ static int check_network(const wchar_t *port, BOOL sandboxed)
         return 1;
     }
     connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    CHECK(connection != INVALID_SOCKET);
+    if (connection == INVALID_SOCKET) {
+        socket_error = WSAGetLastError();
+        WSACleanup();
+        if (sandboxed && socket_error == WSAEACCES) {
+            return 0;
+        }
+        fprintf(stderr, "socket failed (%d)\n", socket_error);
+        return 1;
+    }
     endpoint.sin_family = AF_INET;
     endpoint.sin_port = htons((u_short)_wtoi(port));
     endpoint.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
