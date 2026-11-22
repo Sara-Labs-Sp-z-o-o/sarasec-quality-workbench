@@ -40,7 +40,15 @@ static int check_network(const wchar_t *port, BOOL sandboxed)
         return 1;
     }
     connection = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    CHECK(connection != INVALID_SOCKET);
+    if (connection == INVALID_SOCKET) {
+        socket_error = WSAGetLastError();
+        WSACleanup();
+        if (sandboxed && socket_error == WSAEACCES) {
+            return 0;
+        }
+        fprintf(stderr, "socket failed (%d)\n", socket_error);
+        return 1;
+    }
     endpoint.sin_family = AF_INET;
     endpoint.sin_port = htons((u_short)_wtoi(port));
     endpoint.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -56,12 +64,13 @@ static int check_network(const wchar_t *port, BOOL sandboxed)
     return 0;
 }
 
-static int check_token(void)
+static int check_token(const wchar_t *capability)
 {
     HANDLE token, impersonation;
     DWORD appcontainer, size, granted;
-    TOKEN_GROUPS capabilities;
+    TOKEN_GROUPS *capabilities;
     PSECURITY_DESCRIPTOR descriptor;
+    PSID expected;
     PRIVILEGE_SET privileges;
     GENERIC_MAPPING mappings = {0};
     BOOL allowed;
@@ -69,9 +78,20 @@ static int check_token(void)
     CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token));
     CHECK(GetTokenInformation(token, TokenIsAppContainer,
                               &appcontainer, sizeof(appcontainer), &size) && appcontainer);
-    CHECK(GetTokenInformation(token, TokenCapabilities,
-                              &capabilities, sizeof(capabilities), &size));
-    CHECK(capabilities.GroupCount == 0);
+    CHECK(!GetTokenInformation(token, TokenCapabilities, NULL, 0, &size) &&
+          GetLastError() == ERROR_INSUFFICIENT_BUFFER && size > 0 && size <= 65536);
+    capabilities = malloc(size);
+    CHECK(capabilities != NULL);
+    CHECK(GetTokenInformation(token, TokenCapabilities, capabilities, size, &size));
+    if (capability == NULL) {
+        CHECK(capabilities->GroupCount == 0);
+    } else {
+        CHECK(capabilities->GroupCount == 1);
+        CHECK(ConvertStringSidToSidW(capability, &expected));
+        CHECK(EqualSid(capabilities->Groups[0].Sid, expected));
+        LocalFree(expected);
+    }
+    free(capabilities);
     CHECK(DuplicateToken(token, SecurityIdentification, &impersonation));
     CloseHandle(token);
 
@@ -98,8 +118,8 @@ int wmain(int argc, const wchar_t *argv[])
     if (argc == 2) {
         return check_network(argv[1], FALSE);
     }
-    CHECK(argc == 7);
-    if (check_token() != 0) {
+    CHECK(argc == 7 || argc == 8);
+    if (check_token(argv[7]) != 0) {
         return 1;
     }
 
