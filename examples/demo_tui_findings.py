@@ -21,6 +21,7 @@ from sarasec.findings.models import (
     Span,
     VerificationStatus,
 )
+from sarasec.policy.engine import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.models import RegistryTargetSource
 
@@ -103,6 +104,7 @@ def main() -> None:
         modules=modules,
         report_digest="synthetic",
     )
+    record = evaluate(record, loaded.manifest, today=datetime.fromisoformat(timestamp).date())
     with tempfile.TemporaryDirectory(prefix="sarasec-tui-demo-") as directory:
         store = Store(Path(directory))
         store.register_target(record.target_id, record.repository, manifest_path, loaded.digest)

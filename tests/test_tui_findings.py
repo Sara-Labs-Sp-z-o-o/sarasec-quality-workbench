@@ -454,3 +454,59 @@ async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> Non
         await pilot.click(await footer_key(pilot, history, "left_square_bracket"))
         await until(pilot, lambda: history.page == 0, "the first history page again")
         assert history.run_ids[0] == "run-00"
+
+
+async def test_export_from_results_saves_stored_verdict_without_overwriting(tmp_path: Path) -> None:
+    from textual.widgets import Input, Select
+
+    from sarasec.findings.export import ExportFormat, export
+    from sarasec.policy.engine import evaluate
+    from sarasec.tui.export import ExportScreen
+
+    app, store = app_with_target(tmp_path)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    run = evaluate(record(module(mode="audit"), target="demo-app"), manifest)
+    store.save_run(run)
+    output = tmp_path / "agent brief.json"
+
+    async with app.run_test(size=(90, 20)) as pilot:
+        await app.push_screen(ResultsScreen(run))
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        screen = app.screen
+        screen.query_one("#export-format", Select).value = ExportFormat.AGENT_JSON
+        screen.query_one("#export-path", Input).value = str(output)
+        await pilot.click("#export-save")
+        status = screen.query_one("#export-status", Static)
+        for _ in range(50):
+            if "Saved agent-json" in str(status.render()):
+                break
+            await pilot.pause(0.05)
+        assert "Saved agent-json" in str(status.render())
+        assert output.read_text(encoding="utf-8") == export(run, ExportFormat.AGENT_JSON)
+
+        output.write_text("keep this", encoding="utf-8")
+        await pilot.click("#export-save")
+        for _ in range(50):
+            if "already exists" in str(status.render()):
+                break
+            await pilot.pause(0.05)
+        assert "already exists" in str(status.render())
+        assert output.read_text(encoding="utf-8") == "keep this"
+        await pilot.press("escape")
+        assert isinstance(app.screen, ResultsScreen)
+        assert store.get_run(run.run_id) == run
+
+
+async def test_export_legacy_run_offers_only_json(tmp_path: Path) -> None:
+    from textual.widgets import Select
+
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import ExportScreen
+
+    app, _ = app_with_target(tmp_path)
+    async with app.run_test(size=(80, 12)) as pilot:
+        await app.push_screen(ResultsScreen(record(target="demo-app")))
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        assert app.screen.query_one("#export-format", Select).value == ExportFormat.JSON

@@ -17,6 +17,7 @@ from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import Finding, ModuleResult, RunRecord
 from sarasec.findings.redaction import redact
+from sarasec.tui.export import ExportScreen
 
 
 def clean(value: object) -> str:
@@ -285,6 +286,7 @@ class ResultsScreen(Screen[None]):
         Binding("q", "back", "Back"),
         Binding("enter", "open_finding", "Open finding", priority=True),
         Binding("slash", "search_findings", "Search"),
+        Binding("e", "export_run", "Export"),
         Binding("c", "clear_search", "Clear search"),
         Binding("left_square_bracket", "previous_page", "Previous page"),
         Binding("right_square_bracket", "next_page", "Next page"),
@@ -443,6 +445,8 @@ class ResultsScreen(Screen[None]):
         editing = isinstance(focused, Input) and focused.id == "findings-search"
         if action == "open_finding":
             return bool(self.findings) and not editing
+        if action == "export_run":
+            return not editing
         if action == "search_findings":
             return bool(self.all_findings) and not editing
         if action == "clear_search":
@@ -452,6 +456,9 @@ class ResultsScreen(Screen[None]):
         if action == "next_page":
             return (self.page + 1) * self.page_size < len(self.matches) and not editing
         return True
+
+    def action_export_run(self) -> None:
+        self.app.push_screen(ExportScreen(self.record))
 
     def action_search_findings(self) -> None:
         search = self.query_one("#findings-search", Input)
