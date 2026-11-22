@@ -485,7 +485,14 @@ async def test_export_from_results_saves_stored_verdict_without_overwriting(tmp_
         assert "Saved agent-json" in str(status.render())
         assert output.read_text(encoding="utf-8") == export(run, ExportFormat.AGENT_JSON)
 
+        await pilot.press("escape")
+        assert isinstance(app.screen, ResultsScreen)
         output.write_text("keep this", encoding="utf-8")
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        screen = app.screen
+        screen.query_one("#export-path", Input).value = str(output)
+        status = screen.query_one("#export-status", Static)
         await pilot.click("#export-save")
         for _ in range(50):
             if "already exists" in str(status.render()):
