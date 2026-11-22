@@ -31,6 +31,12 @@ def _hash_file(path: Path, rel: str, digest: hashlib._Hash) -> int:
     return total
 
 
+def _check_reparse_point(st: os.stat_result, rel: str) -> None:
+    attributes = getattr(st, "st_file_attributes", 0)
+    if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT and not stat.S_ISLNK(st.st_mode):
+        raise SnapshotError(f"cannot verify Windows reparse point {rel}")
+
+
 def snapshot_tree(
     root: Path,
     *,
@@ -41,9 +47,10 @@ def snapshot_tree(
     Content is hashed so a same-size edit with a restored mtime is still detected.
     ``.git`` and dependency directories are included. Special files (pipes, sockets, devices)
     are refused rather than opened, since reading one can block forever. Symlinks, including
-    links to directories, are recorded by target and never followed. The function fails closed
-    (SnapshotError) when the tree is too large or unreadable, so a run is never reported
-    clean on a tree that could not be verified.
+    links to directories, are recorded by target and never followed. Windows directory junctions
+    are refused. The function fails closed (SnapshotError) when the tree is
+    too large or unreadable, so a run is never reported clean on a tree that could not be
+    verified.
     """
     root = root.resolve()
     if not root.is_dir():
@@ -72,6 +79,7 @@ def snapshot_tree(
                 st = path.lstat()
             except OSError as exc:
                 raise SnapshotError(f"cannot stat {rel}: {exc.strerror}") from exc
+            _check_reparse_point(st, rel)
             if not stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
                 raise SnapshotError(f"cannot verify special file {rel} (pipe, socket or device)")
             record = f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_mode}"
@@ -95,6 +103,7 @@ def snapshot_tree(
                 link = os.readlink(dpath) if stat.S_ISLNK(st.st_mode) else None
             except OSError as exc:
                 raise SnapshotError(f"cannot stat {rel}: {exc.strerror}") from exc
+            _check_reparse_point(st, rel)
             record = f"dir\0{rel}\0{st.st_mode}"
             if link is not None:
                 record += f"\0->{link}"
