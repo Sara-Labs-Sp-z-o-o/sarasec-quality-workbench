@@ -517,3 +517,52 @@ async def test_export_legacy_run_offers_only_json(tmp_path: Path) -> None:
         await pilot.press("e")
         assert isinstance(app.screen, ExportScreen)
         assert app.screen.query_one("#export-format", Select).value == ExportFormat.JSON
+
+
+async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path) -> None:
+    from textual.widgets import Input, Select
+
+    from sarasec.findings.export import ExportFormat, export
+    from sarasec.policy.engine import evaluate
+    from sarasec.tui.export import ExportScreen, ReportPreviewScreen
+
+    app, _ = app_with_target(tmp_path)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    run = evaluate(record(module(findings=(finding(),), mode="audit"), target="demo-app"), manifest)
+    output = tmp_path / "preview-only.json"
+
+    async with app.run_test(size=(90, 20)) as pilot:
+        results = ResultsScreen(run)
+        await app.push_screen(results)
+        await until(pilot, lambda: bool(results.findings), "the findings list")
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+        detail = app.screen
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        form = app.screen
+        selector = form.query_one("#export-format", Select)
+        destination = form.query_one("#export-path", Input)
+        selector.value = ExportFormat.AGENT_JSON
+        destination.value = str(output)
+        await pilot.click("#export-preview")
+        await until(pilot, lambda: isinstance(app.screen, ReportPreviewScreen), "report preview")
+        assert isinstance(app.screen, ReportPreviewScreen)
+        assert app.screen.body == export(run, ExportFormat.AGENT_JSON)
+        assert not output.exists()
+        await pilot.press("escape")
+        assert app.screen is form
+        assert selector.value == ExportFormat.AGENT_JSON
+        assert destination.value == str(output)
+        await pilot.press("escape")
+        assert app.screen is detail
+
+
+def test_report_preview_neutralizes_controls_and_caps_display() -> None:
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import PREVIEW_LIMIT, ReportPreviewScreen
+
+    screen = ReportPreviewScreen(ExportFormat.MARKDOWN, "first\n\x1b[2J" + "x" * PREVIEW_LIMIT)
+    assert screen.body.startswith("first\n�[2J")
+    assert len(screen.body) == PREVIEW_LIMIT
+    assert "Save writes the full report" in screen.title_text

@@ -521,7 +521,7 @@ class ResultsScreen(Screen[None]):
     def _open_finding(self, index: int | None) -> None:
         if index is not None and index < len(self.findings):
             module, finding = self.findings[index]
-            self.app.push_screen(FindingScreen(module, finding))
+            self.app.push_screen(FindingScreen(module, finding, self.record))
 
     def action_back(self) -> None:
         search = self.query_one("#findings-search", Input)
@@ -538,16 +538,21 @@ class ResultsScreen(Screen[None]):
 
 
 class FindingScreen(Screen[None]):
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("q", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("q", "back", "Back"),
+        Binding("e", "export_run", "Export run"),
+    ]
     CSS = """
     #finding-content { height: 1fr; padding: 0 1; }
     #finding-detail { height: auto; }
     """
 
-    def __init__(self, module: str, finding: Finding) -> None:
+    def __init__(self, module: str, finding: Finding, record: RunRecord) -> None:
         super().__init__()
         self.module = module
         self.finding = finding
+        self.record = record
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -559,6 +564,9 @@ class FindingScreen(Screen[None]):
 
     def on_mount(self) -> None:
         self.query_one("#finding-content", VerticalScroll).focus()
+
+    def action_export_run(self) -> None:
+        self.app.push_screen(ExportScreen(self.record))
 
     def action_back(self) -> None:
         self.app.pop_screen()

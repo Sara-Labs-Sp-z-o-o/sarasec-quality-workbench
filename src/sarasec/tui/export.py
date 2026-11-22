@@ -7,7 +7,7 @@ from pathlib import Path
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
@@ -15,6 +15,8 @@ from sarasec.core.text import safe_text
 from sarasec.findings.export import ExportError, ExportFormat, export
 from sarasec.findings.models import RunRecord
 from sarasec.findings.redaction import redact
+
+PREVIEW_LIMIT = 16_000
 
 FORMATS = (
     ("Markdown report", ExportFormat.MARKDOWN),
@@ -41,13 +43,14 @@ class ExportScreen(Screen[None]):
     #export-content { height: 1fr; padding: 0 1; }
     #export-intro, #export-help, #export-status { height: auto; }
     #export-format, #export-path { width: 100%; }
-    #export-save { margin-top: 1; }
+    #export-actions { height: auto; margin-top: 1; }
+    #export-preview { margin-left: 1; }
     """
 
     def __init__(self, record: RunRecord) -> None:
         super().__init__()
         self.record = record
-        self.saving = False
+        self.busy = False
         evaluated = record.verdict is not None
         self.format_select = Select(
             FORMATS if evaluated else (FORMATS[2],),
@@ -75,7 +78,9 @@ class ExportScreen(Screen[None]):
                 "Existing files are never overwritten.",
                 id="export-help",
             )
-            yield Button("Save report", id="export-save")
+            with Horizontal(id="export-actions"):
+                yield Button("Save report", id="export-save")
+                yield Button("Preview", id="export-preview")
             yield Static("", id="export-status", markup=False)
         yield Footer()
 
@@ -87,12 +92,36 @@ class ExportScreen(Screen[None]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "back":
-            return not self.saving and not self.format_select.expanded
+            return not self.busy and not self.format_select.expanded
         return True
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id != "export-save" or self.saving:
+        if self.busy:
             return
+        if event.button.id == "export-preview":
+            await self._preview_report()
+        if event.button.id == "export-save":
+            await self._save_report(event.button)
+
+    async def _preview_report(self) -> None:
+        fmt = self.format_select.value
+        if not isinstance(fmt, ExportFormat):
+            return
+        status = self.query_one("#export-status", Static)
+        self.busy = True
+        self.refresh_bindings()
+        try:
+            content = await asyncio.to_thread(export, self.record, fmt)
+        except ExportError as exc:
+            status.update(f"Cannot preview: {safe_text(redact(str(exc), 300))}")
+            status.scroll_visible(animate=False)
+        else:
+            self.app.push_screen(ReportPreviewScreen(fmt, content))
+        finally:
+            self.busy = False
+            self.refresh_bindings()
+
+    async def _save_report(self, button: Button) -> None:
         field = self.query_one("#export-path", Input)
         selector = self.format_select
         status = self.query_one("#export-status", Static)
@@ -103,8 +132,8 @@ class ExportScreen(Screen[None]):
         fmt = selector.value
         if not isinstance(fmt, ExportFormat):
             return
-        self.saving = True
-        field.disabled = selector.disabled = event.button.disabled = True
+        self.busy = True
+        field.disabled = selector.disabled = button.disabled = True
         self.refresh_bindings()
         try:
             destination = Path(field.value.strip()).expanduser().absolute()
@@ -118,8 +147,38 @@ class ExportScreen(Screen[None]):
         else:
             status.update(f"Saved {fmt.value} report to {safe_text(str(destination))}")
         finally:
-            self.saving = False
-            field.disabled = selector.disabled = event.button.disabled = False
+            self.busy = False
+            field.disabled = selector.disabled = button.disabled = False
             field.focus()
             self.refresh_bindings()
             status.scroll_visible(animate=False)
+
+
+class ReportPreviewScreen(Screen[None]):
+    """Read the selected export as text without choosing a file."""
+
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #report-preview { height: 1fr; padding: 0 1; }
+    #report-preview-title, #report-preview-body { height: auto; }
+    """
+
+    def __init__(self, fmt: ExportFormat, content: str) -> None:
+        super().__init__()
+        self.title_text = f"REPORT PREVIEW · {fmt.value}"
+        if len(content) > PREVIEW_LIMIT:
+            self.title_text += " · shortened for display; Save writes the full report"
+        self.body = "\n".join(safe_text(line) for line in content[:PREVIEW_LIMIT].split("\n"))
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="report-preview"):
+            yield Static(self.title_text, id="report-preview-title", markup=False)
+            yield Static(self.body, id="report-preview-body", markup=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#report-preview", VerticalScroll).focus()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
