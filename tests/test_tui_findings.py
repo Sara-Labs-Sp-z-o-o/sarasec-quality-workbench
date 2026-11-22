@@ -551,11 +551,11 @@ async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path)
         assert app.screen.body == export(run, ExportFormat.AGENT_JSON)
         assert not output.exists()
         await pilot.press("escape")
-        assert app.screen is form
+        assert app.screen_stack[-1] is form
         assert selector.value == ExportFormat.AGENT_JSON
         assert destination.value == str(output)
         await pilot.press("escape")
-        assert app.screen is detail
+        assert app.screen_stack[-1] is detail
 
 
 def test_report_preview_neutralizes_controls_and_caps_display() -> None:
