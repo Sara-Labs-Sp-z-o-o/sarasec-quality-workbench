@@ -61,9 +61,14 @@ def _write_report(record: RunRecord, fmt: ExportFormat, destination: Path) -> No
         handle.write(content)
 
 
+class ExportFormScroll(VerticalScroll, can_focus=False):
+    """Scroll the form while keeping its container out of the focus order."""
+
+
 class ExportScreen(Screen[None]):
     """Choose a format and explicitly save a copy of a stored report."""
 
+    AUTO_FOCUS = "#export-format"
     BINDINGS = [
         Binding("escape", "back", "Back", priority=True),
         Binding("down", "next_field", show=False, priority=True),
@@ -94,7 +99,7 @@ class ExportScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with VerticalScroll(id="export-content"):
+        with ExportFormScroll(id="export-content"):
             yield Static(
                 f"EXPORT RUN · {safe_text(redact(self.record.run_id, 120))}",
                 id="export-intro",
@@ -116,9 +121,6 @@ class ExportScreen(Screen[None]):
                 yield Button("Preview", id="export-preview")
             yield Static("", id="export-status", markup=False)
         yield Footer()
-
-    def on_mount(self) -> None:
-        self.query_one("#export-format", Select).focus()
 
     def action_back(self) -> None:
         self.app.pop_screen()
