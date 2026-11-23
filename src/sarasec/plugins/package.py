@@ -1,9 +1,11 @@
 """Content digest of a local plugin package directory.
 
 The digest covers relative paths, sizes and contents, not timestamps or permissions, so
-the same package contents always produce the same digest. Symlinks, Windows junctions and
-special files are refused because a package must be self-contained. Python bytecode caches are
-excluded because importing a package writes them.
+the same package contents always produce the same digest. The supplied root is resolved
+before hashing or copying, so a Windows junction used as the root selects its destination
+directory. Within that directory, symlinks, Windows junctions and special files encountered
+during traversal are refused. Python bytecode caches are excluded because importing a
+package writes them.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ def is_digest(value: str) -> bool:
 
 
 def package_digest(root: Path) -> str:
+    """Digest the contents of the resolved package root."""
     return scan_package(root)[0]
 
 
@@ -61,8 +64,9 @@ def copy_package(
     what was reviewed; a copy made for execution must not carry them, or the interpreter
     could load code the digest never covered. The same file-count and size limits as the
     digest are enforced while copying (on the bytes actually read), so a package that grew
-    since registration is refused before it can fill the disk. Symlinks, Windows junctions
-    and special files are refused. Callers must digest ``dest`` afterwards.
+    since registration is refused before it can fill the disk. The source root is resolved
+    first. Symlinks, Windows junctions and special files encountered inside the resolved
+    tree are refused. Callers must digest ``dest`` afterwards.
     """
     file_limit = MAX_FILES if max_files is None else max_files
     byte_limit = MAX_TOTAL_BYTES if max_bytes is None else max_bytes
@@ -117,6 +121,7 @@ def scan_package(
 ) -> tuple[str, dict[str, bytes]]:
     """Digest a package and return the bytes of selected files from the same read.
 
+    The supplied root is resolved before the tree is walked.
     ``capture`` lists package-relative POSIX paths. Each captured file's bytes are exactly the
     bytes that went into the digest, so callers can parse them instead of re-reading the file
     and racing a concurrent change. A file larger than ``capture_limit`` is captured truncated

@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -171,28 +173,47 @@ def test_not_a_directory(tmp_path: Path) -> None:
         snapshot_tree(tmp_path / "missing")
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS directory junction")
-def test_windows_walks_refuse_a_junction(tmp_path: Path) -> None:
-    root = make(tmp_path)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "fixture.txt").write_bytes(b"outside the tree")
-    link = root / "src" / "junction"
+@contextmanager
+def _junction(link: Path, target: Path) -> Iterator[None]:
     command = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
     result = subprocess.run(
-        [str(command), "/d", "/c", "mklink", "/J", str(link), str(outside)],
+        [str(command), "/d", "/c", "mklink", "/J", str(link), str(target)],
         capture_output=True,
         text=True,
         timeout=10,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert link.is_junction()
     try:
+        assert link.is_junction()
+        yield
+    finally:
+        link.rmdir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS directory junction")
+def test_windows_walks_accept_a_junction_as_the_root(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    link = tmp_path / "input"
+    with _junction(link, root):
+        assert snapshot_tree(link) == snapshot_tree(root)
+        expected_package_digest = package_digest(root)
+        assert package_digest(link) == expected_package_digest
+        stage = tmp_path / "stage"
+        copy_package(link, stage)
+        assert package_digest(stage) == expected_package_digest
+        assert (stage / "src" / "a.py").read_bytes() == (root / "src" / "a.py").read_bytes()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS directory junction")
+def test_windows_walks_refuse_a_junction_inside_the_tree(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "fixture.txt").write_bytes(b"outside the tree")
+    with _junction(root / "src" / "junction", outside):
         with pytest.raises(SnapshotError, match="Windows reparse point src/junction"):
             snapshot_tree(root)
         with pytest.raises(PackageError, match="Windows reparse point: src/junction"):
             package_digest(root)
         with pytest.raises(PackageError, match="Windows reparse point: src/junction"):
             copy_package(root, tmp_path / "stage")
-    finally:
-        link.rmdir()

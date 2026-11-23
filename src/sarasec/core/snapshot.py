@@ -44,13 +44,15 @@ def snapshot_tree(
 ) -> str:
     """Digest of paths, modes, sizes, mtimes and file contents under root.
 
+    The supplied root is resolved before verification. A Windows junction used as the
+    root selects its destination directory. Within the resolved tree, Windows directory
+    junctions encountered during verification are refused and symlinks are recorded by
+    target without following them.
+
     Content is hashed so a same-size edit with a restored mtime is still detected.
-    ``.git`` and dependency directories are included. Special files (pipes, sockets, devices)
-    are refused rather than opened, since reading one can block forever. Symlinks, including
-    links to directories, are recorded by target and never followed. Windows directory junctions
-    are refused. The function fails closed (SnapshotError) when the tree is
-    too large or unreadable, so a run is never reported clean on a tree that could not be
-    verified.
+    The snapshot includes ``.git`` and dependency directories. Special files (pipes, sockets,
+    devices) are refused because reading one can block forever. The function raises
+    SnapshotError when it cannot verify the tree.
     """
     root = root.resolve()
     if not root.is_dir():

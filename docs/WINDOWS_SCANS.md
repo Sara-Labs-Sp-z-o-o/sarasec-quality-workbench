@@ -63,6 +63,12 @@ and reap it on normal exit, timeout, cancellation and output overflow. Windows
 CI must exercise real plugin execution and failure paths on the supported
 configuration before the runner can advertise it.
 
+The workbench resolves the input path used as a checkout or plugin package root.
+An NTFS junction supplied as the root selects its destination directory for
+verification. Checkout verification refuses junctions it encounters and skips
+the existing root tool caches (`.ruff_cache`, `.mypy_cache` and `.pytest_cache`).
+Plugin hashing and copying refuse junctions they encounter inside the package.
+
 ## Native boundary development
 
 Windows CI exercises a disposable less privileged AppContainer with an empty
