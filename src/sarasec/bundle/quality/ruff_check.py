@@ -86,12 +86,13 @@ def parse_findings(stdout: bytes, root: str) -> list[dict[str, Any]]:
 def run(config: dict[str, Any]) -> Result:
     paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")]
     root = os.getcwd()
-    version = _bundle.run_tool(["ruff", "--version"], timeout=30)
+    ruff = os.environ.get("SARASEC_WINDOWS_RUFF", "ruff")
+    version = _bundle.run_tool([ruff, "--version"], timeout=30)
     match = re.match(r"ruff (\S+)", version.stdout.decode("utf-8", "replace"))
     if version.returncode != 0 or match is None:
         raise CheckError("cannot determine the ruff version")
 
-    base = ["ruff", "check", "--no-cache"]
+    base = [ruff, "check", "--no-cache"]
     tail = ["--", *paths]
     listing = _bundle.run_tool([*base, "--show-files", *tail])
     if listing.returncode != 0:

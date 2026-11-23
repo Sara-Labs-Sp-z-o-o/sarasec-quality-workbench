@@ -1,9 +1,24 @@
 # Scanning from a Windows workstation
 
-Use the native Windows installation to validate manifests, preview plans and
-inspect or export stored results. Scanner and plugin execution requires a
-supported sandbox. Run the scans themselves in an Ubuntu 24.04 Linux VM with
-unprivileged user namespaces and bubblewrap available.
+Native Windows supports the default bundle's offline `quality.ruff` check. Use
+an x64 Windows installation with NTFS, a standalone CPython installation
+(3.12–3.14) and `ruff.exe` on the trusted search path. Windows Server 2025 is
+covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
+support. The target must resolve to a local fixed drive and its staged tree
+must contain ordinary files and directories. Nested links, junctions and
+hard-linked files are refused.
+
+Register the default bundle and select a profile containing just `quality.ruff`.
+The runner copies the checkout, the verified plugin and the installed Python
+and Ruff runtime into read-only staging. The AppContainer has private scratch
+space and the read-only `registryRead` capability. It has no network capabilities.
+Ruff reports incomplete when it finds a candidate configuration in a checkout
+ancestor or user configuration directory. Put the checkout in a directory tree
+with no inherited configuration and keep its configuration files inside the
+checkout.
+
+Run other checks, including checks with explicit network grants, in an
+Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.
 
 Install Git and bubblewrap using the distribution's packages. Install Python
 3.12 or newer and uv as described in the [project quick start](../README.md#getting-started).
@@ -55,13 +70,8 @@ See Microsoft's [WSL installation guide](https://learn.microsoft.com/en-us/windo
 and [per-distro configuration reference](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
 
 Native Windows execution is tracked in [issue #39](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/39).
-A candidate native backend must demonstrate that it allows writes only in the
-private workspace, keeps the checkout read-only, denies outbound traffic by
-default and confines any allowed network access to the saved grant. It must also
-contain the whole process tree, including detached children and startup races,
-and reap it on normal exit, timeout, cancellation and output overflow. Windows
-CI must exercise real plugin execution and failure paths on the supported
-configuration before the runner can advertise it.
+This issue also tracks scoped Windows network grants and broader plugin and
+scanner support.
 
 The workbench resolves the input path used as a checkout or plugin package root.
 An NTFS junction supplied as the root selects its destination directory for
@@ -82,12 +92,7 @@ to compile `tests/fixtures/windows_appcontainer_probe.c` with `cl /MT` and link
 `advapi32.lib ws2_32.lib`. Set `SARASEC_WINDOWS_PROBE` to the resulting executable's
 absolute path and run `uv run pytest -q tests/unit/test_windows_appcontainer.py`.
 
-The bundled Ruff plugin has a separate Windows CI test. It runs staged Python
-with the read-only `registryRead` capability and keeps network capabilities
-disabled. The same native boundary probe checks the token and repeats the
-filesystem and loopback tests with this capability.
-
-This is a test of the native primitives. Production still needs safe staging
-for real checkouts and tool dependencies, verified workspace and profile
-cleanup, and broker-mediated egress for approved grants.
+Windows CI also runs the bundled Ruff check through the normal runner with the
+read-only `registryRead` capability. The same native boundary probe checks the
+token and repeats the filesystem and loopback tests with that capability.
 [Microsoft AppContainer API](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)

@@ -36,7 +36,9 @@ from sarasec.core.egress import (
 )
 from sarasec.core.egress_tls import CA_VARIABLES, EgressTLS
 from sarasec.core.netgrant import NetworkGrant
+from sarasec.core.winappcontainer import AppContainer, disposable_profile
 from sarasec.core.winjob import JobObject, WindowsProcess
+from sarasec.core.winstage import stage_ruff
 
 IS_WINDOWS = sys.platform == "win32"
 POLL_INTERVAL_S = 0.02
@@ -70,6 +72,12 @@ class ExecStatus(StrEnum):
     FAILED_TO_START = "failed_to_start"
 
 
+class _StagingStopped(Exception):
+    def __init__(self, status: ExecStatus) -> None:
+        super().__init__(status.value)
+        self.status = status
+
+
 @dataclass(frozen=True)
 class CommandPolicy:
     """Which binaries may run and where they may be found."""
@@ -95,6 +103,8 @@ class CommandSpec:
     egress: NetworkGrant | None = None
     env_passthrough: tuple[str, ...] = ()
     extra_env: Mapping[str, str] = field(default_factory=dict)
+    # The adapter supplies this only after verifying the bundled package digest.
+    windows_ruff_package: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -529,9 +539,9 @@ class _Capture:
             return b"".join(self.chunks)
 
 
-def require_platform_sandbox(policy: CommandPolicy) -> None:
+def require_platform_sandbox(policy: CommandPolicy, *, windows_ruff: bool = False) -> None:
     """Report the native Windows limitation before checking for scanner tools."""
-    if policy.sandbox and IS_WINDOWS:
+    if policy.sandbox and IS_WINDOWS and not windows_ruff:
         raise ExecError(
             "cannot confine the command on native Windows; refusing to run. "
             "Run the scan on macOS or in a Linux environment with a working bubblewrap sandbox."
@@ -548,12 +558,18 @@ def run_command(
         raise ExecError("argv must be a non-empty sequence of NUL-free strings")
     if spec.timeout_s <= 0 or spec.max_output_bytes <= 0:
         raise ExecError("timeout and output cap must be positive")
-    require_platform_sandbox(policy)
+    windows_ruff = policy.sandbox and IS_WINDOWS and spec.windows_ruff_package is not None
+    require_platform_sandbox(policy, windows_ruff=windows_ruff)
     cwd = spec.cwd.resolve()
     if not cwd.is_dir():
         raise ExecError(f"working directory does not exist: {cwd}")
-    binary = resolve_binary(spec.argv[0], policy, cwd)
-    argv = [binary, *spec.argv[1:]]
+    if windows_ruff:
+        ruff_policy = CommandPolicy(frozenset({"ruff"}), search_path=policy.search_path)
+        binary = resolve_binary("ruff", ruff_policy, cwd)
+        if Path(binary).suffix.lower() != ".exe":
+            raise ExecError("native Windows Ruff requires a ruff.exe executable")
+    else:
+        binary = resolve_binary(spec.argv[0], policy, cwd)
 
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp, contextlib.ExitStack() as stack:
@@ -597,7 +613,7 @@ def run_command(
             ]
             pass_fds = (server.child_fd,)
         argv = command
-        if policy.sandbox:
+        if policy.sandbox and not windows_ruff:
             wrapper = None
             if sandbox_available():
                 fd = _open_seccomp(stack)
@@ -609,7 +625,48 @@ def run_command(
                     " refusing to run it"
                 )
             argv = [*wrapper, *command]
-        env = build_env(spec, policy, workspace)
+        profile: AppContainer | None = None
+        if windows_ruff:
+            assert spec.windows_ruff_package is not None
+            try:
+                local_appdata = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
+                if local_appdata.is_relative_to(cwd):
+                    raise OSError("the checkout contains the Windows profile storage")
+                if spec.cpu_seconds is not None or spec.max_file_bytes is not None:
+                    raise OSError("Windows Ruff does not support these resource limits")
+
+                def check_staging() -> None:
+                    if cancel is not None and cancel.is_set():
+                        raise _StagingStopped(ExecStatus.CANCELLED)
+                    if time.monotonic() >= start + spec.timeout_s:
+                        raise _StagingStopped(ExecStatus.TIMEOUT)
+
+                check_staging()
+                profile = stack.enter_context(disposable_profile())
+                cwd, argv = stage_ruff(
+                    cwd,
+                    spec.windows_ruff_package,
+                    Path(binary),
+                    workspace / "inputs",
+                    profile,
+                    check_staging,
+                )
+                check_staging()
+            except _StagingStopped as exc:
+                return ExecResult(exc.status, None, b"", b"", time.monotonic() - start, False)
+            except (OSError, KeyError, AttributeError) as exc:
+                raise ExecError(f"cannot prepare native Windows Ruff sandbox: {exc}") from exc
+            env = build_env(spec, policy, profile.workspace)
+            runtime = Path(argv[0]).parent
+            env.update(
+                {
+                    "PATH": str(runtime),
+                    "LOCALAPPDATA": str(local_appdata),
+                    "SARASEC_WINDOWS_RUFF": str(runtime / "ruff.exe"),
+                }
+            )
+        else:
+            env = build_env(spec, policy, workspace)
         env.update(extra_env)
         proc: subprocess.Popen[bytes] | WindowsProcess
         job: JobObject | None = None
@@ -617,7 +674,14 @@ def run_command(
             if sys.platform == "win32":
                 job = JobObject()
                 stack.callback(job.close)
-                proc = job.start(argv, cwd, env, stack)
+                proc = job.start(
+                    argv,
+                    cwd,
+                    env,
+                    stack,
+                    appcontainer_sid=profile.sid if profile is not None else None,
+                    _registry_read=profile is not None,
+                )
             else:
                 proc = subprocess.Popen(  # noqa: S603
                     argv,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,7 @@ def run_key(
     context: Context = Context.LOCAL,
     dynamic: dict[str, Any] | None = None,
     sandbox: bool = False,
+    cancel: threading.Event | None = None,
 ) -> RunRecord:
     registry = registry or registry_with_bundle(tmp_path)
     m = manifest(key, settings, mode=mode, ingest=ingest, dynamic=dynamic)
@@ -106,7 +108,13 @@ def run_key(
     # Network checks run only inside the sandbox: the host's egress broker is the sole way out.
     policy = CommandPolicy(frozenset(), search_path=search, sandbox=sandbox or dynamic is not None)
     return execute_plan(
-        plan, m, repo, merged_adapters({}, plan, m, registry), policy=policy, clock=CLOCK
+        plan,
+        m,
+        repo,
+        merged_adapters({}, plan, m, registry),
+        policy=policy,
+        clock=CLOCK,
+        cancel=cancel,
     )
 
 

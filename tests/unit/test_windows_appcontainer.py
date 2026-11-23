@@ -8,32 +8,21 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+import threading
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
+from bundle_support import module_of, run_key
 
-from sarasec.bundle import load_lock
+from sarasec.core import winstage
 from sarasec.core.winappcontainer import _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
-from sarasec.plugins.adapter import PROTOCOL_VERSION, PluginOutput, parse_output
-from sarasec.plugins.package import copy_package
-from sarasec.plugins.registry import inspect_package
+from sarasec.core.winstage import seal_inputs
+from sarasec.findings.models import ModuleStatus
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows AppContainer")
-
-
-def _acl(path: Path, sid: str, rights: str) -> None:
-    icacls = Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe"
-    result = subprocess.run(
-        [str(icacls), str(path), "/grant", f"*{sid}:{rights}", "/T"],
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=15,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @contextmanager
@@ -88,27 +77,28 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
     probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
     if not probe_source:
         pytest.skip("compile the Win32 probe and set SARASEC_WINDOWS_PROBE")
-    runtime = tmp_path / "runtime"
-    runtime.mkdir()
-    probe = runtime / "probe.exe"
-    shutil.copy2(probe_source, probe)
     ruff_source = shutil.which("ruff.exe")
     assert ruff_source, "Ruff must be available from the locked test environment"
-    ruff = Path(shutil.copy2(ruff_source, runtime / "ruff.exe"))
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    target = checkout / "app.py"
-    target.write_bytes(b"import os\n")
     outside = tmp_path / "outside.txt"
     outside.write_bytes(b"host")
 
     with disposable_profile() as profile, _listener() as port:
+        inputs = tmp_path / "inputs"
+        inputs.mkdir()
+        seal_inputs(inputs, profile)
+        runtime = inputs / "runtime"
+        runtime.mkdir()
+        probe = runtime / "probe.exe"
+        shutil.copy2(probe_source, probe)
+        ruff = Path(shutil.copy2(ruff_source, runtime / "ruff.exe"))
+        checkout = inputs / "checkout"
+        checkout.mkdir()
+        target = checkout / "app.py"
+        target.write_bytes(b"import os\n")
         control = subprocess.run(
             [str(probe), str(port)], capture_output=True, text=True, timeout=10
         )
         assert control.returncode == 0, control.stdout + control.stderr
-        for folder in (runtime, checkout):
-            _acl(folder, profile.sid_text, "(OI)(CI)(RX)")
         scratch = profile.workspace / "probe-output.txt"
         ruff_status, ruff_output, ruff_err = _run(
             profile.sid,
@@ -130,6 +120,7 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
                 str(scratch),
                 str(profile.workspace),
                 str(port),
+                str(checkout),
                 *expected_capabilities,
             ],
             checkout,
@@ -150,58 +141,55 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
 
 
 def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> None:
-    # Use the real bundled script and a standalone copy of the test interpreter.
-    # The AppContainer SID never gets rights to the installed environment.
-    runtime = tmp_path / "runtime"
-    runtime.mkdir()
-    source = Path(sys.base_prefix)
-    for path in source.iterdir():
-        if path.is_file() and path.suffix.lower() in (".dll", ".exe"):
-            shutil.copy2(path, runtime)
-    for directory in ("DLLs", "Lib"):
-        if (source / directory).is_dir():
-            shutil.copytree(
-                source / directory,
-                runtime / directory,
-                ignore=shutil.ignore_patterns("site-packages", "__pycache__"),
-            )
-    ruff_source = shutil.which("ruff.exe")
-    assert ruff_source
-    shutil.copy2(ruff_source, runtime / "ruff.exe")
-    package = tmp_path / "package"
-    bundled = next(item for item in load_lock() if item.directory == "quality")
-    copy_package(bundled.path, package)
-    inspected = inspect_package(package)
-    assert inspected.digest == bundled.digest
-    check = next(check for check in inspected.descriptor.checks if "quality.ruff" in check.aliases)
-    assert check.entrypoint is not None
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    target = checkout / "app.py"
+    target.write_bytes(b"import os\n")
+
+    # A checkout-local executable with the same name must not replace the approved scanner.
+    (checkout / "ruff.exe").write_bytes(b"not the installed Ruff executable")
+
+    result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True))
+
+    assert result.coverage is not None and result.coverage.analyzed == 1, result
+    assert [(finding.rule_id, finding.path) for finding in result.findings] == [
+        ("F401", "app.py"),
+    ]
+    assert target.read_bytes() == b"import os\n"
+
+
+def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(tmp_path: Path) -> None:
+    (tmp_path / "ruff.toml").write_text('line-length = 20\n[lint]\nselect = ["E501"]\n')
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_text(
+        'message = "this line is long enough to violate the parent rule"\n'
+    )
+
+    result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True))
+
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "Ruff configuration outside the checkout may be inherited (ruff.toml)" == result.reason
+
+
+def test_windows_staging_cancel_prevents_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "app.py").write_bytes(b"import os\n")
+    cancel = threading.Event()
 
-    with disposable_profile() as profile:
-        for folder in (runtime, package, checkout):
-            _acl(folder, profile.sid_text, "(OI)(CI)(RX)")
-        args = [
-            str(runtime / "python.exe"),
-            "-E",
-            "-s",
-            "-S",
-            "-B",
-            str(package / check.entrypoint.script),
-        ]
-        env = {
-            "SARASEC_PROTOCOL": str(PROTOCOL_VERSION),
-            "SARASEC_CHECK_ID": check.id,
-            "SARASEC_CHECK_CONFIG": "{}",
-        }
-        status, output, stderr = _run(
-            profile.sid, args, checkout, profile.workspace, env, registry_read=True
-        )
-        assert status == 0, f"plugin exit 0x{status:08x}: {stderr}\n{output}"
-        report = parse_output(output.encode("utf-8"), check.id)
-        assert isinstance(report, PluginOutput), report
-        assert report.coverage.analyzed == 1
-        assert [(finding.rule_id, finding.path) for finding in report.findings] == [
-            ("F401", "app.py"),
-        ]
+    def cancel_copy(source: Path, destination: Path, check: Callable[[], None]) -> None:
+        cancel.set()
+        check()
+        pytest.fail("staging passed its cancellation check")
+
+    def must_not_launch(*args: object, **kwargs: object) -> None:
+        pytest.fail("the job started a child after staging was cancelled")
+
+    monkeypatch.setattr(winstage, "copy_checkout", cancel_copy)
+    monkeypatch.setattr(JobObject, "start", must_not_launch)
+    result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True, cancel=cancel))
+
+    assert result.status is ModuleStatus.CANCELLED
