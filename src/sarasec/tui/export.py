@@ -38,7 +38,11 @@ def _write_report(record: RunRecord, fmt: ExportFormat, destination: Path) -> No
 class ExportScreen(Screen[None]):
     """Choose a format and explicitly save a copy of a stored report."""
 
-    BINDINGS = [Binding("escape", "back", "Back", priority=True)]
+    BINDINGS = [
+        Binding("escape", "back", "Back", priority=True),
+        Binding("down", "next_field", show=False, priority=True),
+        Binding("up", "previous_field", show=False, priority=True),
+    ]
     CSS = """
     #export-content { height: 1fr; padding: 0 1; }
     #export-intro, #export-help, #export-status { height: auto; }
@@ -91,9 +95,20 @@ class ExportScreen(Screen[None]):
         self.app.pop_screen()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "back":
+        if action in {"back", "next_field", "previous_field"}:
             return not self.busy and not self.format_select.expanded
         return True
+
+    def action_next_field(self) -> None:
+        self.focus_next()
+
+    def action_previous_field(self) -> None:
+        self.focus_previous()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "export-path":
+            event.stop()
+            self.focus_next()
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if self.busy:

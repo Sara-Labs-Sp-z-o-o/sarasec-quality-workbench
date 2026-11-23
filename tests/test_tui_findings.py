@@ -566,3 +566,55 @@ def test_report_preview_neutralizes_controls_and_caps_display() -> None:
     assert screen.body.startswith("first\n�[2J")
     assert len(screen.body) == PREVIEW_LIMIT
     assert "Save writes the full report" in screen.title_text
+
+
+async def test_export_form_arrows_move_focus_and_enter_opens_format(tmp_path: Path) -> None:
+    from textual.widgets import Select
+
+    from sarasec.policy.engine import evaluate
+    from sarasec.tui.export import ExportScreen
+
+    app, _ = app_with_target(tmp_path)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    run = evaluate(record(module(mode="audit"), target="demo-app"), manifest)
+
+    async with app.run_test(size=(80, 18)) as pilot:
+        form = ExportScreen(run)
+        await app.push_screen(form)
+        selector = form.query_one("#export-format", Select)
+        assert app.focused is not None and app.focused.id == "export-format"
+        await pilot.press("enter")
+        assert selector.expanded
+        await pilot.press("down", "escape")
+        assert not selector.expanded
+        assert app.focused is not None and app.focused.id == "export-format"
+        await pilot.press("down")
+        assert not selector.expanded
+        assert app.focused is not None and app.focused.id == "export-path"
+        await pilot.press("enter")
+        assert app.focused is not None and app.focused.id == "export-save"
+        await pilot.press("down")
+        assert app.focused is not None and app.focused.id == "export-preview"
+        await pilot.press("up", "up")
+        assert app.focused is not None and app.focused.id == "export-path"
+
+
+async def test_results_reserves_space_for_findings_in_short_terminal(tmp_path: Path) -> None:
+    app, _ = app_with_target(tmp_path)
+    findings = (finding("one"), finding("two"))
+    modules = [
+        module(key=f"check-{index}", findings=findings if index == 0 else ()) for index in range(12)
+    ]
+    run = record(*modules, target="demo-app")
+
+    async with app.run_test(size=(80, 12)) as pilot:
+        screen = ResultsScreen(run)
+        await app.push_screen(screen)
+        listing = screen.query_one("#findings-list", ListView)
+        await until(
+            pilot,
+            lambda: len(listing.children) == 2 and listing.region.height >= 4,
+            "room for two findings",
+        )
+        assert len(listing.children) == 2
+        assert listing.children[1].region.bottom <= listing.content_region.bottom

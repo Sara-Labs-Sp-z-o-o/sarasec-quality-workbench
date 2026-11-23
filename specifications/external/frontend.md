@@ -71,6 +71,7 @@ This is an informational mockup; the UI must render actual state, not hardcoded 
 
 ### Interaction requirements
 
+- On forms, Up and Down move focus between fields and buttons in the same order as Tab and Shift+Tab. Enter opens a closed dropdown, confirms an open dropdown option, advances from a text input, or activates the focused button. With a dropdown open, arrows move through its options and Escape closes it. Left and Right continue to move the caret inside text fields.
 - Keyboard navigation is complete: arrows/`j,k` (optional), `Tab` between panes, `Enter` inspect/edit, `Space` cycle permitted mode, `/` search, `Esc` back, `?` help, `Q` quit where safe.
 - Context-sensitive actions show a visible shortcut reference; destructive administrative changes use an explicit confirmation step.
 - Focus and selection must remain stable when modules update during scanning; sortable columns and filters need predictable behavior.

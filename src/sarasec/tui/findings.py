@@ -9,7 +9,7 @@ from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
@@ -293,10 +293,13 @@ class ResultsScreen(Screen[None]):
     ]
     CSS = """
     #results-content { height: 1fr; padding: 0 1; }
+    #results-context { height: auto; max-height: 35%; }
+    #findings-pane { height: 1fr; }
     #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
-    #findings-list { height: 1fr; min-height: 5; border: solid $primary; }
+    #findings-list { height: 1fr; min-height: 1; }
     #findings-search { height: 3; }
-    #findings-columns { height: auto; padding: 0 1; }
+    #findings-columns { height: auto; }
+    #findings-list ListItem { padding: 0; }
     """
 
     def __init__(self, record: RunRecord) -> None:
@@ -312,74 +315,80 @@ class ResultsScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with VerticalScroll(id="results-content"):
-            verdict = self.record.verdict
-            policy = (
-                f"{clean(verdict.status.value)} (exit {verdict.exit_code})"
-                if verdict is not None
-                else "not evaluated"
-            )
-            summary = Text()
-            summary.append("RUN RESULTS  ", style="bold cyan")
-            summary.append(clean(self.record.target_id) + "\n", style="bold")
-            summary.append(
-                f"Run: {clean(self.record.run_id)}  |  Profile: {clean(self.record.profile)}\n"
-            )
-            summary.append("Recorded status: ", style="dim")
-            summary.append(
-                clean(self.record.status.value), style=status_style(self.record.status.value)
-            )
-            summary.append("  |  Policy: ", style="dim")
-            summary.append(
-                policy, style="yellow" if verdict is None else status_style(verdict.status.value)
-            )
-            summary.append(
-                f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
-            )
-            checkout = self.record.checkout
-            if checkout is not None:
-                head_match = checkout.revision_matches
-                summary.append(
-                    f"Declared head: {clean(self.record.head_sha or 'none')}  |  "
-                    f"Observed Git HEAD: {clean(checkout.observed_head or 'unknown')}\n"
-                    f"Git HEAD after scan: {clean(checkout.head_after or 'unknown')}\n"
-                    f"Checkout: {checkout.state_before} before, {checkout.state_after} after; "
-                    f"head match: {head_match if head_match is not None else 'unknown'}. "
-                    "Git status excludes ignored files and cannot prove the tree "
-                    "stayed unchanged.\n"
+        with Vertical(id="results-content"):
+            with VerticalScroll(id="results-context"):
+                yield from self._compose_context()
+            with Vertical(id="findings-pane"):
+                yield Static("FINDINGS", id="findings-heading", markup=False)
+                yield Input(
+                    placeholder="Search findings · Enter applies · empty clears",
+                    id="findings-search",
                 )
-
-            yield Static(summary, id="results-summary", markup=False)
-            if verdict is not None:
-                details = Text()
-                details.append("\nPOLICY CONTEXT\n", style="bold cyan")
-                details.append(f"Baseline: {clean(verdict.baseline.state)}")
-                if verdict.baseline.reason:
-                    details.append(f" — {clean(verdict.baseline.reason)}", style="yellow")
-                details.append("\n")
-                if verdict.baseline.source:
-                    details.append(f"Source: {clean(verdict.baseline.source)}\n", style="dim")
-                if verdict.baseline.base_sha:
-                    details.append(
-                        f"Base revision: {clean(verdict.baseline.base_sha)}\n", style="dim"
-                    )
-                if verdict.baseline.uncompared:
-                    details.append("Not compared:\n", style="yellow")
-                    for key, reason in verdict.baseline.uncompared.items():
-                        details.append(f"  {clean(key)}: {clean(reason)}\n")
-                if verdict.incomplete:
-                    details.append("Policy incomplete reasons:\n", style="yellow")
-                    for reason in verdict.incomplete:
-                        details.append(f"  • {clean(reason)}\n")
-                yield Static(details, id="policy-context", markup=False)
-            yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
-            yield Static("\nFINDINGS", id="findings-heading", markup=False)
-            yield Input(
-                placeholder="Search findings · Enter applies · empty clears", id="findings-search"
-            )
-            yield Static("", id="findings-columns", markup=False)
-            yield ListView(id="findings-list")
+                yield Static("", id="findings-columns", markup=False)
+                yield ListView(id="findings-list")
         yield Footer()
+
+    def _compose_context(self) -> ComposeResult:
+        verdict = self.record.verdict
+        policy = (
+            f"{clean(verdict.status.value)} (exit {verdict.exit_code})"
+            if verdict is not None
+            else "not evaluated"
+        )
+        summary = Text()
+        summary.append("RUN RESULTS  ", style="bold cyan")
+        summary.append(clean(self.record.target_id) + "\n", style="bold")
+        summary.append(
+            f"Run: {clean(self.record.run_id)}  |  Profile: {clean(self.record.profile)}\n"
+        )
+        summary.append("Recorded status: ", style="dim")
+        summary.append(
+            clean(self.record.status.value), style=status_style(self.record.status.value)
+        )
+        summary.append("  |  Policy: ", style="dim")
+        summary.append(
+            policy, style="yellow" if verdict is None else status_style(verdict.status.value)
+        )
+        summary.append(
+            f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
+        )
+        checkout = self.record.checkout
+        if checkout is not None:
+            head_match = checkout.revision_matches
+            summary.append(
+                f"Declared head: {clean(self.record.head_sha or 'none')}  |  "
+                f"Observed Git HEAD: {clean(checkout.observed_head or 'unknown')}\n"
+                f"Git HEAD after scan: {clean(checkout.head_after or 'unknown')}\n"
+                f"Checkout: {checkout.state_before} before, {checkout.state_after} after; "
+                f"head match: {head_match if head_match is not None else 'unknown'}. "
+                "Git status excludes ignored files and cannot prove the tree "
+                "stayed unchanged.\n"
+            )
+
+        yield Static(summary, id="results-summary", markup=False)
+        if verdict is not None:
+            details = Text()
+            details.append("\nPOLICY CONTEXT\n", style="bold cyan")
+            details.append(f"Baseline: {clean(verdict.baseline.state)}")
+            if verdict.baseline.reason:
+                details.append(f" — {clean(verdict.baseline.reason)}", style="yellow")
+            details.append("\n")
+            if verdict.baseline.source:
+                details.append(f"Source: {clean(verdict.baseline.source)}\n", style="dim")
+            if verdict.baseline.base_sha:
+                details.append(
+                    f"Base revision: {clean(verdict.baseline.base_sha)}\n", style="dim"
+                )
+            if verdict.baseline.uncompared:
+                details.append("Not compared:\n", style="yellow")
+                for key, reason in verdict.baseline.uncompared.items():
+                    details.append(f"  {clean(key)}: {clean(reason)}\n")
+            if verdict.incomplete:
+                details.append("Policy incomplete reasons:\n", style="yellow")
+                for reason in verdict.incomplete:
+                    details.append(f"  • {clean(reason)}\n")
+            yield Static(details, id="policy-context", markup=False)
+        yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
 
     async def on_mount(self) -> None:
         self.query_one("#findings-search", Input).display = False
@@ -392,14 +401,14 @@ class ResultsScreen(Screen[None]):
         self.findings = self.matches[start : start + self.page_size]
         heading = self.query_one("#findings-heading", Static)
         if not self.all_findings:
-            heading.update("\nNo findings recorded. Check module statuses and coverage above.")
+            heading.update("No findings recorded. Check module statuses and coverage above.")
         elif not self.matches:
-            heading.update("\nNo findings match the search. Press / to change it or C to clear it.")
+            heading.update("No findings match the search. Press / to change it or C to clear it.")
         else:
             last = start + len(self.findings)
             suffix = f" · search: {clean(self.search_query)}" if self.search_query else ""
             heading.update(
-                f"\nFINDINGS · {start + 1}–{last} of {len(self.matches)}"
+                f"FINDINGS · {start + 1}–{last} of {len(self.matches)}"
                 f" (total: {self.finding_count}){suffix}"
             )
         listing.display = bool(self.findings)
@@ -437,7 +446,7 @@ class ResultsScreen(Screen[None]):
             listing.index = 0
             listing.focus()
         else:
-            self.query_one("#results-content", VerticalScroll).focus()
+            self.query_one("#results-context", VerticalScroll).focus()
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -531,7 +540,7 @@ class ResultsScreen(Screen[None]):
             if self.findings:
                 self.query_one("#findings-list", ListView).focus()
             else:
-                self.query_one("#results-content", VerticalScroll).focus()
+                self.query_one("#results-context", VerticalScroll).focus()
             self.refresh_bindings()
         else:
             self.app.pop_screen()

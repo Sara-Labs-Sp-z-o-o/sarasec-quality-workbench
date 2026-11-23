@@ -3,9 +3,10 @@
 import sqlite3
 from pathlib import Path
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Label, ListItem, ListView, Select, Static
 
@@ -31,24 +32,63 @@ class HelpScreen(ModalScreen[None]):
     BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("question_mark", "dismiss", "Close")]
     CSS = """
     HelpScreen { align: center middle; }
-    #help { width: 64; height: auto; max-width: 100%; padding: 1 2;
+    #help { width: 72; height: auto; max-width: 100%; max-height: 90%; padding: 1 2;
             border: solid $accent; background: $surface; }
+    #help Static { height: auto; }
+    #help .help-section { margin: 1 0 0; }
     """
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="help"):
-            yield Static("Help", classes="heading")
-            yield Static(
-                "Tab: move focus  |  Arrows: navigate  |  Enter: select\n"
-                "M: modules  |  P: preview plan  |  R: run selected target  |  H: history\n"
-                "Ctrl+P: command palette  |  ?: help  |  Esc: back  |  Q: quit\n\n"
-                "Register targets with sarasec targets add <manifest>. "
-                "Profile selection does not run or save a scan.\n\n"
-                "PostHog: sarasec signals posthog fetches sanitized snapshots. "
-                "The signals.posthog scan reads them offline in advisory mode."
-                "\n\nLocal AI: sarasec assist review previews diagnostic metadata. "
-                "--send explicitly requests local advice; receipt ingestion stays advisory."
+        with VerticalScroll(id="help"):
+            yield Static(Text("Help", style="bold"))
+            yield self._shortcuts(
+                "Navigation",
+                (
+                    ("↑ / ↓", "Move through controls or list items"),
+                    ("Tab", "Next control (Shift+Tab goes back)"),
+                    ("Enter", "Open, edit, select, or activate the focused control"),
+                    ("Esc / ?", "Close Help; Esc goes back on other screens"),
+                    ("Ctrl+P", "Command palette"),
+                ),
             )
+            yield self._shortcuts(
+                "Targets",
+                (
+                    ("M / P", "Modules / plan preview"),
+                    ("R / H", "Run selected target / run history"),
+                    ("Q", "Quit"),
+                ),
+            )
+            yield self._shortcuts(
+                "Results",
+                (
+                    ("/", "Search findings"),
+                    ("C", "Clear findings search"),
+                    ("[ / ]", "Previous / next page"),
+                    ("E", "Export the stored run"),
+                ),
+            )
+            yield Static(
+                Text("CLI and advisory integrations", style="bold cyan"), classes="help-section"
+            )
+            yield Static(
+                "Register a target: sarasec targets add <manifest>\n"
+                "PostHog: sarasec signals posthog fetches sanitized snapshots for offline advice.\n"
+                "Local AI: sarasec assist review previews diagnostic metadata. Use --send "
+                "to request local advice. Receipts stay advisory.",
+                markup=False,
+            )
+
+    @staticmethod
+    def _shortcuts(title: str, rows: tuple[tuple[str, str], ...]) -> Static:
+        content = Text(title, style="bold cyan")
+        for key, action in rows:
+            content.append(f"\n{key:<9}", style="bold")
+            content.append(action)
+        return Static(content, classes="help-section")
+
+    def on_mount(self) -> None:
+        self.query_one("#help", VerticalScroll).focus()
 
 
 class WorkbenchApp(App[None]):
