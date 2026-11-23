@@ -29,7 +29,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import IO, Any, NamedTuple, NoReturn
 from xml.parsers import expat
 
@@ -760,6 +760,13 @@ def locate(raw: str, root: str) -> str | None:
         return None
     if not absolute:
         return "/".join(parts)[:MAX_PATH]
+    # The host supplies this prefix for staged Windows runs. It is only used
+    # for lexical mapping. Filesystem checks below still use the staged root.
+    if original := os.environ.get("SARASEC_ORIGINAL_CHECKOUT"):
+        path, original_root = PureWindowsPath(text), PureWindowsPath(original)
+        if path.is_absolute() and path.is_relative_to(original_root):
+            relative = path.relative_to(original_root)
+            return relative.as_posix()[:MAX_PATH] if relative.parts else None
     for base_root in {root, os.path.realpath(root)}:
         base = [p for p in base_root.replace("\\", "/").split("/") if p]
         if base and _DRIVE.match(base[0]):

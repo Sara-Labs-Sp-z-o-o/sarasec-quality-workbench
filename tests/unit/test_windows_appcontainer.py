@@ -169,3 +169,47 @@ def test_appcontainer_refuses_a_bundled_check_outside_the_windows_allowlist(tmp_
 
     assert result.status is ModuleStatus.ERROR
     assert "cannot confine the command on native Windows" in (result.reason or "")
+
+
+def test_staged_windows_coverage_keeps_original_absolute_paths_distinct(tmp_path: Path) -> None:
+    checkout = tmp_path / "repo"
+    missed = checkout / "src" / "payment.py"
+    covered = checkout / "repo" / "src" / "payment.py"
+    for path in (missed, covered):
+        path.parent.mkdir(parents=True)
+        path.write_text("pass\n")
+    (checkout / "coverage.json").write_text(
+        json.dumps(
+            {
+                "meta": {},
+                "files": {
+                    str(missed): {"executed_lines": [], "missing_lines": [1]},
+                    str(covered): {"executed_lines": [1], "missing_lines": []},
+                },
+            }
+        )
+    )
+
+    result = module_of(
+        run_key(
+            tmp_path,
+            checkout,
+            "quality.coverage",
+            {
+                "reports": ["coverage.json"],
+                "min_line_percent": 75,
+                "critical_paths": ["src/payment.py", "repo/src/payment.py"],
+                "min_critical_percent": 75,
+            },
+            sandbox=True,
+        )
+    )
+
+    assert result.coverage is not None and result.coverage.analyzed == 2, result
+    assert "50.0% (1/2)" in (result.coverage.detail or "")
+    findings = {finding.rule_id: finding.message for finding in result.findings}
+    assert set(findings) == {"coverage.below-threshold", "coverage.critical-below-threshold"}
+    assert (
+        "critical path src/payment.py line coverage 0.0%"
+        in (findings["coverage.critical-below-threshold"])
+    )

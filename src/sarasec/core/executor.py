@@ -622,6 +622,7 @@ def run_command(
             argv = [*wrapper, *command]
         profile: AppContainer | None = None
         if bundle is not None:
+            original_checkout = cwd
             try:
                 local_appdata = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
                 if local_appdata.is_relative_to(cwd):
@@ -652,7 +653,13 @@ def run_command(
                 raise ExecError(f"cannot prepare native Windows bundle sandbox: {exc}") from exc
             env = build_env(spec, policy, profile.workspace)
             runtime = Path(argv[0]).parent
-            env.update({"PATH": str(runtime), "LOCALAPPDATA": str(local_appdata)})
+            env.update(
+                {
+                    "PATH": str(runtime),
+                    "LOCALAPPDATA": str(local_appdata),
+                    "SARASEC_ORIGINAL_CHECKOUT": str(original_checkout),
+                }
+            )
             if ruff is not None:
                 env["SARASEC_WINDOWS_RUFF"] = str(runtime / "ruff.exe")
         else:
