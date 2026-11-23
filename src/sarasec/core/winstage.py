@@ -1,4 +1,4 @@
-"""Read-only inputs for the offline Windows Ruff runner."""
+"""Read-only inputs for the offline Windows bundle runner."""
 
 from __future__ import annotations
 
@@ -8,11 +8,21 @@ import stat
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
 from sarasec.core.snapshot import DEFAULT_IGNORE, MAX_FILES, MAX_HASHED_TOTAL
 from sarasec.core.winappcontainer import AppContainer
+
+
+@dataclass(frozen=True)
+class WindowsBundleCheck:
+    """Host-selected entry point from a verified first-party package."""
+
+    package: Path
+    script: Path
+    needs_ruff: bool
 
 
 def outside_ruff_config(checkout: Path) -> str | None:
@@ -336,10 +346,10 @@ else:
         raise OSError("Windows staging requires Windows")
 
 
-def stage_ruff(
+def stage_bundle_check(
     checkout: Path,
-    package: Path,
-    ruff: Path,
+    bundle: WindowsBundleCheck,
+    ruff: Path | None,
     destination: Path,
     profile: AppContainer,
     check: Callable[[], None],
@@ -367,16 +377,17 @@ def stage_ruff(
                 ignore=shutil.ignore_patterns("site-packages", "__pycache__"),
                 copy_function=copy_file,
             )
-    copy_file(ruff, runtime / "ruff.exe")
+    if ruff is not None:
+        copy_file(ruff, runtime / "ruff.exe")
 
     # The adapter already copied and verified the digest of this private package.
     staged_package = destination / "package"
-    shutil.copytree(package, staged_package, copy_function=copy_file)
+    shutil.copytree(bundle.package, staged_package, copy_function=copy_file)
     return target, [
         str(runtime / "python.exe"),
         "-E",
         "-s",
         "-S",
         "-B",
-        str(staged_package / "ruff_check.py"),
+        str(staged_package / bundle.script),
     ]

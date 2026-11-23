@@ -1,16 +1,18 @@
 # Scanning from a Windows workstation
 
-Native Windows supports the default bundle's offline `quality.ruff` check. Use
-an x64 Windows installation with NTFS, a standalone CPython installation
-(3.12–3.14) and `ruff.exe` on the trusted search path. Windows Server 2025 is
+Native Windows supports the default bundle's offline `quality.ruff`,
+`quality.typescript`, `quality.eslint`, `quality.tests`, and `quality.coverage`
+checks. The last four read existing CI reports. Use an x64 Windows installation
+with NTFS and a standalone CPython installation (3.12–3.14). Ruff also needs
+`ruff.exe` on the trusted search path. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
 support. The target must resolve to a local fixed drive and its staged tree
 must contain ordinary files and directories. Nested links, junctions and
 hard-linked files are refused.
 
-Register the default bundle and select a profile containing just `quality.ruff`.
-The runner copies the checkout, the verified plugin and the installed Python
-and Ruff runtime into read-only staging. The AppContainer has private scratch
+Register the default bundle and select a profile with the supported checks.
+The runner copies the checkout, the verified plugin, Python and any required
+Ruff executable into read-only staging. The AppContainer has private scratch
 space and the read-only `registryRead` capability. It has no network capabilities.
 Ruff reports incomplete when it finds a candidate configuration in a checkout
 ancestor or user configuration directory. Put the checkout in a directory tree

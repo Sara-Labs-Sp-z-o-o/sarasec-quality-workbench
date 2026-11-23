@@ -436,3 +436,30 @@ def test_bundle_declares_every_quality_alias(tmp_path: Path) -> None:
     registry = registry_with_bundle(tmp_path)
     for key in ("ruff", "mypy", "typescript", "eslint", "tests", "coverage"):
         assert registry.alias_owner(f"quality.{key}") == f"{PLUGIN_ID}/{key}"
+
+
+def test_staged_coverage_uses_the_original_windows_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("src/payment.py", "repo/src/payment.py"):
+        source = tmp_path / name
+        source.parent.mkdir(parents=True)
+        source.write_text("pass\n")
+    monkeypatch.setenv("SARASEC_ORIGINAL_CHECKOUT", r"C:\work\repo")
+    report = art(
+        json.dumps(
+            {
+                "meta": {},
+                "files": {
+                    r"c:\WORK\REPO\src\payment.py": {"executed_lines": [], "missing_lines": [1]},
+                    r"C:\work\repo\repo\src\payment.py": {
+                        "executed_lines": [1],
+                        "missing_lines": [],
+                    },
+                },
+            }
+        ),
+        "coverage.json",
+    )
+    lines, _ = coverage_check.parse_report(report, str(tmp_path))
+    assert lines == {"src/payment.py": {1: False}, "repo/src/payment.py": {1: True}}

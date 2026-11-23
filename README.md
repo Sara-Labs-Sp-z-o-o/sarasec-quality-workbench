@@ -22,7 +22,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 - Preview and exchange bounded run summaries with an optional authenticated coordinator. See the [coordinator guide](docs/REMOTE_COORDINATOR.md).
 - Use the terminal interface to select a target, preview a plan, edit session-only module drafts and launch a local run.
 
-A missing or unavailable check is reported as incomplete, not passed. Scanner commands require a supported OS sandbox; execution is refused when one is unavailable, including unsupported checks on Windows. See the [bundle guide](docs/DEFAULT_BUNDLE.md), [Windows scanning guide](docs/WINDOWS_SCANS.md), and [known limitations](CONTRIBUTING.md#known-limitations-and-test-gaps).
+A missing or unavailable check is reported as incomplete, not passed. Scanner commands require a supported OS sandbox; execution is refused when one is unavailable, including checks outside the supported offline bundle subset on Windows. See the [bundle guide](docs/DEFAULT_BUNDLE.md), [Windows scanning guide](docs/WINDOWS_SCANS.md), and [known limitations](CONTRIBUTING.md#known-limitations-and-test-gaps).
 
 ## Getting started
 

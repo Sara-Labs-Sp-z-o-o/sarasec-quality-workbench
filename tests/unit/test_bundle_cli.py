@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -119,7 +120,12 @@ plugin_checks:
 """
 
 
-@needs_sandbox
+@pytest.mark.skipif(
+    not (
+        os.environ.get("SARASEC_WINDOWS_PROBE") if sys.platform == "win32" else sandbox_available()
+    ),
+    reason="requires a working OS sandbox or the Windows CI fixture",
+)
 def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "reports").mkdir(parents=True)
