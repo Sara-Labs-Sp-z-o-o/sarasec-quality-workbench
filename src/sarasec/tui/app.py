@@ -35,7 +35,7 @@ class HelpScreen(ModalScreen[None]):
     #help { width: 72; height: auto; max-width: 100%; max-height: 90%; padding: 1 2;
             border: solid $accent; background: $surface; }
     #help Static { height: auto; }
-    #help .help-section { margin: 1 0 0; }
+    #help .help-section { margin: 1 0 0 0; }
     """
 
     def compose(self) -> ComposeResult:

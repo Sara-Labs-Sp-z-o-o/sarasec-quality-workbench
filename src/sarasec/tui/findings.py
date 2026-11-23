@@ -296,7 +296,7 @@ class ResultsScreen(Screen[None]):
     #results-context { height: auto; max-height: 35%; }
     #findings-pane { height: 1fr; }
     #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
-    #findings-list { height: 1fr; min-height: 1; }
+    #findings-list { height: 1fr; min-height: 5; }
     #findings-search { height: 3; }
     #findings-columns { height: auto; }
     #findings-list ListItem { padding: 0; }
