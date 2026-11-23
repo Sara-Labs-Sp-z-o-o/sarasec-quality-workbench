@@ -40,7 +40,7 @@ from sarasec.core.executor import CommandSpec, ExecStatus, require_platform_sand
 from sarasec.core.netgrant import GRANT_VARIABLE, NetworkGrant, network_grant
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
-from sarasec.core.winstage import WindowsBundleCheck
+from sarasec.core.winstage import WindowsBundleCheck, outside_ruff_config
 from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import CheckKind
@@ -195,6 +195,8 @@ class PluginCheckAdapter:
                     for item in load_lock()
                 )
             ):
+                if check.id == "ruff" and (problem := outside_ruff_config(ctx.repo_path)):
+                    return AdapterResult(incomplete_reason=problem)
                 windows_check = WindowsBundleCheck(
                     root, script.relative_to(root), check.id == "ruff"
                 )
