@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from sarasec.core.snapshot import SnapshotError, snapshot_tree
+from sarasec.core.winstage import copy_checkout
 from sarasec.plugins.package import PackageError, copy_package, package_digest
 
 
@@ -217,3 +218,18 @@ def test_windows_walks_refuse_a_junction_inside_the_tree(tmp_path: Path) -> None
             package_digest(root)
         with pytest.raises(PackageError, match="Windows reparse point: src/junction"):
             copy_package(root, tmp_path / "stage")
+
+        with pytest.raises(OSError, match="cannot stage Windows reparse point"):
+            copy_checkout(root.resolve(), tmp_path / "staged-checkout", lambda: None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows checkout staging")
+def test_windows_checkout_staging_refuses_a_hard_link(tmp_path: Path) -> None:
+    root = make(tmp_path)
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"outside the checkout")
+    os.link(source, root / "src" / "alias.txt")
+    staged = tmp_path / "staged-checkout"
+    with pytest.raises(OSError, match="cannot stage a hard-linked file"):
+        copy_checkout(root.resolve(), staged, lambda: None)
+    assert not (staged / "src" / "alias.txt").exists()

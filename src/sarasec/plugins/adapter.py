@@ -24,6 +24,7 @@ import dataclasses
 import json
 import shutil
 import stat
+import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -31,6 +32,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from sarasec.bundle import load_lock
 from sarasec.config.loader import canonical_json
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
@@ -177,14 +179,25 @@ class PluginCheckAdapter:
                 return _failure("entrypoint script is missing or outside the package")
             if not stat.S_ISREG(mode):
                 return _failure("entrypoint script is not a regular file")
-            return self._execute(ctx, script)
+            windows_package = None
+            if sys.platform == "win32" and ctx.policy.sandbox and check.id == "ruff":
+                if any(
+                    item.directory == "quality"
+                    and item.plugin_id == plugin.plugin_id
+                    and item.digest == current
+                    for item in load_lock()
+                ):
+                    windows_package = root
+            return self._execute(ctx, script, windows_package)
 
-    def _execute(self, ctx: AdapterContext, script: Path) -> AdapterResult:
+    def _execute(
+        self, ctx: AdapterContext, script: Path, windows_package: Path | None
+    ) -> AdapterResult:
         check = self.registered.check
         entry = check.entrypoint
         assert entry is not None
 
-        require_platform_sandbox(ctx.policy)
+        require_platform_sandbox(ctx.policy, windows_ruff=windows_package is not None)
         for tool in check.tools:
             if shutil.which(tool.name, path=ctx.policy.search_path) is None:
                 return AdapterResult(
@@ -209,6 +222,7 @@ class PluginCheckAdapter:
             cpu_seconds=check.resources.cpu_seconds,
             egress=self.grant,  # only with a manifest grant; see core.netgrant and core.egress
             extra_env=env,
+            windows_ruff_package=windows_package,
         )
         result = run_command(spec, policy, ctx.cancel)
         if result.status is ExecStatus.CANCELLED:

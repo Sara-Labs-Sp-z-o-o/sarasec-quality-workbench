@@ -15,7 +15,7 @@
 
 static BOOL denied(const wchar_t *path, DWORD access, DWORD disposition)
 {
-    HANDLE file = CreateFileW(path, access, 0, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE file = CreateFileW(path, access, 0, NULL, disposition, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (file == INVALID_HANDLE_VALUE) {
         return GetLastError() == ERROR_ACCESS_DENIED;
     }
@@ -118,8 +118,8 @@ int wmain(int argc, const wchar_t *argv[])
     if (argc == 2) {
         return check_network(argv[1], FALSE);
     }
-    CHECK(argc == 7 || argc == 8);
-    if (check_token(argv[7]) != 0) {
+    CHECK(argc == 8 || argc == 9);
+    if (check_token(argv[8]) != 0) {
         return 1;
     }
 
@@ -133,6 +133,10 @@ int wmain(int argc, const wchar_t *argv[])
     CHECK(ReadFile(file, &byte, 1, &size, NULL) && size == 1 && byte == 'i');
     CloseHandle(file);
     CHECK(denied(argv[1], GENERIC_WRITE, OPEN_EXISTING));
+    CHECK(denied(argv[1], WRITE_DAC, OPEN_EXISTING));
+    CHECK(denied(argv[1], DELETE, OPEN_EXISTING));
+    CHECK(denied(argv[7], FILE_DELETE_CHILD, OPEN_EXISTING));
+    CHECK(denied(argv[7], WRITE_DAC, OPEN_EXISTING));
     CHECK(denied(argv[2], GENERIC_WRITE, CREATE_NEW));
     CHECK(denied(argv[3], GENERIC_READ, OPEN_EXISTING));
     CHECK(denied(argv[3], GENERIC_WRITE, OPEN_EXISTING));

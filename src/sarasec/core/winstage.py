@@ -1,0 +1,358 @@
+"""Read-only inputs for the offline Windows Ruff runner."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from typing import IO
+
+from sarasec.core.snapshot import DEFAULT_IGNORE, MAX_FILES, MAX_HASHED_TOTAL
+from sarasec.core.winappcontainer import AppContainer
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    _advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    _kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _kernel.CreateFileW.restype = wintypes.HANDLE
+    _kernel.GetFileType.argtypes = [wintypes.HANDLE]
+    _kernel.GetFileType.restype = wintypes.DWORD
+    _kernel.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    _kernel.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    _kernel.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+    _kernel.GetDriveTypeW.restype = wintypes.UINT
+    _kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel.LocalFree.argtypes = [wintypes.LPVOID]
+    _kernel.LocalFree.restype = wintypes.LPVOID
+    _advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPVOID),
+        wintypes.LPVOID,
+    ]
+    _advapi.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPVOID]
+
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+    _FILE_SHARE_READ = 1
+    _OPEN_EXISTING = 3
+    _BACKUP_SEMANTICS = 0x02000000
+    _OPEN_REPARSE_POINT = 0x00200000
+    _FILE_ATTRIBUTE_TAG_INFO = 9
+    _FILE_TYPE_DISK = 1
+    _DRIVE_FIXED = 3
+    _GENERIC_READ = 0x80000000
+    _FILE_LIST_DIRECTORY = 1
+    _FILE_READ_ATTRIBUTES = 0x80
+    _DIRECTORY_ACCESS = _FILE_LIST_DIRECTORY | _FILE_READ_ATTRIBUTES
+    _PROTECTED_DACL = 0x80000004
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.USHORT),
+            ("maximum_length", wintypes.USHORT),
+            ("buffer", wintypes.LPWSTR),
+        ]
+
+    class _ObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.ULONG),
+            ("root", wintypes.HANDLE),
+            ("name", ctypes.POINTER(_UnicodeString)),
+            ("attributes", wintypes.ULONG),
+            ("descriptor", wintypes.LPVOID),
+            ("quality_of_service", wintypes.LPVOID),
+        ]
+
+    class _IoStatus(ctypes.Structure):
+        _fields_ = [("status", wintypes.LPVOID), ("information", ctypes.c_size_t)]
+
+    class _DirectoryEntry(ctypes.Structure):
+        _fields_ = [
+            ("next_entry", wintypes.DWORD),
+            ("index", wintypes.DWORD),
+            ("times_and_sizes", ctypes.c_int64 * 6),
+            ("attributes", wintypes.DWORD),
+            ("name_length", wintypes.DWORD),
+            ("ea_size", wintypes.DWORD),
+            ("short_name_length", ctypes.c_byte),
+            ("short_name", wintypes.WCHAR * 12),
+            ("file_id", ctypes.c_int64),
+            ("name", wintypes.WCHAR * 1),
+        ]
+
+    _nt = ctypes.WinDLL("ntdll")
+    _nt.NtOpenFile.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.ULONG,
+        ctypes.POINTER(_ObjectAttributes),
+        ctypes.POINTER(_IoStatus),
+        wintypes.ULONG,
+        wintypes.ULONG,
+    ]
+    _nt.NtOpenFile.restype = ctypes.c_long
+    _nt.RtlNtStatusToDosError.argtypes = [ctypes.c_long]
+    _nt.RtlNtStatusToDosError.restype = wintypes.ULONG
+    _SYNCHRONIZE = 0x00100000
+    _SYNCHRONOUS_IO_NONALERT = 0x20
+    _NON_DIRECTORY_FILE = 0x40
+    _DONT_REPARSE = 0x1000
+    _FILE_ID_BOTH_DIRECTORY_INFO = 10
+    _ERROR_NO_MORE_FILES = 18
+
+    def _validate(handle: int, path: Path, directory: bool) -> None:
+        info = (wintypes.DWORD * 2)()
+        if not _kernel.GetFileInformationByHandleEx(
+            handle, _FILE_ATTRIBUTE_TAG_INFO, info, ctypes.sizeof(info)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        attributes = info[0]
+        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(f"cannot stage Windows reparse point: {path}")
+        if (
+            _kernel.GetFileType(handle) != _FILE_TYPE_DISK
+            or bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY) != directory
+        ):
+            raise OSError(f"unexpected Windows input type: {path}")
+
+    @contextmanager
+    def _volume(path: Path) -> Iterator[int]:
+        handle = _kernel.CreateFileW(
+            str(path),
+            _DIRECTORY_ACCESS,
+            _FILE_SHARE_READ,
+            None,
+            _OPEN_EXISTING,
+            _BACKUP_SEMANTICS | _OPEN_REPARSE_POINT,
+            None,
+        )
+        if handle is None or handle == _INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            _validate(handle, path, directory=True)
+            yield handle
+        finally:
+            _kernel.CloseHandle(handle)
+
+    def _open_child(parent: int, path: Path, *, directory: bool) -> int:
+        name = ctypes.create_unicode_buffer(path.name)
+        length = len(path.name.encode("utf-16-le", errors="surrogatepass"))
+        native_name = _UnicodeString(length, length + 2, ctypes.cast(name, wintypes.LPWSTR))
+        attributes = _ObjectAttributes(
+            ctypes.sizeof(_ObjectAttributes),
+            parent,
+            ctypes.pointer(native_name),
+            _DONT_REPARSE,
+            None,
+            None,
+        )
+        handle = wintypes.HANDLE()
+        status = _nt.NtOpenFile(
+            ctypes.byref(handle),
+            _SYNCHRONIZE | (_DIRECTORY_ACCESS if directory else _GENERIC_READ),
+            ctypes.byref(attributes),
+            ctypes.byref(_IoStatus()),
+            _FILE_SHARE_READ,
+            _SYNCHRONOUS_IO_NONALERT
+            | _OPEN_REPARSE_POINT
+            | (0 if directory else _NON_DIRECTORY_FILE),
+        )
+        if status < 0:
+            error = ctypes.WinError(_nt.RtlNtStatusToDosError(status))
+            raise OSError(f"cannot open Windows input {path}: {error}") from error
+        if handle.value is None:
+            raise OSError(f"missing Windows input handle: {path}")
+        try:
+            _validate(handle.value, path, directory)
+            return handle.value
+        except BaseException:
+            _kernel.CloseHandle(handle)
+            raise
+
+    @contextmanager
+    def _directory(parent: int, path: Path) -> Iterator[int]:
+        handle = _open_child(parent, path, directory=True)
+        try:
+            yield handle
+        finally:
+            _kernel.CloseHandle(handle)
+
+    def _file(parent: int, path: Path) -> IO[bytes]:
+        handle = _open_child(parent, path, directory=False)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            _kernel.CloseHandle(handle)
+            raise
+        try:
+            return os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _entries(handle: int) -> Iterator[tuple[str, int]]:
+        # The API resumes enumeration on this handle and returns aligned variable-size entries.
+        buffer = (ctypes.c_uint64 * 8192)()
+        base = ctypes.addressof(buffer)
+        size = ctypes.sizeof(buffer)
+        header_size = _DirectoryEntry.name.offset
+        while _kernel.GetFileInformationByHandleEx(
+            handle, _FILE_ID_BOTH_DIRECTORY_INFO, buffer, size
+        ):
+            offset = 0
+            while True:
+                entry = _DirectoryEntry.from_address(base + offset)
+                end = entry.next_entry or size - offset
+                if (
+                    entry.name_length % 2
+                    or header_size + entry.name_length > end
+                    or offset + end > size
+                ):
+                    raise OSError("invalid Windows directory entry")
+                name = ctypes.wstring_at(base + offset + header_size, entry.name_length // 2)
+                if name not in (".", ".."):
+                    yield name, entry.attributes
+                if not entry.next_entry:
+                    break
+                offset += end
+                if offset % 8 or offset + ctypes.sizeof(_DirectoryEntry) > size:
+                    raise OSError("invalid Windows directory entry offset")
+        if ctypes.get_last_error() != _ERROR_NO_MORE_FILES:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def seal_inputs(path: Path, profile: AppContainer) -> None:
+        # Protect the staging ACL from host TEMP inheritance. The profile gets read/execute
+        # and the explicit owner-rights ACE controls the owner's implicit ACL rights.
+        sddl = f"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;GRGX;;;{profile.sid_text})"
+        descriptor = wintypes.LPVOID()
+        if not _advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(descriptor), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not _advapi.SetFileSecurityW(str(path), _PROTECTED_DACL, descriptor):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            _kernel.LocalFree(descriptor)
+
+    def copy_checkout(source: Path, destination: Path, check: Callable[[], None]) -> None:
+        """Copy a local tree without following links or reopening verified file paths."""
+        if len(source.anchor) != 3 or _kernel.GetDriveTypeW(source.anchor) != _DRIVE_FIXED:
+            raise OSError("Windows staging requires a checkout on a local fixed drive")
+        entries = 0
+        total = 0
+
+        def walk(handle: int, current: Path, output: Path, depth: int) -> None:
+            nonlocal entries, total
+            if depth > 128:
+                raise OSError("Windows checkout exceeds 128 directory levels")
+            output.mkdir()
+            for name, attributes in _entries(handle):
+                check()
+                if depth == 0 and name in DEFAULT_IGNORE:
+                    continue
+                entries += 1
+                if entries > MAX_FILES:
+                    raise OSError(f"Windows checkout exceeds {MAX_FILES} entries")
+                path = current / name
+                dest = output / name
+                if not name or any(c in name for c in "\\/:\0"):
+                    raise OSError("invalid Windows path component")
+                if path.is_reserved() or name.endswith((" ", ".")):
+                    raise OSError(f"cannot stage ambiguous Windows path: {path}")
+                if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise OSError(f"cannot stage Windows reparse point: {path}")
+                if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
+                    with _directory(handle, path) as subdir:
+                        walk(subdir, path, dest, depth + 1)
+                    continue
+                with _file(handle, path) as inp:
+                    if os.fstat(inp.fileno()).st_nlink > 1:
+                        raise OSError(f"cannot stage a hard-linked file: {path}")
+                    with dest.open("xb") as out:
+                        while data := inp.read(1024 * 1024):
+                            check()
+                            total += len(data)
+                            if total > MAX_HASHED_TOTAL:
+                                raise OSError("Windows checkout exceeds the staging byte limit")
+                            out.write(data)
+
+        # Every component after the fixed volume root is opened relative to an existing
+        # directory handle. Enumeration and reads use handles even if a path changes.
+        with ExitStack() as ancestors:
+            current = Path(source.anchor)
+            handle = ancestors.enter_context(_volume(current))
+            for component in source.parts[1:]:
+                current /= component
+                handle = ancestors.enter_context(_directory(handle, current))
+            walk(handle, source, destination, 0)
+
+
+else:
+
+    def seal_inputs(path: Path, profile: AppContainer) -> None:
+        raise OSError("Windows staging requires Windows")
+
+    def copy_checkout(source: Path, destination: Path, check: Callable[[], None]) -> None:
+        raise OSError("Windows staging requires Windows")
+
+
+def stage_ruff(
+    checkout: Path,
+    package: Path,
+    ruff: Path,
+    destination: Path,
+    profile: AppContainer,
+    check: Callable[[], None],
+) -> tuple[Path, list[str]]:
+    destination.mkdir()
+    seal_inputs(destination, profile)
+    target = destination / "checkout"
+    copy_checkout(checkout, target, check)
+
+    runtime = destination / "runtime"
+    runtime.mkdir()
+    base = Path(sys.base_prefix)
+    for path in sorted(base.glob("*.dll")):
+        shutil.copyfile(path, runtime / path.name)
+    shutil.copyfile(base / "python.exe", runtime / "python.exe")
+    for directory in ("DLLs", "Lib"):
+        if (base / directory).is_dir():
+            shutil.copytree(
+                base / directory,
+                runtime / directory,
+                ignore=shutil.ignore_patterns("site-packages", "__pycache__"),
+            )
+    shutil.copyfile(ruff, runtime / "ruff.exe")
+
+    # The adapter already copied and verified the digest of this private package.
+    staged_package = destination / "package"
+    shutil.copytree(package, staged_package)
+    return target, [
+        str(runtime / "python.exe"),
+        "-E",
+        "-s",
+        "-S",
+        "-B",
+        str(staged_package / "ruff_check.py"),
+    ]
