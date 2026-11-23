@@ -50,7 +50,7 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         assert app.active_bindings["enter"].binding.description == "Open run"
         await pilot.press("h")
         assert app.screen is history
-        assert not app.active_bindings["h"].binding.show
+        assert "h" not in app.active_bindings
         await pilot.press("enter")
         assert isinstance(app.screen, ResultsScreen)
         summary = str(app.screen.query_one("#results-summary", Static).render())
@@ -566,6 +566,22 @@ def test_report_preview_neutralizes_controls_and_caps_display() -> None:
     assert screen.body.startswith("first\n�[2J")
     assert len(screen.body) == PREVIEW_LIMIT
     assert "Save writes the full report" in screen.title_text
+
+
+def test_export_preview_modes_and_suggested_filenames() -> None:
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import DEFAULT_FILENAMES, ReportPreviewScreen
+
+    for fmt in (ExportFormat.MARKDOWN, ExportFormat.SUMMARY):
+        preview = ReportPreviewScreen(fmt, "# Heading")
+        assert preview.rendered
+        assert preview.check_action("toggle_view", ())
+        assert DEFAULT_FILENAMES[fmt].endswith(".md")
+    for fmt in (ExportFormat.JSON, ExportFormat.AGENT_JSON, ExportFormat.SARIF):
+        preview = ReportPreviewScreen(fmt, '{"key": "value"}')
+        assert not preview.rendered
+        assert not preview.check_action("toggle_view", ())
+        assert DEFAULT_FILENAMES[fmt].endswith((".json", ".sarif"))
 
 
 async def test_export_form_arrows_move_focus_and_enter_opens_format(tmp_path: Path) -> None:

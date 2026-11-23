@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from pygments import token  # type: ignore[import-untyped]
+from pygments.style import Style as PygmentsStyle  # type: ignore[import-untyped]
+from rich.syntax import PygmentsSyntaxTheme, Syntax
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
+from textual.widgets import Button, Footer, Header, Input, Label, Markdown, Select, Static
 
 from sarasec.core.text import safe_text
 from sarasec.findings.export import ExportError, ExportFormat, export
@@ -25,6 +28,29 @@ FORMATS = (
     ("SARIF", ExportFormat.SARIF),
     ("CI summary", ExportFormat.SUMMARY),
 )
+
+MARKDOWN_FORMATS = {ExportFormat.MARKDOWN, ExportFormat.SUMMARY}
+DEFAULT_FILENAMES = {
+    ExportFormat.MARKDOWN: "sarasec-report.md",
+    ExportFormat.SUMMARY: "sarasec-ci-summary.md",
+    ExportFormat.AGENT_JSON: "sarasec-agent-brief.json",
+    ExportFormat.JSON: "sarasec-run.json",
+    ExportFormat.SARIF: "sarasec-report.sarif",
+}
+
+
+class VSCodeDark(PygmentsStyle):  # type: ignore[misc]
+    """Familiar VS Code Dark+ colors for JSON tokens."""
+
+    background_color = "#1e1e1e"
+    styles = {
+        token.Text: "#d4d4d4",
+        token.Punctuation: "#d4d4d4",
+        token.Name.Tag: "#9cdcfe",
+        token.String: "#ce9178",
+        token.Number: "#b5cea8",
+        token.Keyword: "#569cd6",
+    }
 
 
 def _write_report(record: RunRecord, fmt: ExportFormat, destination: Path) -> None:
@@ -56,6 +82,9 @@ class ExportScreen(Screen[None]):
         self.record = record
         self.busy = False
         evaluated = record.verdict is not None
+        self.default_filename = DEFAULT_FILENAMES[
+            ExportFormat.MARKDOWN if evaluated else ExportFormat.JSON
+        ]
         self.format_select = Select(
             FORMATS if evaluated else (FORMATS[2],),
             value=ExportFormat.MARKDOWN if evaluated else ExportFormat.JSON,
@@ -75,11 +104,11 @@ class ExportScreen(Screen[None]):
             yield self.format_select
             if self.record.verdict is None:
                 yield Static("Policy was not evaluated. Only the full JSON record is available.")
-            yield Label("Destination file")
-            yield Input(placeholder="Use an existing report folder", id="export-path")
+            yield Label("Destination file or existing folder")
+            yield Input(value=self.default_filename, id="export-path")
             yield Static(
                 "Relative paths start from the directory where you launched SaraSec. "
-                "Existing files are never overwritten.",
+                "A folder uses the suggested filename. Existing files are never overwritten.",
                 id="export-help",
             )
             with Horizontal(id="export-actions"):
@@ -109,6 +138,15 @@ class ExportScreen(Screen[None]):
         if event.input.id == "export-path":
             event.stop()
             self.focus_next()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select is not self.format_select or not isinstance(event.value, ExportFormat):
+            return
+        field = self.query_one("#export-path", Input)
+        new_default = DEFAULT_FILENAMES[event.value]
+        if field.value == self.default_filename:
+            field.value = new_default
+        self.default_filename = new_default
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if self.busy:
@@ -152,6 +190,8 @@ class ExportScreen(Screen[None]):
         self.refresh_bindings()
         try:
             destination = Path(field.value.strip()).expanduser().absolute()
+            if destination.is_dir():
+                destination = destination / DEFAULT_FILENAMES[fmt]
             await asyncio.to_thread(_write_report, self.record, fmt, destination)
         except FileExistsError:
             status.update("That destination already exists. Choose a different file.")
@@ -172,14 +212,16 @@ class ExportScreen(Screen[None]):
 class ReportPreviewScreen(Screen[None]):
     """Read the selected export as text without choosing a file."""
 
-    BINDINGS = [Binding("escape", "back", "Back")]
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("v", "toggle_view", "Source / rendered")]
     CSS = """
     #report-preview { height: 1fr; padding: 0 1; }
-    #report-preview-title, #report-preview-body { height: auto; }
+    #report-preview-title, #report-preview-body, #report-preview-markdown { height: auto; }
     """
 
     def __init__(self, fmt: ExportFormat, content: str) -> None:
         super().__init__()
+        self.fmt = fmt
+        self.rendered = fmt in MARKDOWN_FORMATS
         self.title_text = f"REPORT PREVIEW · {fmt.value}"
         if len(content) > PREVIEW_LIMIT:
             self.title_text += " · shortened for display; Save writes the full report"
@@ -188,12 +230,36 @@ class ReportPreviewScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="report-preview"):
-            yield Static(self.title_text, id="report-preview-title", markup=False)
-            yield Static(self.body, id="report-preview-body", markup=False)
+            title = self.title_text + (" · rendered" if self.rendered else "")
+            yield Static(title, id="report-preview-title", markup=False)
+            if self.fmt in MARKDOWN_FORMATS:
+                yield Static(self.body, id="report-preview-body", markup=False)
+                yield Markdown(self.body, id="report-preview-markdown", open_links=False)
+            else:
+                yield Static(
+                    Syntax(
+                        self.body, "json", theme=PygmentsSyntaxTheme(VSCodeDark), word_wrap=True
+                    ),
+                    id="report-preview-body",
+                )
         yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one("#report-preview-body", Static).display = not self.rendered
         self.query_one("#report-preview", VerticalScroll).focus()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "toggle_view":
+            return self.fmt in MARKDOWN_FORMATS
+        return True
+
+    def action_toggle_view(self) -> None:
+        self.rendered = not self.rendered
+        self.query_one("#report-preview-body", Static).display = not self.rendered
+        self.query_one("#report-preview-markdown", Markdown).display = self.rendered
+        mode = "rendered" if self.rendered else "source"
+        self.query_one("#report-preview-title", Static).update(f"{self.title_text} · {mode}")
+        self.query_one("#report-preview", VerticalScroll).scroll_home(animate=False)
 
     def action_back(self) -> None:
         self.app.pop_screen()

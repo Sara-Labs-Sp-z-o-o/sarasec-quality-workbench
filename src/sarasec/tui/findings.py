@@ -154,7 +154,6 @@ class HistoryScreen(Screen[None]):
         Binding("enter", "open_run", "Open run", priority=True),
         Binding("left_square_bracket", "previous_history", "Previous page"),
         Binding("right_square_bracket", "next_history", "Next page"),
-        Binding("h", "stay_on_history", show=False),
     ]
     CSS = """
     #history-content { height: 1fr; padding: 0 1; }
@@ -270,9 +269,6 @@ class HistoryScreen(Screen[None]):
             self._show_status("Run target does not match selection.")
             return
         self.app.push_screen(ResultsScreen(record))
-
-    def action_stay_on_history(self) -> None:
-        """Keep the app-level history shortcut from reopening this screen."""
 
     def action_back(self) -> None:
         self.app.pop_screen()

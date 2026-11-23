@@ -203,6 +203,8 @@ class WorkbenchApp(App[None]):
             self.action_run()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "history" and isinstance(self.screen, HistoryScreen):
+            return False
         profile = next(iter(self.query("#profile").results(Select)), None)
         run_button = next(iter(self.query("#run-target").results(Button)), None)
         if profile is None or run_button is None:
