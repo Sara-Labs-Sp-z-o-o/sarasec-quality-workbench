@@ -3,8 +3,10 @@
 from pathlib import Path
 
 import pytest
+from textual.app import ComposeResult
 from textual.geometry import Offset
-from textual.widgets import ListItem, Select, Static
+from textual.screen import Screen
+from textual.widgets import Input, ListItem, Select, Static
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
@@ -50,7 +52,34 @@ async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
         assert isinstance(app.screen, HelpScreen)
         await pilot.press("escape")
         assert not isinstance(app.screen, HelpScreen)
+        await pilot.press("ctrl+q")
+        assert not app.is_running
+
+
+@pytest.mark.parametrize("screen", ["help", "history"])
+async def test_ctrl_q_quits_from_other_screens(tmp_path: Path, screen: str) -> None:
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+        await pilot.press("question_mark" if screen == "help" else "h")
+        await pilot.press("ctrl+q")
+        assert not app.is_running
+
+
+async def test_ctrl_q_quits_with_text_input_focused(tmp_path: Path) -> None:
+    class InputScreen(Screen[None]):
+        def compose(self) -> ComposeResult:
+            yield Input()
+
+    app = WorkbenchApp(RegistryTargetSource(Store(tmp_path / "state")))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.push_screen(InputScreen())
+        field = app.screen.query_one(Input)
+        field.focus()
         await pilot.press("q")
+        assert field.value == "q"
+        await pilot.press("ctrl+q")
         assert not app.is_running
 
 

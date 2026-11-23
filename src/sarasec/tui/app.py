@@ -56,7 +56,7 @@ class HelpScreen(ModalScreen[None]):
                 (
                     ("M / P", "Modules / plan preview"),
                     ("R / H", "Run selected target / run history"),
-                    ("Q", "Quit"),
+                    ("Ctrl+Q", "Quit from any screen"),
                 ),
             )
             yield self._shortcuts(
@@ -95,7 +95,7 @@ class WorkbenchApp(App[None]):
     TITLE = "SaraSec Quality Workbench"
     SUB_TITLE = "Targets"
     BINDINGS = [
-        Binding("q", "quit", "Quit"),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
         Binding("question_mark", "help", "Help"),
         Binding("m", "modules", "Modules"),
         Binding("p", "plan", "Plan"),
