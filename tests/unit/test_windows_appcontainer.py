@@ -18,6 +18,7 @@ from bundle_support import module_of, run_key
 from sarasec.core.winappcontainer import _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
 from sarasec.core.winstage import seal_inputs
+from sarasec.findings.models import ModuleStatus
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows AppContainer")
 
@@ -153,3 +154,18 @@ def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> No
         ("F401", "app.py"),
     ]
     assert target.read_bytes() == b"import os\n"
+
+
+def test_appcontainer_refuses_a_bundled_check_outside_the_windows_allowlist(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_bytes(b"import os\n")
+
+    result = module_of(
+        run_key(
+            tmp_path, checkout, "quality.mypy", sandbox=True, search_path=str(tmp_path / "tools")
+        )
+    )
+
+    assert result.status is ModuleStatus.ERROR
+    assert "cannot confine the command on native Windows" in (result.reason or "")

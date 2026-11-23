@@ -38,7 +38,7 @@ from sarasec.core.egress_tls import CA_VARIABLES, EgressTLS
 from sarasec.core.netgrant import NetworkGrant
 from sarasec.core.winappcontainer import AppContainer, disposable_profile
 from sarasec.core.winjob import JobObject, WindowsProcess
-from sarasec.core.winstage import stage_ruff
+from sarasec.core.winstage import WindowsBundleCheck, stage_bundle_check
 
 IS_WINDOWS = sys.platform == "win32"
 POLL_INTERVAL_S = 0.02
@@ -98,7 +98,7 @@ class CommandSpec:
     env_passthrough: tuple[str, ...] = ()
     extra_env: Mapping[str, str] = field(default_factory=dict)
     # The adapter supplies this only after verifying the bundled package digest.
-    windows_ruff_package: Path | None = None
+    windows_bundle_check: WindowsBundleCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -533,9 +533,9 @@ class _Capture:
             return b"".join(self.chunks)
 
 
-def require_platform_sandbox(policy: CommandPolicy, *, windows_ruff: bool = False) -> None:
+def require_platform_sandbox(policy: CommandPolicy, *, windows_bundle: bool = False) -> None:
     """Report the native Windows limitation before checking for scanner tools."""
-    if policy.sandbox and IS_WINDOWS and not windows_ruff:
+    if policy.sandbox and IS_WINDOWS and not windows_bundle:
         raise ExecError(
             "cannot confine the command on native Windows; refusing to run. "
             "Run the scan on macOS or in a Linux environment with a working bubblewrap sandbox."
@@ -552,25 +552,26 @@ def run_command(
         raise ExecError("argv must be a non-empty sequence of NUL-free strings")
     if spec.timeout_s <= 0 or spec.max_output_bytes <= 0:
         raise ExecError("timeout and output cap must be positive")
-    windows_ruff = policy.sandbox and IS_WINDOWS and spec.windows_ruff_package is not None
-    require_platform_sandbox(policy, windows_ruff=windows_ruff)
+    bundle = spec.windows_bundle_check if policy.sandbox and IS_WINDOWS else None
+    require_platform_sandbox(policy, windows_bundle=bundle is not None)
     cwd = spec.cwd.resolve()
     if not cwd.is_dir():
         raise ExecError(f"working directory does not exist: {cwd}")
-    if windows_ruff:
+    ruff: Path | None = None
+    command: list[str] = []
+    if bundle is None:
+        command = [resolve_binary(spec.argv[0], policy, cwd), *spec.argv[1:]]
+    elif bundle.needs_ruff:
         ruff_policy = CommandPolicy(frozenset({"ruff"}), search_path=policy.search_path)
-        binary = resolve_binary("ruff", ruff_policy, cwd)
-        if Path(binary).suffix.lower() != ".exe":
+        ruff = Path(resolve_binary("ruff", ruff_policy, cwd))
+        if ruff.suffix.lower() != ".exe":
             raise ExecError("native Windows Ruff requires a ruff.exe executable")
-    else:
-        binary = resolve_binary(spec.argv[0], policy, cwd)
 
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp, contextlib.ExitStack() as stack:
         workspace = Path(tmp)
         if cwd == workspace.resolve() or cwd in workspace.resolve().parents:
             raise ExecError("workspace must be outside the target checkout")
-        command = [binary, *spec.argv[1:]]
         pass_fds: tuple[int, ...] = ()
         server: EgressServer | None = None
         ports: tuple[int, ...] | None = None
@@ -607,7 +608,7 @@ def run_command(
             ]
             pass_fds = (server.child_fd,)
         argv = command
-        if policy.sandbox and not windows_ruff:
+        if policy.sandbox and bundle is None:
             wrapper = None
             if sandbox_available():
                 fd = _open_seccomp(stack)
@@ -620,14 +621,15 @@ def run_command(
                 )
             argv = [*wrapper, *command]
         profile: AppContainer | None = None
-        if windows_ruff:
-            assert spec.windows_ruff_package is not None
+        if bundle is not None:
             try:
                 local_appdata = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
                 if local_appdata.is_relative_to(cwd):
                     raise OSError("the checkout contains the Windows profile storage")
                 if spec.cpu_seconds is not None or spec.max_file_bytes is not None:
-                    raise OSError("Windows Ruff does not support these resource limits")
+                    raise OSError(
+                        "the Windows bundle sandbox does not support these resource limits"
+                    )
 
                 def check_staging() -> None:
                     if cancel is not None and cancel.is_set():
@@ -637,26 +639,22 @@ def run_command(
 
                 check_staging()
                 profile = stack.enter_context(disposable_profile())
-                cwd, argv = stage_ruff(
+                cwd, argv = stage_bundle_check(
                     cwd,
-                    spec.windows_ruff_package,
-                    Path(binary),
+                    bundle,
+                    ruff,
                     workspace / "inputs",
                     profile,
                     check_staging,
                 )
                 check_staging()
             except (OSError, KeyError, AttributeError) as exc:
-                raise ExecError(f"cannot prepare native Windows Ruff sandbox: {exc}") from exc
+                raise ExecError(f"cannot prepare native Windows bundle sandbox: {exc}") from exc
             env = build_env(spec, policy, profile.workspace)
             runtime = Path(argv[0]).parent
-            env.update(
-                {
-                    "PATH": str(runtime),
-                    "LOCALAPPDATA": str(local_appdata),
-                    "SARASEC_WINDOWS_RUFF": str(runtime / "ruff.exe"),
-                }
-            )
+            env.update({"PATH": str(runtime), "LOCALAPPDATA": str(local_appdata)})
+            if ruff is not None:
+                env["SARASEC_WINDOWS_RUFF"] = str(runtime / "ruff.exe")
         else:
             env = build_env(spec, policy, workspace)
         env.update(extra_env)

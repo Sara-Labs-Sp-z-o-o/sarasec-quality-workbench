@@ -40,11 +40,15 @@ from sarasec.core.executor import CommandSpec, ExecStatus, require_platform_sand
 from sarasec.core.netgrant import GRANT_VARIABLE, NetworkGrant, network_grant
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
+from sarasec.core.winstage import WindowsBundleCheck
 from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import CheckKind
 from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
+
+# These checks use only staged CPython and, for Ruff, one pinned launch path.
+_WINDOWS_BUNDLE_CHECKS = frozenset({"ruff", "typescript", "eslint", "tests", "coverage"})
 
 PROTOCOL_VERSION = 1
 MAX_FINDINGS = 1000
@@ -179,25 +183,31 @@ class PluginCheckAdapter:
                 return _failure("entrypoint script is missing or outside the package")
             if not stat.S_ISREG(mode):
                 return _failure("entrypoint script is not a regular file")
-            windows_package = None
-            if sys.platform == "win32" and ctx.policy.sandbox and check.id == "ruff":
-                if any(
+            windows_check = None
+            if (
+                sys.platform == "win32"
+                and ctx.policy.sandbox
+                and check.id in _WINDOWS_BUNDLE_CHECKS
+                and any(
                     item.directory == "quality"
                     and item.plugin_id == plugin.plugin_id
                     and item.digest == current
                     for item in load_lock()
-                ):
-                    windows_package = root
-            return self._execute(ctx, script, windows_package)
+                )
+            ):
+                windows_check = WindowsBundleCheck(
+                    root, script.relative_to(root), check.id == "ruff"
+                )
+            return self._execute(ctx, script, windows_check)
 
     def _execute(
-        self, ctx: AdapterContext, script: Path, windows_package: Path | None
+        self, ctx: AdapterContext, script: Path, windows_check: WindowsBundleCheck | None
     ) -> AdapterResult:
         check = self.registered.check
         entry = check.entrypoint
         assert entry is not None
 
-        require_platform_sandbox(ctx.policy, windows_ruff=windows_package is not None)
+        require_platform_sandbox(ctx.policy, windows_bundle=windows_check is not None)
         for tool in check.tools:
             if shutil.which(tool.name, path=ctx.policy.search_path) is None:
                 return AdapterResult(
@@ -222,7 +232,7 @@ class PluginCheckAdapter:
             cpu_seconds=check.resources.cpu_seconds,
             egress=self.grant,  # only with a manifest grant; see core.netgrant and core.egress
             extra_env=env,
-            windows_ruff_package=windows_package,
+            windows_bundle_check=windows_check,
         )
         result = run_command(spec, policy, ctx.cancel)
         if result.status is ExecStatus.CANCELLED:
