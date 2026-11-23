@@ -8,16 +8,19 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+import threading
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
 from bundle_support import module_of, run_key
 
+from sarasec.core import winstage
 from sarasec.core.winappcontainer import _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
 from sarasec.core.winstage import seal_inputs
+from sarasec.findings.models import ModuleStatus
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows AppContainer")
 
@@ -153,3 +156,40 @@ def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> No
         ("F401", "app.py"),
     ]
     assert target.read_bytes() == b"import os\n"
+
+
+def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(tmp_path: Path) -> None:
+    (tmp_path / "ruff.toml").write_text('line-length = 20\n[lint]\nselect = ["E501"]\n')
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_text(
+        'message = "this line is long enough to violate the parent rule"\n'
+    )
+
+    result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True))
+
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "Ruff configuration outside the checkout may be inherited (ruff.toml)" == result.reason
+
+
+def test_windows_staging_cancel_prevents_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_bytes(b"import os\n")
+    cancel = threading.Event()
+
+    def cancel_copy(source: Path, destination: Path, check: Callable[[], None]) -> None:
+        cancel.set()
+        check()
+        pytest.fail("staging passed its cancellation check")
+
+    def must_not_launch(*args: object, **kwargs: object) -> None:
+        pytest.fail("the job started a child after staging was cancelled")
+
+    monkeypatch.setattr(winstage, "copy_checkout", cancel_copy)
+    monkeypatch.setattr(JobObject, "start", must_not_launch)
+    result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True, cancel=cancel))
+
+    assert result.status is ModuleStatus.CANCELLED

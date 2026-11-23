@@ -72,6 +72,12 @@ class ExecStatus(StrEnum):
     FAILED_TO_START = "failed_to_start"
 
 
+class _StagingStopped(Exception):
+    def __init__(self, status: ExecStatus) -> None:
+        super().__init__(status.value)
+        self.status = status
+
+
 @dataclass(frozen=True)
 class CommandPolicy:
     """Which binaries may run and where they may be found."""
@@ -631,9 +637,9 @@ def run_command(
 
                 def check_staging() -> None:
                     if cancel is not None and cancel.is_set():
-                        raise OSError("cancelled during Windows staging")
+                        raise _StagingStopped(ExecStatus.CANCELLED)
                     if time.monotonic() >= start + spec.timeout_s:
-                        raise OSError("timed out during Windows staging")
+                        raise _StagingStopped(ExecStatus.TIMEOUT)
 
                 check_staging()
                 profile = stack.enter_context(disposable_profile())
@@ -646,6 +652,8 @@ def run_command(
                     check_staging,
                 )
                 check_staging()
+            except _StagingStopped as exc:
+                return ExecResult(exc.status, None, b"", b"", time.monotonic() - start, False)
             except (OSError, KeyError, AttributeError) as exc:
                 raise ExecError(f"cannot prepare native Windows Ruff sandbox: {exc}") from exc
             env = build_env(spec, policy, profile.workspace)

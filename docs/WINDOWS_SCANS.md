@@ -12,6 +12,10 @@ Register the default bundle and select a profile containing just `quality.ruff`.
 The runner copies the checkout, the verified plugin and the installed Python
 and Ruff runtime into read-only staging. The AppContainer has private scratch
 space and the read-only `registryRead` capability. It has no network capabilities.
+Ruff reports incomplete when it finds a candidate configuration in a checkout
+ancestor or user configuration directory. Put the checkout in a directory tree
+with no inherited configuration and keep its configuration files inside the
+checkout.
 
 Run other checks, including checks with explicit network grants, in an
 Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.

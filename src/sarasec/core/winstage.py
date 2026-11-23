@@ -14,6 +14,25 @@ from typing import IO
 from sarasec.core.snapshot import DEFAULT_IGNORE, MAX_FILES, MAX_HASHED_TOTAL
 from sarasec.core.winappcontainer import AppContainer
 
+
+def outside_ruff_config(checkout: Path) -> str | None:
+    """Conservatively detect discovery inputs that staging cannot preserve."""
+    locations = list(checkout.resolve().parents)
+    for variable in ("APPDATA", "XDG_CONFIG_HOME"):
+        if directory := os.environ.get(variable):
+            locations.append(Path(directory) / "ruff")
+    for location in locations:
+        for name in (".ruff.toml", "ruff.toml", "pyproject.toml"):
+            try:
+                (location / name).lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return "cannot verify Ruff configuration outside the checkout"
+            return f"Ruff configuration outside the checkout may be inherited ({name})"
+    return None
+
+
 if sys.platform == "win32":
     import ctypes
     import msvcrt
@@ -330,24 +349,29 @@ def stage_ruff(
     target = destination / "checkout"
     copy_checkout(checkout, target, check)
 
+    def copy_file(source: str | Path, target: str | Path) -> None:
+        check()
+        shutil.copyfile(source, target)
+
     runtime = destination / "runtime"
     runtime.mkdir()
     base = Path(sys.base_prefix)
     for path in sorted(base.glob("*.dll")):
-        shutil.copyfile(path, runtime / path.name)
-    shutil.copyfile(base / "python.exe", runtime / "python.exe")
+        copy_file(path, runtime / path.name)
+    copy_file(base / "python.exe", runtime / "python.exe")
     for directory in ("DLLs", "Lib"):
         if (base / directory).is_dir():
             shutil.copytree(
                 base / directory,
                 runtime / directory,
                 ignore=shutil.ignore_patterns("site-packages", "__pycache__"),
+                copy_function=copy_file,
             )
-    shutil.copyfile(ruff, runtime / "ruff.exe")
+    copy_file(ruff, runtime / "ruff.exe")
 
     # The adapter already copied and verified the digest of this private package.
     staged_package = destination / "package"
-    shutil.copytree(package, staged_package)
+    shutil.copytree(package, staged_package, copy_function=copy_file)
     return target, [
         str(runtime / "python.exe"),
         "-E",
