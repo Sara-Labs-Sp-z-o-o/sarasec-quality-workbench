@@ -376,9 +376,7 @@ class ResultsScreen(Screen[None]):
             if verdict.baseline.source:
                 details.append(f"Source: {clean(verdict.baseline.source)}\n", style="dim")
             if verdict.baseline.base_sha:
-                details.append(
-                    f"Base revision: {clean(verdict.baseline.base_sha)}\n", style="dim"
-                )
+                details.append(f"Base revision: {clean(verdict.baseline.base_sha)}\n", style="dim")
             if verdict.baseline.uncompared:
                 details.append("Not compared:\n", style="yellow")
                 for key, reason in verdict.baseline.uncompared.items():
