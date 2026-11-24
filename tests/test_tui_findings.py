@@ -543,6 +543,7 @@ async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path)
         await pilot.press("e")
         assert isinstance(app.screen, ExportScreen)
         form = app.screen
+        assert form.record is run
         selector = form.query_one("#export-format", Select)
         destination = form.query_one("#export-path", Input)
         selector.value = ExportFormat.AGENT_JSON
@@ -638,7 +639,7 @@ async def test_results_reserves_space_for_findings_in_short_terminal(tmp_path: P
         assert listing.children[1].region.bottom <= listing.content_region.bottom
 
 
-@pytest.mark.parametrize("operation", ["save", "preview"])
+@pytest.mark.parametrize("operation", ["save", "save_collision", "preview"])
 async def test_ctrl_q_waits_for_active_export(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
@@ -647,6 +648,8 @@ async def test_ctrl_q_waits_for_active_export(
     from sarasec.tui.export import ExportScreen
 
     app, _ = app_with_target(tmp_path)
+    exit_app = app.exit
+    operation_finished = threading.Event()
     started = threading.Event()
     release = threading.Event()
     output = tmp_path / "report.json"
@@ -658,23 +661,47 @@ async def test_ctrl_q_waits_for_active_export(
 
     def write(*args: object) -> Path:
         block(*args)
-        output.write_text("saved", encoding="utf-8")
-        return output
+        try:
+            if operation == "save_collision":
+                raise FileExistsError(output)
+            output.write_text("saved", encoding="utf-8")
+            return output
+        finally:
+            operation_finished.set()
 
     def preview(*args: object) -> str:
         block(*args)
+        operation_finished.set()
         return "{}"
 
-    if operation == "save":
+    if operation != "preview":
         monkeypatch.setattr("sarasec.tui.export._write_report", write)
     else:
         monkeypatch.setattr("sarasec.tui.export.export", preview)
     async with app.run_test(size=(90, 24)) as pilot:
         form = ExportScreen(record(target="demo-app"))
         await app.push_screen(form)
-        form.query_one("#export-path", Input).value = str(output)
+        field = form.query_one("#export-path", Input)
+        field.value = str(output)
+        status = form.query_one("#export-status", Static)
+        expected = {
+            "save": "Saved json report",
+            "save_collision": "destination already exists",
+            "preview": "Preview finished",
+        }[operation]
+        exit_states: list[tuple[bool, bool, bool, str]] = []
+
+        def capture_exit(*args: Any, **kwargs: Any) -> None:
+            assert app.screen_stack[-1] is form
+            exit_states.append(
+                (operation_finished.is_set(), field.disabled, output.exists(), str(status.render()))
+            )
+            exit_app(*args, **kwargs)
+
+        monkeypatch.setattr(app, "exit", capture_exit)
+        action = "preview" if operation == "preview" else "save"
         try:
-            await pilot.click(f"#export-{operation}")
+            await pilot.click(f"#export-{action}")
             await until(pilot, started.is_set, "export worker to start")
             await pilot.press("ctrl+q")
             assert form.quit_requested and app.is_running
@@ -682,7 +709,13 @@ async def test_ctrl_q_waits_for_active_export(
         finally:
             release.set()
         await until(pilot, lambda: not app.is_running, "quit after export completes")
-    assert output.exists() == (operation == "save")
+        assert len(exit_states) == 1
+        finished, disabled, saved, message = exit_states[0]
+        assert finished and disabled
+        assert saved == (operation == "save")
+        assert expected in message
+        if saved:
+            assert output.read_text(encoding="utf-8") == "saved"
 
 
 async def test_export_suggested_name_and_folder_destination(
@@ -708,14 +741,15 @@ async def test_export_suggested_name_and_folder_destination(
         assert field.value == DEFAULT_FILENAMES[ExportFormat.MARKDOWN]
         selector.value = ExportFormat.SARIF
         await until(pilot, lambda: field.value.endswith(".sarif"), "SARIF filename")
-        field.value = folder.name
+        field.value = "custom-name.txt"
         selector.value = ExportFormat.AGENT_JSON
         await until(
             pilot,
             lambda: form.default_filename == DEFAULT_FILENAMES[ExportFormat.AGENT_JSON],
             "agent brief filename",
         )
-        assert field.value == folder.name
+        assert field.value == "custom-name.txt"
+        field.value = folder.name
         output = folder / DEFAULT_FILENAMES[ExportFormat.AGENT_JSON]
         form.query_one("#export-save").focus()
         await pilot.press("enter")

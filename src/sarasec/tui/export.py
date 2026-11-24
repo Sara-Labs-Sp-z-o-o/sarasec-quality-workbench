@@ -136,7 +136,7 @@ class ExportScreen(Screen[None]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in {"back", "next_field", "previous_field"}:
-            return not self.busy and not self.format_select.expanded
+            return not (self.busy or self.quit_requested or self.format_select.expanded)
         return True
 
     def action_next_field(self) -> None:
@@ -148,7 +148,8 @@ class ExportScreen(Screen[None]):
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "export-path":
             event.stop()
-            self.focus_next()
+            if not (self.busy or self.quit_requested):
+                self.focus_next()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select is not self.format_select or not isinstance(event.value, ExportFormat):
@@ -160,7 +161,7 @@ class ExportScreen(Screen[None]):
         self.default_filename = new_default
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if self.busy:
+        if self.busy or self.quit_requested:
             return
         if event.button.id == "export-preview":
             self._preview_report()
@@ -171,6 +172,8 @@ class ExportScreen(Screen[None]):
         if not self.busy:
             return False
         self.quit_requested = True
+        for control in self.query("#export-format, #export-path, #export-actions Button"):
+            control.disabled = True
         status = self.query_one("#export-status", Static)
         status.update("Finishing the export before quitting…")
         status.scroll_visible(animate=False)
@@ -179,7 +182,7 @@ class ExportScreen(Screen[None]):
     def _finish_operation(self) -> None:
         self.busy = False
         if self.quit_requested:
-            self.app.exit()
+            self.app.call_later(self.app.exit)
         else:
             self.refresh_bindings()
 
@@ -201,6 +204,8 @@ class ExportScreen(Screen[None]):
         else:
             if not self.quit_requested:
                 self.app.push_screen(ReportPreviewScreen(fmt, content))
+            else:
+                status.update("Preview finished. Quitting…")
         finally:
             self._finish_operation()
 
@@ -233,9 +238,10 @@ class ExportScreen(Screen[None]):
         else:
             status.update(f"Saved {fmt.value} report to {safe_text(str(destination))}")
         finally:
-            field.disabled = selector.disabled = button.disabled = False
-            field.focus()
-            status.scroll_visible(animate=False)
+            if not self.quit_requested:
+                field.disabled = selector.disabled = button.disabled = False
+                field.focus()
+                status.scroll_visible(animate=False)
             self._finish_operation()
 
 
