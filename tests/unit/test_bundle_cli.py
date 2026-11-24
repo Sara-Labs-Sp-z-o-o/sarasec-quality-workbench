@@ -120,12 +120,15 @@ plugin_checks:
 """
 
 
-@pytest.mark.skipif(
+needs_bundle_sandbox = pytest.mark.skipif(
     not (
         os.environ.get("SARASEC_WINDOWS_PROBE") if sys.platform == "win32" else sandbox_available()
     ),
     reason="requires a working OS sandbox or the Windows CI fixture",
 )
+
+
+@needs_bundle_sandbox
 def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / "reports").mkdir(parents=True)
@@ -159,6 +162,65 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
     assert all(
         m["plugin"]["package_digest"] == bundle.load_lock()[0].digest for m in record["modules"]
     )
+
+
+@needs_bundle_sandbox
+def test_cli_run_checks_source_inside_the_sandbox(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    duplicate = "def copied():\n    value = 1\n    value += 2\n    return value\n"
+    files = {
+        "src/domain.py": "from storage import read\n\ndef load(flag):\n"
+        "    if flag:\n        return read()\n    return None\n",
+        "src/storage.py": "def read():\n    return 1\n",
+        "copies/a.py": duplicate,
+        "copies/b.py": duplicate,
+    }
+    for name, source in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source.encode())
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(
+        """\
+schema_version: 1
+target: {id: demo, repository: example-org/demo, languages: [python]}
+profiles: {p: [quality.complexity, quality.duplication, quality.architecture]}
+plugin_checks:
+  org.sarasec.quality/complexity:
+    mode: audit
+    settings: {paths: [src/domain.py], max_cyclomatic: 1}
+  org.sarasec.quality/duplication: {mode: audit, settings: {paths: [copies], min_lines: 3}}
+  org.sarasec.quality/architecture:
+    mode: audit
+    settings: {forbidden: ["src/domain.py -> src/storage.py"]}
+"""
+    )
+    assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
+
+    result = runner.invoke(
+        app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    modules = {module["key"]: module for module in json.loads(result.output)["modules"]}
+    expected = {
+        "quality.complexity": {("complexity/cyclomatic", "src/domain.py")},
+        "quality.duplication": {
+            ("duplication/duplicate-block", "copies/a.py"),
+            ("duplication/duplicate-block", "copies/b.py"),
+        },
+        "quality.architecture": {("architecture/forbidden-import", "src/domain.py")},
+    }
+    assert set(modules) == set(expected)
+    for key, findings in expected.items():
+        module = modules[key]
+        assert module["status"] == "findings", module
+        assert module["coverage"]["analyzed"] > 0
+        assert {(item["rule_id"], item["path"]) for item in module["findings"]} == findings
+    assert {
+        path.relative_to(repo).as_posix(): path.read_bytes()
+        for path in repo.rglob("*")
+        if path.is_file()
+    } == {name: source.encode() for name, source in files.items()}
 
 
 @needs_sandbox
