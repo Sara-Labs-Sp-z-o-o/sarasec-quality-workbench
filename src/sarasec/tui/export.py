@@ -8,6 +8,8 @@ from pathlib import Path
 from pygments import token  # type: ignore[import-untyped]
 from pygments.style import Style as PygmentsStyle  # type: ignore[import-untyped]
 from rich.syntax import PygmentsSyntaxTheme, Syntax
+from rich.text import Text
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
@@ -53,12 +55,17 @@ class VSCodeDark(PygmentsStyle):  # type: ignore[misc]
     }
 
 
-def _write_report(record: RunRecord, fmt: ExportFormat, destination: Path) -> None:
+def _write_report(record: RunRecord, fmt: ExportFormat, destination: Path) -> Path:
+    if destination.is_symlink() or destination.is_junction():
+        raise ExportError("choose a destination that is not a symbolic link or junction")
+    if destination.is_dir():
+        destination = destination / DEFAULT_FILENAMES[fmt]
     # Generate the complete report before opening the destination.
     content = export(record, fmt)
     # Exclusive creation also refuses existing symlinks and never overwrites a file.
     with destination.open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
+    return destination
 
 
 class ExportFormScroll(VerticalScroll, can_focus=False):
@@ -86,6 +93,7 @@ class ExportScreen(Screen[None]):
         super().__init__()
         self.record = record
         self.busy = False
+        self.quit_requested = False
         evaluated = record.verdict is not None
         self.default_filename = DEFAULT_FILENAMES[
             ExportFormat.MARKDOWN if evaluated else ExportFormat.JSON
@@ -113,7 +121,8 @@ class ExportScreen(Screen[None]):
             yield Input(value=self.default_filename, id="export-path")
             yield Static(
                 "Relative paths start from the directory where you launched SaraSec. "
-                "A folder uses the suggested filename. Existing files are never overwritten.",
+                "A folder uses the suggested filename. Choose a real file or folder. "
+                "Existing files are never overwritten.",
                 id="export-help",
             )
             with Horizontal(id="export-actions"):
@@ -150,15 +159,34 @@ class ExportScreen(Screen[None]):
             field.value = new_default
         self.default_filename = new_default
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
+    def on_button_pressed(self, event: Button.Pressed) -> None:
         if self.busy:
             return
         if event.button.id == "export-preview":
-            await self._preview_report()
+            self._preview_report()
         if event.button.id == "export-save":
-            await self._save_report(event.button)
+            self._save_report(event.button)
 
+    def defer_quit(self) -> bool:
+        if not self.busy:
+            return False
+        self.quit_requested = True
+        status = self.query_one("#export-status", Static)
+        status.update("Finishing the export before quitting…")
+        status.scroll_visible(animate=False)
+        return True
+
+    def _finish_operation(self) -> None:
+        self.busy = False
+        if self.quit_requested:
+            self.app.exit()
+        else:
+            self.refresh_bindings()
+
+    @work
     async def _preview_report(self) -> None:
+        if self.busy:
+            return
         fmt = self.format_select.value
         if not isinstance(fmt, ExportFormat):
             return
@@ -171,12 +199,15 @@ class ExportScreen(Screen[None]):
             status.update(f"Cannot preview: {safe_text(redact(str(exc), 300))}")
             status.scroll_visible(animate=False)
         else:
-            self.app.push_screen(ReportPreviewScreen(fmt, content))
+            if not self.quit_requested:
+                self.app.push_screen(ReportPreviewScreen(fmt, content))
         finally:
-            self.busy = False
-            self.refresh_bindings()
+            self._finish_operation()
 
+    @work
     async def _save_report(self, button: Button) -> None:
+        if self.busy:
+            return
         field = self.query_one("#export-path", Input)
         selector = self.format_select
         status = self.query_one("#export-status", Static)
@@ -192,9 +223,7 @@ class ExportScreen(Screen[None]):
         self.refresh_bindings()
         try:
             destination = Path(field.value.strip()).expanduser().absolute()
-            if destination.is_dir():
-                destination = destination / DEFAULT_FILENAMES[fmt]
-            await asyncio.to_thread(_write_report, self.record, fmt, destination)
+            destination = await asyncio.to_thread(_write_report, self.record, fmt, destination)
         except FileExistsError:
             status.update("That destination already exists. Choose a different file.")
         except FileNotFoundError:
@@ -204,11 +233,10 @@ class ExportScreen(Screen[None]):
         else:
             status.update(f"Saved {fmt.value} report to {safe_text(str(destination))}")
         finally:
-            self.busy = False
             field.disabled = selector.disabled = button.disabled = False
             field.focus()
-            self.refresh_bindings()
             status.scroll_visible(animate=False)
+            self._finish_operation()
 
 
 class ReportPreviewScreen(Screen[None]):
@@ -216,8 +244,11 @@ class ReportPreviewScreen(Screen[None]):
 
     BINDINGS = [Binding("escape", "back", "Back"), Binding("v", "toggle_view", "Source / rendered")]
     CSS = """
-    #report-preview { height: 1fr; padding: 0 1; }
-    #report-preview-title, #report-preview-body, #report-preview-markdown { height: auto; }
+    #report-preview { height: 1fr; padding: 0 1; overflow-x: hidden; }
+    #report-preview-title, #report-preview-body, #report-preview-markdown {
+        width: 1fr;
+        height: auto;
+    }
     """
 
     def __init__(self, fmt: ExportFormat, content: str) -> None:
@@ -233,9 +264,9 @@ class ReportPreviewScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="report-preview"):
             title = self.title_text + (" · rendered" if self.rendered else "")
-            yield Static(title, id="report-preview-title", markup=False)
+            yield Static(Text(title, overflow="fold"), id="report-preview-title")
             if self.fmt in MARKDOWN_FORMATS:
-                yield Static(self.body, id="report-preview-body", markup=False)
+                yield Static(Text(self.body, overflow="fold"), id="report-preview-body")
                 yield Markdown(self.body, id="report-preview-markdown", open_links=False)
             else:
                 yield Static(
@@ -260,7 +291,9 @@ class ReportPreviewScreen(Screen[None]):
         self.query_one("#report-preview-body", Static).display = not self.rendered
         self.query_one("#report-preview-markdown", Markdown).display = self.rendered
         mode = "rendered" if self.rendered else "source"
-        self.query_one("#report-preview-title", Static).update(f"{self.title_text} · {mode}")
+        self.query_one("#report-preview-title", Static).update(
+            Text(f"{self.title_text} · {mode}", overflow="fold")
+        )
         self.query_one("#report-preview", VerticalScroll).scroll_home(animate=False)
 
     def action_back(self) -> None:

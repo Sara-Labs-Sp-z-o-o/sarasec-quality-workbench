@@ -16,6 +16,7 @@ from sarasec.core.planner import Context, Plan, PlanError, build_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
+from sarasec.tui.export import ExportScreen
 from sarasec.tui.findings import HistoryScreen
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import ModulesScreen
@@ -214,6 +215,12 @@ class WorkbenchApp(App[None]):
         if action == "focus_profile":
             return self.focused is run_button and not run_button.disabled
         return True
+
+    async def action_quit(self) -> None:
+        for screen in reversed(self.screen_stack):
+            if isinstance(screen, ExportScreen) and screen.defer_quit():
+                return
+        await super().action_quit()
 
     def action_focus_run(self) -> None:
         self.query_one("#run-target", Button).focus()
