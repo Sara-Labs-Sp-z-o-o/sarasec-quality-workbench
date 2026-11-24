@@ -279,7 +279,7 @@ def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(tmp_path:
         )
     )
 
-    assert result.status is ModuleStatus.FINDINGS, result
+    assert result.status is ModuleStatus.FINDINGS, result.reason
     assert result.coverage is not None and result.coverage.analyzed == 1, result
     assert [(finding.rule_id, finding.path) for finding in result.findings] == [
         ("no-untyped-def", "app.py"),

@@ -145,7 +145,10 @@ def run(config: dict[str, Any]) -> Result:
     version = _bundle.run_tool([*mypy, "--version"], timeout=30)
     match = re.match(r"mypy (\S+)", version.stdout.decode("utf-8", "replace"))
     if version.returncode != 0 or match is None:
-        raise CheckError("cannot determine the mypy version")
+        raise CheckError(
+            f"cannot determine the mypy version (exit {version.returncode}): "
+            + _bundle.tail(version.stderr, 120)
+        )
 
     with tempfile.TemporaryDirectory(prefix="mypy-cache-") as cache:
         proc = _bundle.run_tool(
