@@ -312,3 +312,40 @@ def test_windows_mypy_refuses_checkout_configured_plugins(tmp_path: Path) -> Non
 
     assert result.status is ModuleStatus.INCOMPLETE
     assert "Windows mypy cannot use checkout-configured plugins" in (result.reason or "")
+
+
+def test_windows_mypy_does_not_pass_when_dependency_types_are_hidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_text('from typed_dep import f\nf("text")\n')
+    (checkout / "mypy.ini").write_text(
+        "[mypy]\nfiles = app.py\n[mypy-typed_dep]\nignore_missing_imports = True\n"
+    )
+    host_types = tmp_path / "host-types"
+    host_types.mkdir()
+    (host_types / "typed_dep.pyi").write_text("def f(value: int) -> None: ...\n")
+    monkeypatch.setenv("MYPYPATH", str(host_types))
+    reference = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "mypy",
+            "--no-incremental",
+            "--cache-dir",
+            str(tmp_path / "host-cache"),
+        ],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert reference.returncode == 1, reference.stdout + reference.stderr
+    assert "[arg-type]" in reference.stdout
+
+    result = module_of(run_key(tmp_path, checkout, "quality.mypy", sandbox=True))
+
+    assert result.status is ModuleStatus.INCOMPLETE, result.reason
+    assert "cannot verify dependency type coverage" in (result.reason or "")

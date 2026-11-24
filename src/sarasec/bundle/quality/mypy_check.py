@@ -17,6 +17,7 @@ import re
 import sys
 import tempfile
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,28 @@ def config_note(root: Path) -> str | None:
     return None
 
 
+_IMPORT_ERRORS = frozenset({"import", "import-not-found", "import-untyped"})
+
+
+def _hides_dependency_types(options: Mapping[str, Any]) -> bool:
+    for option, value in options.items():
+        key = option.replace("-", "_")
+        if key in {"ignore_missing_imports", "ignore_errors"}:
+            if str(value).lower() in {"1", "yes", "true", "on"}:
+                return True
+        if key in {"no_ignore_missing_imports", "no_ignore_errors"}:
+            if str(value).lower() in {"0", "no", "false", "off"}:
+                return True
+        if key != "disable_error_code":
+            continue
+        codes = value
+        if isinstance(codes, str):
+            codes = codes.split(",")
+        if isinstance(codes, list) and any(str(code).strip() in _IMPORT_ERRORS for code in codes):
+            return True
+    return False
+
+
 def windows_config(root: Path) -> tuple[str, str | None]:
     """Select and inspect the same repository config that the staged mypy will read."""
     for name in ("mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg"):
@@ -72,6 +95,11 @@ def windows_config(root: Path) -> tuple[str, str | None]:
                 options = tool["mypy"]
                 if not isinstance(options, dict):
                     return "", f"{name} has an invalid mypy configuration section"
+                overrides = options.get("overrides", [])
+                if not isinstance(overrides, list) or any(
+                    not isinstance(override, dict) for override in overrides
+                ):
+                    return "", f"{name} has invalid mypy module overrides"
             else:
                 parser = configparser.RawConfigParser()
                 parser.read_string(text)
@@ -80,12 +108,20 @@ def windows_config(root: Path) -> tuple[str, str | None]:
                         continue
                     return "", f"{name} is missing its [mypy] section"
                 options = parser["mypy"]
+                overrides = [
+                    parser[section] for section in parser.sections() if section.startswith("mypy-")
+                ]
         except (OSError, ValueError, configparser.Error):
             return "", f"cannot verify mypy configuration in {name}"
         if options.get("plugins"):
             return "", "Windows mypy cannot use checkout-configured plugins"
         if options.get("python_executable") or options.get("python-executable"):
             return "", "Windows mypy requires its staged Python interpreter"
+        if any(_hides_dependency_types(section) for section in (options, *overrides)):
+            return "", (
+                "Windows mypy cannot verify dependency type coverage while import errors "
+                "are suppressed"
+            )
         return str(path), None
     return "", None
 
@@ -187,6 +223,9 @@ def run(config: dict[str, Any]) -> Result:
     if proc.returncode not in (0, 1, 2):
         raise CheckError(f"mypy failed (exit {proc.returncode}): " + _bundle.tail(proc.stderr))
     findings, checked, reason = parse_output(text, root)
+    if windows_staged and any(item["rule_id"] in _IMPORT_ERRORS for item in findings):
+        checked = 0
+        reason = "Windows mypy could not resolve dependency types in the staged checkout"
     parts = [reason or f"{checked} source files checked"]
     note = config_note(Path(root))
     if note:

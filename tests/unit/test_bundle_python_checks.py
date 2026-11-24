@@ -317,3 +317,27 @@ def test_windows_mypy_config_blocks_executable_settings(
     path, problem = mypy_check.windows_config(tmp_path)
     assert not path
     assert problem is not None and reason in problem
+
+
+@pytest.mark.parametrize(
+    ("name", "contents"),
+    [
+        ("mypy.ini", "[mypy]\nignore_missing_imports = True\n"),
+        ("mypy.ini", "[mypy]\nno_ignore_missing_imports = False\n"),
+        ("mypy.ini", "[mypy]\n[mypy-app]\nignore_errors = True\n"),
+        ("mypy.ini", "[mypy]\n[mypy-typed_dep]\nignore_missing_imports = yes\n"),
+        ("mypy.ini", "[mypy]\n[mypy-app]\ndisable_error_code = import-not-found\n"),
+        (
+            "pyproject.toml",
+            '[tool.mypy]\n[[tool.mypy.overrides]]\nmodule = "typed_dep"\n'
+            "ignore_missing_imports = true\n",
+        ),
+    ],
+)
+def test_windows_mypy_config_refuses_missing_type_suppression(
+    tmp_path: Path, name: str, contents: str
+) -> None:
+    (tmp_path / name).write_text(contents, encoding="utf-8")
+    path, problem = mypy_check.windows_config(tmp_path)
+    assert not path
+    assert problem is not None and "cannot verify dependency type coverage" in problem

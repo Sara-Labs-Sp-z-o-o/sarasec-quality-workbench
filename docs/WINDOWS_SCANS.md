@@ -27,7 +27,9 @@ and the type cache lives in the private AppContainer workspace. Candidate
 configuration outside the checkout makes the check incomplete. This applies
 to checkout settings that select a Python executable or load mypy plugins as
 well. The staged check analyzes source and local stubs. It does not use the
-host's installed third-party packages for import resolution.
+host's installed third-party packages for import resolution. Missing dependency
+types make the check incomplete. The check also reports incomplete when the
+configuration suppresses import errors, because that can hide missing types.
 
 Run other checks, including checks with explicit network grants, in an
 Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.
