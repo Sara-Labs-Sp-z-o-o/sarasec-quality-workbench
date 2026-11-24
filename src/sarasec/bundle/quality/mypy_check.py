@@ -11,6 +11,7 @@ the private workspace because the checkout is read-only.
 from __future__ import annotations
 
 import configparser
+import contextlib
 import os
 import re
 import sys
@@ -128,7 +129,8 @@ def run(config: dict[str, Any]) -> Result:
     paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")]
     root = os.getcwd()
     windows_options: list[str] = []
-    if os.environ.get("SARASEC_WINDOWS_MYPY") == "1":
+    windows_staged = os.environ.get("SARASEC_WINDOWS_MYPY") == "1"
+    if windows_staged:
         config_file, problem = windows_config(Path(root))
         if problem is not None:
             return Result(unit="modules", detail=problem)
@@ -150,7 +152,14 @@ def run(config: dict[str, Any]) -> Result:
             + _bundle.tail(version.stderr, 120)
         )
 
-    with tempfile.TemporaryDirectory(prefix="mypy-cache-") as cache:
+    # Windows assigns a disposable profile to each command and the host removes it
+    # after the job exits. The restricted child may be unable to remove cache entries.
+    cache_context = (
+        contextlib.nullcontext(str(Path(os.environ["TEMP"]) / "mypy-cache"))
+        if windows_staged
+        else tempfile.TemporaryDirectory(prefix="mypy-cache-")
+    )
+    with cache_context as cache:
         proc = _bundle.run_tool(
             [
                 *mypy,

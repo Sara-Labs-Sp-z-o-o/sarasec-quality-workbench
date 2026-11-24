@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 from bundle_support import module_of, run_key
 
-from sarasec.core import winstage
-from sarasec.core.winappcontainer import _registry_read_capability, disposable_profile
+from sarasec.core import executor, winstage
+from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
 from sarasec.core.winstage import seal_inputs
 from sarasec.findings.models import ModuleStatus
@@ -258,7 +258,9 @@ def test_windows_staging_cancel_prevents_launch(
     assert result.status is ModuleStatus.CANCELLED
 
 
-def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(tmp_path: Path) -> None:
+def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     sources = {
@@ -269,6 +271,15 @@ def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(tmp_path:
     for path, text in sources.items():
         (checkout / path).write_bytes(text.encode())
 
+    cache_paths: list[Path] = []
+
+    @contextmanager
+    def tracked_profile() -> Iterator[AppContainer]:
+        with disposable_profile() as profile:
+            cache_paths.append(profile.workspace / "mypy-cache")
+            yield profile
+
+    monkeypatch.setattr(executor, "disposable_profile", tracked_profile)
     result = module_of(
         run_key(
             tmp_path,
@@ -280,6 +291,7 @@ def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(tmp_path:
     )
 
     assert result.status is ModuleStatus.FINDINGS, result.reason
+    assert len(cache_paths) == 1 and not cache_paths[0].exists()
     assert result.coverage is not None and result.coverage.analyzed == 1, result
     assert [(finding.rule_id, finding.path) for finding in result.findings] == [
         ("no-untyped-def", "app.py"),
