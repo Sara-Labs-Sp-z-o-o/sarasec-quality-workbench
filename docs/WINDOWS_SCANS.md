@@ -1,8 +1,8 @@
 # Scanning from a Windows workstation
 
-Native Windows supports the default bundle's offline `quality.ruff`,
-`quality.typescript`, `quality.eslint`, `quality.tests`, and `quality.coverage`
-checks. The last four read existing CI reports. Use an x64 Windows installation
+Native Windows supports the default bundle's offline Ruff, complexity,
+duplication, and architecture checks. It also supports the TypeScript, ESLint,
+JUnit, and coverage report readers. Use an x64 Windows installation
 with NTFS and a standalone CPython installation (3.12–3.14). Ruff also needs
 `ruff.exe` on the trusted search path. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer

@@ -48,7 +48,18 @@ from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
 # These checks use only staged CPython and, for Ruff, one pinned launch path.
-_WINDOWS_BUNDLE_CHECKS = frozenset({"ruff", "typescript", "eslint", "tests", "coverage"})
+_WINDOWS_BUNDLE_CHECKS = frozenset(
+    {
+        "architecture",
+        "complexity",
+        "coverage",
+        "duplication",
+        "eslint",
+        "ruff",
+        "tests",
+        "typescript",
+    }
+)
 
 PROTOCOL_VERSION = 1
 MAX_FINDINGS = 1000
