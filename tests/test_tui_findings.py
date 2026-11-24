@@ -744,7 +744,9 @@ def test_export_rejects_symbolic_links(tmp_path: Path) -> None:
     assert not (tmp_path / "absent").exists()
 
 
-async def test_narrow_markdown_preview_toggles_without_writing(tmp_path: Path) -> None:
+async def test_narrow_markdown_preview_toggles_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from textual.widgets import Markdown
 
     from sarasec.findings.export import ExportFormat
@@ -752,6 +754,8 @@ async def test_narrow_markdown_preview_toggles_without_writing(tmp_path: Path) -
 
     app, _ = app_with_target(tmp_path)
     before = set(tmp_path.iterdir())
+    opened: list[str] = []
+    monkeypatch.setattr(app, "open_url", opened.append)
     content = "# A report\n\n[external](https://example.invalid)\n\n" + "界\x1b long text\n\n" * 1800
     async with app.run_test(size=(36, 12)) as pilot:
         preview = ReportPreviewScreen(ExportFormat.MARKDOWN, content)
@@ -760,7 +764,10 @@ async def test_narrow_markdown_preview_toggles_without_writing(tmp_path: Path) -
         source = preview.query_one("#report-preview-body", Static)
         viewport = preview.query_one("#report-preview", VerticalScroll)
         assert markdown.display and not source.display
-        assert not markdown.open_links
+        await until(pilot, lambda: markdown.source == preview.body, "rendered Markdown source")
+        markdown.post_message(Markdown.LinkClicked(markdown, "https://example.invalid"))
+        await pilot.pause()
+        assert not opened
         assert "\x1b" not in preview.body and "界�" in preview.body
         assert preview.query_one("#report-preview-title", Static).region.height > 1
         await pilot.press("v")
