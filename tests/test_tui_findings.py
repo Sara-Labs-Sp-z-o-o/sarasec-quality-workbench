@@ -1,8 +1,10 @@
 """Exercise stored results and finding navigation using synthetic data."""
 
+import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
 from policy_support import finding, module, record
 from textual.containers import VerticalScroll
 from textual.widgets import ListView, Static
@@ -50,7 +52,7 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         assert app.active_bindings["enter"].binding.description == "Open run"
         await pilot.press("h")
         assert app.screen is history
-        assert not app.active_bindings["h"].binding.show
+        assert "h" not in app.active_bindings
         await pilot.press("enter")
         assert isinstance(app.screen, ResultsScreen)
         summary = str(app.screen.query_one("#results-summary", Static).render())
@@ -454,3 +456,405 @@ async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> Non
         await pilot.click(await footer_key(pilot, history, "left_square_bracket"))
         await until(pilot, lambda: history.page == 0, "the first history page again")
         assert history.run_ids[0] == "run-00"
+
+
+async def test_export_from_results_saves_stored_verdict_without_overwriting(tmp_path: Path) -> None:
+    from textual.widgets import Input, Select
+
+    from sarasec.findings.export import ExportFormat, export
+    from sarasec.policy.engine import evaluate
+    from sarasec.tui.export import ExportScreen
+
+    app, store = app_with_target(tmp_path)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    run = evaluate(record(module(mode="audit"), target="demo-app"), manifest)
+    store.save_run(run)
+    output = tmp_path / "agent brief.json"
+
+    async with app.run_test(size=(90, 20)) as pilot:
+        await app.push_screen(ResultsScreen(run))
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        screen = app.screen
+        screen.query_one("#export-format", Select).value = ExportFormat.AGENT_JSON
+        screen.query_one("#export-path", Input).value = str(output)
+        await pilot.click("#export-save")
+        status = screen.query_one("#export-status", Static)
+        for _ in range(50):
+            if "Saved agent-json" in str(status.render()):
+                break
+            await pilot.pause(0.05)
+        assert "Saved agent-json" in str(status.render())
+        assert output.read_text(encoding="utf-8") == export(run, ExportFormat.AGENT_JSON)
+
+        await pilot.press("escape")
+        assert isinstance(app.screen, ResultsScreen)
+        output.write_text("keep this", encoding="utf-8")
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        screen = app.screen
+        screen.query_one("#export-path", Input).value = str(output)
+        status = screen.query_one("#export-status", Static)
+        await pilot.click("#export-save")
+        for _ in range(50):
+            if "already exists" in str(status.render()):
+                break
+            await pilot.pause(0.05)
+        assert "already exists" in str(status.render())
+        assert output.read_text(encoding="utf-8") == "keep this"
+        await pilot.press("escape")
+        assert isinstance(app.screen, ResultsScreen)
+        assert store.get_run(run.run_id) == run
+
+
+async def test_export_legacy_run_offers_only_json(tmp_path: Path) -> None:
+    from textual.widgets import Select
+
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import ExportScreen
+
+    app, _ = app_with_target(tmp_path)
+    async with app.run_test(size=(80, 12)) as pilot:
+        await app.push_screen(ResultsScreen(record(target="demo-app")))
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        assert app.screen.query_one("#export-format", Select).value == ExportFormat.JSON
+
+
+async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path) -> None:
+    from textual.widgets import Input, Select
+
+    from sarasec.findings.export import ExportFormat, export
+    from sarasec.policy.engine import evaluate
+    from sarasec.tui.export import ExportScreen, ReportPreviewScreen
+
+    app, _ = app_with_target(tmp_path)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    run = evaluate(record(module(findings=(finding(),), mode="audit"), target="demo-app"), manifest)
+    output = tmp_path / "preview-only.json"
+
+    async with app.run_test(size=(90, 20)) as pilot:
+        results = ResultsScreen(run)
+        await app.push_screen(results)
+        await until(pilot, lambda: bool(results.findings), "the findings list")
+        await pilot.press("enter")
+        assert isinstance(app.screen, FindingScreen)
+        detail = app.screen
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        form = app.screen
+        assert form.record is run
+        selector = form.query_one("#export-format", Select)
+        destination = form.query_one("#export-path", Input)
+        selector.value = ExportFormat.AGENT_JSON
+        destination.value = str(output)
+        await pilot.click("#export-preview")
+        await until(pilot, lambda: isinstance(app.screen, ReportPreviewScreen), "report preview")
+        assert isinstance(app.screen, ReportPreviewScreen)
+        assert app.screen.body == export(run, ExportFormat.AGENT_JSON)
+        assert not output.exists()
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is form
+        assert selector.value == ExportFormat.AGENT_JSON
+        assert destination.value == str(output)
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is detail
+
+
+def test_report_preview_neutralizes_controls_and_caps_display() -> None:
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import PREVIEW_LIMIT, ReportPreviewScreen
+
+    screen = ReportPreviewScreen(ExportFormat.MARKDOWN, "first\n\x1b[2J" + "x" * PREVIEW_LIMIT)
+    assert screen.body.startswith("first\n�[2J")
+    assert len(screen.body) == PREVIEW_LIMIT
+    assert "Save writes the full report" in screen.title_text
+
+
+def test_export_preview_modes_and_suggested_filenames() -> None:
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import DEFAULT_FILENAMES, ReportPreviewScreen
+
+    for fmt in (ExportFormat.MARKDOWN, ExportFormat.SUMMARY):
+        preview = ReportPreviewScreen(fmt, "# Heading")
+        assert preview.rendered
+        assert preview.check_action("toggle_view", ())
+        assert DEFAULT_FILENAMES[fmt].endswith(".md")
+    for fmt in (ExportFormat.JSON, ExportFormat.AGENT_JSON, ExportFormat.SARIF):
+        preview = ReportPreviewScreen(fmt, '{"key": "value"}')
+        assert not preview.rendered
+        assert not preview.check_action("toggle_view", ())
+        assert DEFAULT_FILENAMES[fmt].endswith((".json", ".sarif"))
+
+
+async def test_export_form_arrows_move_focus_and_enter_opens_format(tmp_path: Path) -> None:
+    from textual.widgets import Select
+
+    from sarasec.policy.engine import evaluate
+    from sarasec.tui.export import ExportScreen
+
+    app, _ = app_with_target(tmp_path)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    run = evaluate(record(module(mode="audit"), target="demo-app"), manifest)
+
+    async with app.run_test(size=(80, 18)) as pilot:
+        form = ExportScreen(run)
+        await app.push_screen(form)
+        selector = form.query_one("#export-format", Select)
+        assert app.focused is not None and app.focused.id == "export-format"
+        await pilot.press("enter")
+        assert selector.expanded
+        await pilot.press("down", "escape")
+        assert not selector.expanded
+        assert app.focused is not None and app.focused.id == "export-format"
+        await pilot.press("down")
+        assert not selector.expanded
+        assert app.focused is not None and app.focused.id == "export-path"
+        await pilot.press("enter")
+        assert app.focused is not None and app.focused.id == "export-save"
+        await pilot.press("down")
+        assert app.focused is not None and app.focused.id == "export-preview"
+        await pilot.press("up", "up")
+        assert app.focused is not None and app.focused.id == "export-path"
+
+
+async def test_results_reserves_space_for_findings_in_short_terminal(tmp_path: Path) -> None:
+    app, _ = app_with_target(tmp_path)
+    findings = (finding("one"), finding("two"))
+    modules = [
+        module(key=f"check-{index}", findings=findings if index == 0 else ()) for index in range(12)
+    ]
+    run = record(*modules, target="demo-app")
+
+    async with app.run_test(size=(80, 12)) as pilot:
+        screen = ResultsScreen(run)
+        await app.push_screen(screen)
+        listing = screen.query_one("#findings-list", ListView)
+        await until(
+            pilot,
+            lambda: len(listing.children) == 2 and listing.region.height >= 4,
+            "room for two findings",
+        )
+        assert len(listing.children) == 2
+        assert listing.children[1].region.bottom <= listing.content_region.bottom
+
+
+@pytest.mark.parametrize("operation", ["save", "save_collision", "preview"])
+async def test_ctrl_q_waits_for_active_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    from textual.widgets import Input
+
+    from sarasec.tui.export import ExportScreen
+
+    app, _ = app_with_target(tmp_path)
+    exit_app = app.exit
+    operation_finished = threading.Event()
+    started = threading.Event()
+    release = threading.Event()
+    output = tmp_path / "report.json"
+
+    def block(*args: object) -> None:
+        started.set()
+        if not release.wait(10):
+            raise AssertionError("export worker was not released")
+
+    def write(*args: object) -> Path:
+        block(*args)
+        try:
+            if operation == "save_collision":
+                raise FileExistsError(output)
+            output.write_text("saved", encoding="utf-8")
+            return output
+        finally:
+            operation_finished.set()
+
+    def preview(*args: object) -> str:
+        block(*args)
+        operation_finished.set()
+        return "{}"
+
+    if operation != "preview":
+        monkeypatch.setattr("sarasec.tui.export._write_report", write)
+    else:
+        monkeypatch.setattr("sarasec.tui.export.export", preview)
+    async with app.run_test(size=(90, 24)) as pilot:
+        form = ExportScreen(record(target="demo-app"))
+        await app.push_screen(form)
+        field = form.query_one("#export-path", Input)
+        field.value = str(output)
+        status = form.query_one("#export-status", Static)
+        expected = {
+            "save": "Saved json report",
+            "save_collision": "destination already exists",
+            "preview": "Preview finished",
+        }[operation]
+        exit_states: list[tuple[bool, bool, bool, str]] = []
+
+        def capture_exit(*args: Any, **kwargs: Any) -> None:
+            assert app.screen_stack[-1] is form
+            exit_states.append(
+                (operation_finished.is_set(), field.disabled, output.exists(), str(status.render()))
+            )
+            exit_app(*args, **kwargs)
+
+        monkeypatch.setattr(app, "exit", capture_exit)
+        action = "preview" if operation == "preview" else "save"
+        try:
+            await pilot.click(f"#export-{action}")
+            await until(pilot, started.is_set, "export worker to start")
+            await pilot.press("ctrl+q")
+            assert form.quit_requested and app.is_running
+            assert not output.exists()
+        finally:
+            release.set()
+        await until(pilot, lambda: not app.is_running, "quit after export completes")
+        assert len(exit_states) == 1
+        finished, disabled, saved, message = exit_states[0]
+        assert finished and disabled
+        assert saved == (operation == "save")
+        assert expected in message
+        if saved:
+            assert output.read_text(encoding="utf-8") == "saved"
+
+
+async def test_export_suggested_name_and_folder_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Input, Select
+
+    from sarasec.findings.export import ExportFormat, export
+    from sarasec.policy.engine import evaluate
+    from sarasec.tui.export import DEFAULT_FILENAMES, ExportScreen
+
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    run = evaluate(record(module(mode="audit"), target="demo-app"), manifest)
+    app, _ = app_with_target(tmp_path)
+    folder = tmp_path / "reports with spaces"
+    folder.mkdir()
+    monkeypatch.chdir(tmp_path)
+    async with app.run_test(size=(90, 24)) as pilot:
+        form = ExportScreen(run)
+        await app.push_screen(form)
+        field = form.query_one("#export-path", Input)
+        selector = form.query_one("#export-format", Select)
+        assert field.value == DEFAULT_FILENAMES[ExportFormat.MARKDOWN]
+        selector.value = ExportFormat.SARIF
+        await until(pilot, lambda: field.value.endswith(".sarif"), "SARIF filename")
+        field.value = "custom-name.txt"
+        selector.value = ExportFormat.AGENT_JSON
+        await until(
+            pilot,
+            lambda: form.default_filename == DEFAULT_FILENAMES[ExportFormat.AGENT_JSON],
+            "agent brief filename",
+        )
+        assert field.value == "custom-name.txt"
+        field.value = folder.name
+        output = folder / DEFAULT_FILENAMES[ExportFormat.AGENT_JSON]
+        form.query_one("#export-save").focus()
+        await pilot.press("enter")
+        status = form.query_one("#export-status", Static)
+        await until(pilot, lambda: "Saved" in str(status.render()), "export to folder")
+        assert output.read_bytes() == export(run, ExportFormat.AGENT_JSON).encode()
+
+
+def test_export_rejects_symbolic_links(tmp_path: Path) -> None:
+    from sarasec.findings.export import ExportError, ExportFormat
+    from sarasec.tui.export import _write_report
+
+    folder = tmp_path / "real"
+    folder.mkdir()
+    folder_link = tmp_path / "folder-link"
+    missing_link = tmp_path / "missing-link"
+    try:
+        folder_link.symlink_to(folder, target_is_directory=True)
+        missing_link.symlink_to(tmp_path / "absent")
+    except OSError:
+        pytest.skip("This host does not permit symbolic links")
+    for path in (folder_link, missing_link):
+        with pytest.raises(ExportError, match="symbolic link"):
+            _write_report(record(target="demo-app"), ExportFormat.JSON, path)
+    assert not list(folder.iterdir())
+    assert not (tmp_path / "absent").exists()
+
+
+async def test_narrow_markdown_preview_toggles_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Markdown
+
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import ReportPreviewScreen
+
+    app, _ = app_with_target(tmp_path)
+    before = set(tmp_path.iterdir())
+    opened: list[str] = []
+    monkeypatch.setattr(app, "open_url", opened.append)
+    header = "# A report\n\n[external](https://example.invalid)\n\n"
+    content = header + "界\x1b long text\n\n" * 1800
+    async with app.run_test(size=(36, 12)) as pilot:
+        preview = ReportPreviewScreen(ExportFormat.MARKDOWN, content)
+        await app.push_screen(preview)
+        markdown = preview.query_one(Markdown)
+        source = preview.query_one("#report-preview-body", Static)
+        viewport = preview.query_one("#report-preview", VerticalScroll)
+        assert markdown.display and not source.display
+        await until(pilot, lambda: markdown.source == preview.body, "rendered Markdown source")
+        markdown.post_message(Markdown.LinkClicked(markdown, "https://example.invalid"))
+        await pilot.pause()
+        assert not opened
+        assert "\x1b" not in preview.body and "界�" in preview.body
+        assert preview.query_one("#report-preview-title", Static).region.height > 1
+        await pilot.press("v")
+        assert source.display and not markdown.display
+        assert viewport.max_scroll_x == 0 and viewport.max_scroll_y > 0
+        await pilot.press("v")
+        assert markdown.display and not source.display
+    assert set(tmp_path.iterdir()) == before
+
+
+def test_save_keeps_bytes_after_preview_cutoff(tmp_path: Path) -> None:
+    from sarasec.findings.export import ExportFormat, export
+    from sarasec.tui.export import ReportPreviewScreen, _write_report
+
+    run = record(module(findings=tuple(finding(str(i)) for i in range(30))), target="demo-app")
+    report = export(run, ExportFormat.JSON)
+    preview = ReportPreviewScreen(ExportFormat.JSON, report)
+    assert len(preview.body) < len(report)
+    path = _write_report(run, ExportFormat.JSON, tmp_path / "full.json")
+    assert path.read_bytes() == report.encode()
+
+
+@pytest.mark.parametrize("phase", ["destination", "dropdown", "preview"])
+async def test_ctrl_q_quits_from_export_views(tmp_path: Path, phase: str) -> None:
+    from sarasec.findings.export import ExportFormat
+    from sarasec.tui.export import ExportScreen, ReportPreviewScreen
+
+    app, _ = app_with_target(tmp_path)
+    async with app.run_test(size=(80, 20)) as pilot:
+        if phase == "preview":
+            await app.push_screen(ReportPreviewScreen(ExportFormat.JSON, "{}"))
+        else:
+            form = ExportScreen(record(target="demo-app"))
+            await app.push_screen(form)
+            if phase == "dropdown":
+                await pilot.press("enter")
+                assert form.format_select.expanded
+            else:
+                await pilot.press("down")
+                assert app.focused is not None and app.focused.id == "export-path"
+        await pilot.press("ctrl+q")
+        assert not app.is_running
+
+
+async def test_help_scrolls_in_a_short_terminal(tmp_path: Path) -> None:
+    from sarasec.tui.app import HelpScreen
+
+    app, _ = app_with_target(tmp_path)
+    async with app.run_test(size=(48, 10)) as pilot:
+        await pilot.press("question_mark")
+        assert isinstance(app.screen, HelpScreen)
+        viewport = app.screen.query_one("#help", VerticalScroll)
+        await until(pilot, lambda: viewport.max_scroll_y > 0, "help overflow")
+        await pilot.press("end")
+        await until(pilot, lambda: viewport.scroll_y == viewport.max_scroll_y, "help bottom")

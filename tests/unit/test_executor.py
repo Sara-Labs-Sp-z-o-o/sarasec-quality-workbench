@@ -696,13 +696,10 @@ def test_windows_detached_child_stops_with_the_job(
 
     if status is ExecStatus.CANCELLED:
         threading.Thread(target=cancel_once_started, daemon=True).start()
+    # Leave time for two Python processes to start on a loaded Windows runner.
+    # The child heartbeats for 15 seconds, so it is still active at the 10-second deadline.
     result = run_command(
-        py(
-            target,
-            parent,
-            timeout_s=3 if status is ExecStatus.TIMEOUT else 10,
-            max_output_bytes=4096,
-        ),
+        py(target, parent, timeout_s=10, max_output_bytes=4096),
         policy,
         cancel=cancel,
     )
