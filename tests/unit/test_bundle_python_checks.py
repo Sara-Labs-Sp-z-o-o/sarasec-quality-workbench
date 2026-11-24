@@ -296,3 +296,24 @@ def test_real_mypy(tmp_path: Path, repo: Path) -> None:
     assert not (repo / ".mypy_cache").exists(), "the checkout stays read-only"
     unconfigured = module_of(run_key(tmp_path, repo, "quality.mypy"))
     assert unconfigured.status is ModuleStatus.INCOMPLETE
+
+
+@pytest.mark.parametrize(
+    ("name", "contents", "reason"),
+    [
+        ("mypy.ini", "[mypy]\nplugins = example.py\n", "checkout-configured plugins"),
+        ("setup.cfg", "[mypy]\npython-executable = other.exe\n", "staged Python interpreter"),
+        (
+            "pyproject.toml",
+            '[tool.mypy]\nplugins = ["example.py"]\n',
+            "checkout-configured plugins",
+        ),
+    ],
+)
+def test_windows_mypy_config_blocks_executable_settings(
+    tmp_path: Path, name: str, contents: str, reason: str
+) -> None:
+    (tmp_path / name).write_text(contents, encoding="utf-8")
+    path, problem = mypy_check.windows_config(tmp_path)
+    assert not path
+    assert problem is not None and reason in problem

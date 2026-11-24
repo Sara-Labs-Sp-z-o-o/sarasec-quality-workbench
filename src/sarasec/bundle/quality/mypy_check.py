@@ -10,10 +10,12 @@ the private workspace because the checkout is read-only.
 
 from __future__ import annotations
 
+import configparser
 import os
 import re
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,43 @@ def config_note(root: Path) -> str | None:
         digest = _bundle.file_digest(path)
         return f"config {name} {digest}" if digest else None
     return None
+
+
+def windows_config(root: Path) -> tuple[str, str | None]:
+    """Select and inspect the same repository config that the staged mypy will read."""
+    for name in ("mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg"):
+        path = root / name
+        if not path.is_file():
+            continue
+        try:
+            with path.open("rb") as file:
+                data = file.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                return "", f"{name} exceeds the Windows mypy configuration size limit"
+            text = data.decode("utf-8")
+            if path.suffix == ".toml":
+                tool = tomllib.loads(text).get("tool", {})
+                if not isinstance(tool, dict) or "mypy" not in tool:
+                    continue
+                options = tool["mypy"]
+                if not isinstance(options, dict):
+                    return "", f"{name} has an invalid mypy configuration section"
+            else:
+                parser = configparser.RawConfigParser()
+                parser.read_string(text)
+                if not parser.has_section("mypy"):
+                    if name == "setup.cfg":
+                        continue
+                    return "", f"{name} is missing its [mypy] section"
+                options = parser["mypy"]
+        except (OSError, ValueError, configparser.Error):
+            return "", f"cannot verify mypy configuration in {name}"
+        if options.get("plugins"):
+            return "", "Windows mypy cannot use checkout-configured plugins"
+        if options.get("python_executable") or options.get("python-executable"):
+            return "", "Windows mypy requires its staged Python interpreter"
+        return str(path), None
+    return "", None
 
 
 def parse_output(text: str, root: str) -> tuple[list[dict[str, Any]], int | None, str | None]:
@@ -88,7 +127,22 @@ def parse_output(text: str, root: str) -> tuple[list[dict[str, Any]], int | None
 def run(config: dict[str, Any]) -> Result:
     paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")]
     root = os.getcwd()
-    version = _bundle.run_tool(["mypy", "--version"], timeout=30)
+    windows_options: list[str] = []
+    if os.environ.get("SARASEC_WINDOWS_MYPY") == "1":
+        config_file, problem = windows_config(Path(root))
+        if problem is not None:
+            return Result(unit="modules", detail=problem)
+        mypy = [sys.executable, "-I", "-B", "-m", "mypy"]
+        windows_options = [
+            "--config-file",
+            config_file,
+            "--python-executable",
+            sys.executable,
+            "--no-site-packages",
+        ]
+    else:
+        mypy = ["mypy"]
+    version = _bundle.run_tool([*mypy, "--version"], timeout=30)
     match = re.match(r"mypy (\S+)", version.stdout.decode("utf-8", "replace"))
     if version.returncode != 0 or match is None:
         raise CheckError("cannot determine the mypy version")
@@ -96,7 +150,8 @@ def run(config: dict[str, Any]) -> Result:
     with tempfile.TemporaryDirectory(prefix="mypy-cache-") as cache:
         proc = _bundle.run_tool(
             [
-                "mypy",
+                *mypy,
+                *windows_options,
                 "--show-column-numbers",
                 "--show-error-codes",
                 "--no-pretty",

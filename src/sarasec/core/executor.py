@@ -567,7 +567,7 @@ def run_command(
     command: list[str] = []
     if bundle is None:
         command = [resolve_binary(spec.argv[0], policy, cwd), *spec.argv[1:]]
-    elif bundle.needs_ruff:
+    elif bundle.check_id == "ruff":
         ruff_policy = CommandPolicy(frozenset({"ruff"}), search_path=policy.search_path)
         ruff = Path(resolve_binary("ruff", ruff_policy, cwd))
         if ruff.suffix.lower() != ".exe":
@@ -670,6 +670,8 @@ def run_command(
             )
             if ruff is not None:
                 env["SARASEC_WINDOWS_RUFF"] = str(runtime / "ruff.exe")
+            if bundle.check_id == "mypy":
+                env["SARASEC_WINDOWS_MYPY"] = "1"
         else:
             env = build_env(spec, policy, workspace)
         env.update(extra_env)

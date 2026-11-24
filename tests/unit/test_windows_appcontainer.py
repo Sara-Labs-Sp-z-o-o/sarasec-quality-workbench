@@ -165,7 +165,11 @@ def test_appcontainer_refuses_a_bundled_check_outside_the_windows_allowlist(tmp_
 
     result = module_of(
         run_key(
-            tmp_path, checkout, "quality.mypy", sandbox=True, search_path=str(tmp_path / "tools")
+            tmp_path,
+            checkout,
+            "quality.test_integrity",
+            sandbox=True,
+            search_path=str(tmp_path / "tools"),
         )
     )
 
@@ -252,3 +256,47 @@ def test_windows_staging_cancel_prevents_launch(
     result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True, cancel=cancel))
 
     assert result.status is ModuleStatus.CANCELLED
+
+
+def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    sources = {
+        "app.py": "def load(value):\n    return value\n",
+        "mypy.ini": "[mypy]\nfiles = app.py\ndisallow_untyped_defs = True\n",
+        "mypy.py": 'raise AssertionError("the checkout must not supply mypy")\n',
+    }
+    for path, text in sources.items():
+        (checkout / path).write_bytes(text.encode())
+
+    result = module_of(
+        run_key(
+            tmp_path,
+            checkout,
+            "quality.mypy",
+            sandbox=True,
+            search_path=str(tmp_path / "empty-path"),
+        )
+    )
+
+    assert result.status is ModuleStatus.FINDINGS, result
+    assert result.coverage is not None and result.coverage.analyzed == 1, result
+    assert [(finding.rule_id, finding.path) for finding in result.findings] == [
+        ("no-untyped-def", "app.py"),
+    ]
+    assert {path.name: path.read_bytes() for path in checkout.iterdir()} == {
+        name: text.encode() for name, text in sources.items()
+    }
+
+
+def test_windows_mypy_refuses_checkout_configured_plugins(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_text("value: int = 1\n")
+    (checkout / "mypy.ini").write_text("[mypy]\nfiles = app.py\nplugins = plugin.py\n")
+    (checkout / "plugin.py").write_text('raise AssertionError("unexpected plugin load")\n')
+
+    result = module_of(run_key(tmp_path, checkout, "quality.mypy", sandbox=True))
+
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "Windows mypy cannot use checkout-configured plugins" in (result.reason or "")
