@@ -756,7 +756,8 @@ async def test_narrow_markdown_preview_toggles_without_writing(
     before = set(tmp_path.iterdir())
     opened: list[str] = []
     monkeypatch.setattr(app, "open_url", opened.append)
-    content = "# A report\n\n[external](https://example.invalid)\n\n" + "界\x1b long text\n\n" * 1800
+    header = "# A report\n\n[external](https://example.invalid)\n\n"
+    content = header + "界\x1b long text\n\n" * 1800
     async with app.run_test(size=(36, 12)) as pilot:
         preview = ReportPreviewScreen(ExportFormat.MARKDOWN, content)
         await app.push_screen(preview)
