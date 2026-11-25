@@ -98,7 +98,7 @@ def main() -> None:
         manifest_digest=loaded.digest,
         policy_digest=None,
         ruleset_digest=None,
-        scanner_versions={},
+        scanner_versions={"synthetic-demo": "1.0"},
         started_at=timestamp,
         finished_at=timestamp,
         limits_used={},
@@ -112,13 +112,14 @@ def main() -> None:
         store.save_run(record)
         if args.compare:
             earlier = (datetime.fromisoformat(timestamp) - timedelta(days=1)).isoformat()
-            first = modules[0].model_copy(update={"findings": (finding,)})
+            first = modules[0].model_copy(update={"findings": (finding,), "engine_version": "0.9"})
             reference = record.model_copy(
                 update={
                     "run_id": "SYNTHETIC-REFERENCE",
                     "started_at": earlier,
                     "finished_at": earlier,
                     "modules": (first,),
+                    "scanner_versions": {"synthetic-demo": "0.9"},
                 }
             )
             store.save_run(

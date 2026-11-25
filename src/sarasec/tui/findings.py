@@ -341,6 +341,7 @@ class ComparisonScreen(Screen[None]):
         Binding("enter", "open_selected", "Open selected"),
         Binding("r", "open_reference", "Open reference"),
         Binding("f", "finding_counts", "Finding counts"),
+        Binding("d", "change_details", "Change details"),
     ]
     CSS = """
     #comparison-content { height: 1fr; padding: 0 1; }
@@ -405,6 +406,8 @@ class ComparisonScreen(Screen[None]):
             )
             if value != other
         ]
+        if self.reference.scanner_versions != self.selected.scanner_versions:
+            changed.append("scanner versions")
         return Text(f"Changed: {', '.join(changed)}", style="yellow") if changed else Text()
 
     def _module_table(self, *, compact: bool = False) -> Table:
@@ -477,6 +480,9 @@ class ComparisonScreen(Screen[None]):
         for modules in self.query("#compare-modules").results(Static):
             modules.update(self._module_table(compact=compact))
 
+    def action_change_details(self) -> None:
+        self.app.push_screen(ComparisonChangesScreen(self.reference, self.selected))
+
     def action_open_selected(self) -> None:
         self.app.push_screen(ResultsScreen(self.selected))
 
@@ -485,6 +491,126 @@ class ComparisonScreen(Screen[None]):
 
     def action_finding_counts(self) -> None:
         self.app.push_screen(FindingCountsScreen(self.reference, self.selected))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+def _changed_values(entries: tuple[tuple[str, str | None, str | None], ...]) -> Text:
+    details = Text(overflow="fold")
+    for label, reference, selected in entries:
+        if reference == selected:
+            continue
+        if details:
+            details.append("\n\n")
+        old = clean(reference) if reference is not None else "not recorded"
+        new = clean(selected) if selected is not None else "not recorded"
+        details.append(clean(label) + "\n", style="bold")
+        details.append(f"  Reference: {old}\n  Selected:  {new}")
+    return details
+
+
+class ComparisonChangesScreen(Screen[None]):
+    """Display exact recorded changes with room for versions and digests to wrap."""
+
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #comparison-changes { height: 1fr; padding: 0 1; }
+    #compare-change-details { height: auto; }
+    """
+
+    def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
+        super().__init__()
+        self.reference = reference
+        self.selected = selected
+
+    def _details(self) -> Text:
+        before, after = self.reference, self.selected
+        result = Text(overflow="fold")
+        result.append("CHANGE DETAILS\n", style="bold cyan")
+        result.append(f"Reference: {clean(before.run_id)}\nSelected:  {clean(after.run_id)}")
+        configuration = _changed_values(
+            (
+                ("Profile", before.profile, after.profile),
+                ("Manifest digest", before.manifest_digest, after.manifest_digest),
+                ("Ruleset digest", before.ruleset_digest, after.ruleset_digest),
+                ("Policy digest", before.policy_digest, after.policy_digest),
+            )
+        )
+        scanners = _changed_values(
+            tuple(
+                (key, before.scanner_versions.get(key), after.scanner_versions.get(key))
+                for key in sorted(before.scanner_versions.keys() | after.scanner_versions.keys())
+            )
+        )
+        reference = {module.key: module for module in before.modules}
+        selected = {module.key: module for module in after.modules}
+        changes = Text(overflow="fold")
+        for key in sorted(reference.keys() & selected.keys()):
+            details = self._check_changes(reference[key], selected[key])
+            if details:
+                if changes:
+                    changes.append("\n\n")
+                changes.append(clean(key) + "\n", style="bold cyan")
+                changes.append_text(details)
+        for title, details in (
+            ("RUN CONFIGURATION", configuration),
+            ("SCANNER VERSIONS", scanners),
+            ("CHECK PROVENANCE", changes),
+        ):
+            if details:
+                result.append(f"\n\n{title}\n", style="bold cyan")
+                result.append_text(details)
+        if not (configuration or scanners or changes):
+            result.append("\n\nNo differences in recorded scanner versions or configuration.")
+        return result
+
+    @staticmethod
+    def _check_changes(before: ModuleResult, after: ModuleResult) -> Text:
+        left, right = before.plugin, after.plugin
+        return _changed_values(
+            (
+                ("Engine", before.engine, after.engine),
+                ("Engine version", before.engine_version, after.engine_version),
+                ("Mode", before.mode, after.mode),
+                ("Plugin ID", left.plugin_id if left else None, right.plugin_id if right else None),
+                (
+                    "Plugin version",
+                    left.plugin_version if left else None,
+                    right.plugin_version if right else None,
+                ),
+                (
+                    "Plugin check",
+                    left.check_id if left else None,
+                    right.check_id if right else None,
+                ),
+                ("Host API", left.host_api if left else None, right.host_api if right else None),
+                (
+                    "Package digest",
+                    left.package_digest if left else None,
+                    right.package_digest if right else None,
+                ),
+                (
+                    "Config digest",
+                    left.config_digest if left else None,
+                    right.config_digest if right else None,
+                ),
+                (
+                    "Coverage unit",
+                    before.coverage.unit if before.coverage else None,
+                    after.coverage.unit if after.coverage else None,
+                ),
+            )
+        )
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="comparison-changes"):
+            yield Static(self._details(), id="compare-change-details")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#comparison-changes", VerticalScroll).focus()
 
     def action_back(self) -> None:
         self.app.pop_screen()

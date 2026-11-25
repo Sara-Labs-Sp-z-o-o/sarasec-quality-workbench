@@ -69,6 +69,7 @@ class HelpScreen(ModalScreen[None]):
                     ("E", "Export the stored run"),
                     ("B / C", "Set reference / compare in History"),
                     ("F / R", "Finding counts / open reference in Compare"),
+                    ("D", "Scanner and configuration changes in Compare"),
                 ),
             )
             yield Static(
