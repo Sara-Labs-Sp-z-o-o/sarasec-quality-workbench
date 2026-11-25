@@ -352,6 +352,8 @@ def test_windows_mypy_config_refuses_missing_type_suppression(
         ("import dep  # type: ignore[]\n", True),
         ("# mypy: no-ignore-errors = false\nimport dep\n", True),
         ("# mypy: ignore-missing-imports\nimport dep\n", True),
+        ("\ufeff# mypy: ignore-errors\nimport dep\n", True),
+        ("value = 1\rimport dep  # type: ignore\r", True),
         ('"""\n# mypy: ignore-missing-imports\n"""\nimport dep\n', True),
         ('example = "import dep  # type: ignore[import-not-found]"\n', False),
         ("f('text')  # type: ignore[arg-type]\n", False),
@@ -361,5 +363,5 @@ def test_windows_mypy_config_refuses_missing_type_suppression(
 def test_windows_mypy_checks_import_suppression_in_source(
     tmp_path: Path, source: str, blocks_coverage: bool
 ) -> None:
-    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    (tmp_path / "app.PY").write_bytes(source.encode())
     assert (mypy_check.windows_source_coverage_problem(tmp_path) is not None) == blocks_coverage

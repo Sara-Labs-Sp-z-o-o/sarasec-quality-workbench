@@ -89,21 +89,20 @@ def _source_hides_dependency_types(path: Path) -> bool:
     has_code = False
     in_import = False
     has_directive = False
-    with path.open("rb") as source:
+    with tokenize.open(path) as source:
 
-        def read_line() -> bytes:
+        def read_line() -> str:
             nonlocal has_directive
             line = source.readline()
             # Mypy reads these directives from raw lines, including multiline strings.
-            if line.lstrip().startswith(b"#"):
-                directive = line.lstrip().decode("ascii", errors="replace")
-                if _MYPY_DIRECTIVE.match(directive) and _MYPY_IMPORT_SUPPRESSION.search(
-                    directive.replace("-", "_")
-                ):
-                    has_directive = True
+            directive = line.lstrip()
+            if _MYPY_DIRECTIVE.match(directive) and _MYPY_IMPORT_SUPPRESSION.search(
+                directive.replace("-", "_")
+            ):
+                has_directive = True
             return line
 
-        for token in tokenize.tokenize(read_line):
+        for token in tokenize.generate_tokens(read_line):
             if has_directive:
                 return True
             if token.type == tokenize.COMMENT:
@@ -132,7 +131,7 @@ def windows_source_coverage_problem(root: Path) -> str | None:
         # Mypy may follow imports outside the explicitly selected files.
         for directory, _, names in os.walk(root, onerror=unreadable):
             for name in names:
-                if name.endswith((".py", ".pyi")) and _source_hides_dependency_types(
+                if name.lower().endswith((".py", ".pyi")) and _source_hides_dependency_types(
                     Path(directory) / name
                 ):
                     return (
