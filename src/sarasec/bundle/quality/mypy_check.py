@@ -34,6 +34,7 @@ _FAILED = re.compile(r"^Found (\d+) errors? in (\d+) files? \(checked (\d+) sour
 _BLOCKED = re.compile(
     r"^Found (\d+) errors? in (\d+) files? \(errors prevented further checking\)$"
 )
+_MISSING_TARGET = b"mypy: error: Missing target module, package, files, or command."
 _LEVELS = {"error": "medium", "warning": "low"}
 
 
@@ -134,12 +135,15 @@ def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] 
         root = root.resolve(strict=True)
         parsed: dict[str, str] = {}
         module_count = None
-        for line in log.decode("utf-8").splitlines():
+        for raw_line in log.splitlines():
+            line = raw_line.decode("utf-8")
             if line.startswith("LOG:  Parsing "):
                 source = _PARSED_SOURCE.fullmatch(line)
-                if source is None or source[2] in parsed or module_count is not None:
+                if source is None or module_count is not None:
                     return None
-                parsed[source[2]] = source[1]
+                # Parallel mypy can log the same parse in both coordinator and worker.
+                if parsed.setdefault(source[2], source[1]) != source[1]:
+                    return None
             elif line.startswith("LOG:  Build finished"):
                 complete = _BUILD_COMPLETE.fullmatch(line)
                 if complete is None or module_count is not None:
@@ -150,7 +154,19 @@ def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] 
 
         paths = set()
         for filename in parsed.values():
-            path = (root / filename).resolve(strict=True)
+            candidate = root / filename
+            try:
+                path = candidate.resolve(strict=True)
+            except FileNotFoundError:
+                # Mypy synthesizes empty package initializers for some package roots.
+                parent = candidate.parent.resolve(strict=True)
+                if (
+                    candidate.name == "__init__.py"
+                    and parent.is_relative_to(root)
+                    and parent.is_dir()
+                ):
+                    continue
+                raise
             if path.is_relative_to(root) and not path.is_dir():
                 paths.add(path)
         return paths if len(paths) >= checked else None
@@ -311,9 +327,8 @@ def run(config: dict[str, Any]) -> Result:
             else _bundle.MAX_TOOL_STDERR_BYTES,
         )
     text = proc.stdout.decode("utf-8", "replace")
-    combined = text + proc.stderr.decode("utf-8", "replace")
     versions = {"mypy": match.group(1)}
-    if "Missing target module, package, files, or command" in combined:
+    if proc.returncode == 2 and _MISSING_TARGET in (proc.stdout + b"\n" + proc.stderr).splitlines():
         return Result(
             analyzed=0,
             detail="not configured: mypy has no files to check; set paths or files in its config",

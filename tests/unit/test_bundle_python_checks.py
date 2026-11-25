@@ -375,3 +375,18 @@ def test_windows_mypy_refuses_an_incomplete_source_log(tmp_path: Path) -> None:
         b"LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\n"
     )
     assert mypy_check.windows_analyzed_sources(tmp_path, log, checked=1) is None
+
+
+def test_windows_mypy_scope_accepts_duplicate_logs_and_synthetic_packages(tmp_path: Path) -> None:
+    package = tmp_path / "with\u2028separator"
+    package.mkdir()
+    app = package / "app.py"
+    app.touch()
+    parsed = f"LOG:  Parsing {app} (namespace.app)\r\n"
+    log = (
+        parsed
+        + parsed
+        + f"LOG:  Parsing {package / '__init__.py'} (namespace)\r\n"
+        + "LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\r\n"
+    ).encode()
+    assert mypy_check.windows_analyzed_sources(tmp_path, log, checked=1) == {app.resolve()}

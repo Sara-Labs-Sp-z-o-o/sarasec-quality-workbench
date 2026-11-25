@@ -319,8 +319,9 @@ def test_windows_mypy_checks_suppressions_only_in_analyzed_sources(
     tmp_path: Path, follow_fixture: bool
 ) -> None:
     checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    (checkout / "app.py").write_bytes(b"import fixture\n" if follow_fixture else b"x: int = 1\n")
+    sources = checkout / "Missing target module, package, files, or command\u2028"
+    sources.mkdir(parents=True)
+    (sources / "app.py").write_bytes(b"import fixture\n" if follow_fixture else b"x: int = 1\n")
     (checkout / "fixture.py").write_bytes(b"import missing_dep  # type: ignore[import-not-found]\n")
     (checkout / "mypy.ini").write_bytes(b"[mypy]\nfiles = .\nexclude = fixture[.]py$\n")
 
