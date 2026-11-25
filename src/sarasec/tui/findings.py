@@ -379,7 +379,9 @@ class ComparisonScreen(Screen[None]):
             label = Text(clean(key), style="bold")
             if before is not None and after is not None:
                 if (before.engine, before.engine_version, before.plugin) != (
-                    after.engine, after.engine_version, after.plugin
+                    after.engine,
+                    after.engine_version,
+                    after.plugin,
                 ):
                     label.append("\nScanner/config changed", style="yellow")
                 if before.mode != after.mode:
