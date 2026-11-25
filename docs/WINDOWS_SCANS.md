@@ -1,8 +1,9 @@
 # Scanning from a Windows workstation
 
-Native Windows supports the default bundle's offline Ruff, complexity,
+Native Windows supports the default bundle's offline Ruff, mypy, complexity,
 duplication, architecture, and test integrity checks. It also supports the
-TypeScript, ESLint, JUnit, coverage, and performance-budget report readers. Use an x64 Windows installation
+TypeScript, ESLint, JUnit, coverage, and performance-budget report readers.
+Use an x64 Windows installation
 with NTFS and a standalone CPython installation (3.12–3.14). Ruff also needs
 `ruff.exe` on the trusted search path. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
@@ -18,6 +19,19 @@ Ruff reports incomplete when it finds a candidate configuration in a checkout
 ancestor or user configuration directory. Put the checkout in a directory tree
 with no inherited configuration and keep its configuration files inside the
 checkout.
+
+Windows mypy stages mypy and its runtime dependencies from the Python
+environment that runs SaraSec. Install mypy in that environment and keep it
+outside the checkout being scanned. CI uses the
+version pinned in the development lock. The checkout's configuration is used
+and the type cache lives in the private AppContainer workspace. Candidate
+configuration outside the checkout makes the check incomplete. This applies
+to checkout settings that select a Python executable or load mypy plugins as
+well. The staged check analyzes source and local stubs. It does not use the
+host's installed third-party packages for import resolution. Reported missing
+dependency types make the check incomplete. The check also reports incomplete
+when configuration or comments in staged `.py` and `.pyi` files can suppress
+import errors.
 
 Run other checks, including checks with explicit network grants, in an
 Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.

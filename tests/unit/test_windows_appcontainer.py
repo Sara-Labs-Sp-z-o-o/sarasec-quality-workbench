@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 from bundle_support import module_of, run_key
 
-from sarasec.core import winstage
+from sarasec.core import executor, winstage
 from sarasec.core.planner import Context
-from sarasec.core.winappcontainer import _registry_read_capability, disposable_profile
+from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
 from sarasec.core.winstage import seal_inputs
 from sarasec.findings.models import ModuleStatus
@@ -258,3 +258,101 @@ def test_windows_staging_cancel_prevents_launch(
     result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True, cancel=cancel))
 
     assert result.status is ModuleStatus.CANCELLED
+
+
+def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    sources = {
+        "app.py": "def load(value):\n    return value\n",
+        "mypy.ini": "[mypy]\nfiles = app.py\ndisallow_untyped_defs = True\n",
+        "mypy.py": 'raise AssertionError("the checkout must not supply mypy")\n',
+    }
+    for path, text in sources.items():
+        (checkout / path).write_bytes(text.encode())
+
+    cache_paths: list[Path] = []
+
+    @contextmanager
+    def tracked_profile() -> Iterator[AppContainer]:
+        with disposable_profile() as profile:
+            cache_paths.append(profile.workspace / "mypy-cache")
+            yield profile
+
+    monkeypatch.setattr(executor, "disposable_profile", tracked_profile)
+    result = module_of(
+        run_key(
+            tmp_path,
+            checkout,
+            "quality.mypy",
+            sandbox=True,
+            search_path=str(tmp_path / "empty-path"),
+        )
+    )
+
+    assert result.status is ModuleStatus.FINDINGS, result.reason
+    assert len(cache_paths) == 1 and not cache_paths[0].exists()
+    assert result.coverage is not None and result.coverage.analyzed == 1, result
+    assert [(finding.rule_id, finding.path) for finding in result.findings] == [
+        ("no-untyped-def", "app.py"),
+    ]
+    assert {path.name: path.read_bytes() for path in checkout.iterdir()} == {
+        name: text.encode() for name, text in sources.items()
+    }
+
+
+def test_windows_mypy_refuses_checkout_configured_plugins(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "app.py").write_text("value: int = 1\n")
+    (checkout / "mypy.ini").write_text("[mypy]\nfiles = app.py\nplugins = plugin.py\n")
+    (checkout / "plugin.py").write_text('raise AssertionError("unexpected plugin load")\n')
+
+    result = module_of(run_key(tmp_path, checkout, "quality.mypy", sandbox=True))
+
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "Windows mypy cannot use checkout-configured plugins" in (result.reason or "")
+
+
+@pytest.mark.parametrize("suppression", ["config", "inline"])
+def test_windows_mypy_does_not_pass_when_dependency_types_are_hidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suppression: str
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    import_line = "from typed_dep import f"
+    config = "[mypy]\nfiles = app.py\n"
+    if suppression == "config":
+        config += "[mypy-typed_dep]\nignore_missing_imports = True\n"
+    else:
+        import_line += "  # type: ignore[import-not-found]"
+    (checkout / "app.py").write_text(import_line + '\nf("text")\n')
+    (checkout / "mypy.ini").write_text(config)
+    host_types = tmp_path / "host-types"
+    host_types.mkdir()
+    (host_types / "typed_dep.pyi").write_text("def f(value: int) -> None: ...\n")
+    monkeypatch.setenv("MYPYPATH", str(host_types))
+    reference = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "mypy",
+            "--no-incremental",
+            "--cache-dir",
+            str(tmp_path / "host-cache"),
+        ],
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert reference.returncode == 1, reference.stdout + reference.stderr
+    assert "[arg-type]" in reference.stdout
+
+    result = module_of(run_key(tmp_path, checkout, "quality.mypy", sandbox=True))
+
+    assert result.status is ModuleStatus.INCOMPLETE, result.reason
+    assert "cannot verify dependency type coverage" in (result.reason or "")

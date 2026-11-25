@@ -40,14 +40,14 @@ from sarasec.core.executor import CommandSpec, ExecStatus, require_platform_sand
 from sarasec.core.netgrant import GRANT_VARIABLE, NetworkGrant, network_grant
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
-from sarasec.core.winstage import WindowsBundleCheck, outside_ruff_config
+from sarasec.core.winstage import WindowsBundleCheck, outside_tool_config
 from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import CheckKind
 from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
-# These checks use only staged CPython and, for Ruff, one pinned launch path.
+# These checks use staged CPython, with explicit runtime staging for Ruff and mypy.
 _WINDOWS_BUNDLE_CHECKS = frozenset(
     {
         "architecture",
@@ -55,6 +55,7 @@ _WINDOWS_BUNDLE_CHECKS = frozenset(
         "coverage",
         "duplication",
         "eslint",
+        "mypy",
         "performance_budget",
         "ruff",
         "test_integrity",
@@ -208,11 +209,9 @@ class PluginCheckAdapter:
                     for item in load_lock()
                 )
             ):
-                if check.id == "ruff" and (problem := outside_ruff_config(ctx.repo_path)):
+                if problem := outside_tool_config(ctx.repo_path, check.id):
                     return AdapterResult(incomplete_reason=problem)
-                windows_check = WindowsBundleCheck(
-                    root, script.relative_to(root), check.id == "ruff"
-                )
+                windows_check = WindowsBundleCheck(root, script.relative_to(root), check.id)
             return self._execute(ctx, script, windows_check)
 
     def _execute(
@@ -224,6 +223,12 @@ class PluginCheckAdapter:
 
         require_platform_sandbox(ctx.policy, windows_bundle=windows_check is not None)
         for tool in check.tools:
+            if (
+                windows_check is not None
+                and windows_check.check_id == "mypy"
+                and tool.name == "mypy"
+            ):
+                continue  # Windows launches the module from staged Python rather than a PATH tool.
             if shutil.which(tool.name, path=ctx.policy.search_path) is None:
                 return AdapterResult(
                     incomplete_reason=f"required tool not found: {safe_text(tool.name)}"
