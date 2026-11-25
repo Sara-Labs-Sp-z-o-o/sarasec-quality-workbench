@@ -296,3 +296,72 @@ def test_real_mypy(tmp_path: Path, repo: Path) -> None:
     assert not (repo / ".mypy_cache").exists(), "the checkout stays read-only"
     unconfigured = module_of(run_key(tmp_path, repo, "quality.mypy"))
     assert unconfigured.status is ModuleStatus.INCOMPLETE
+
+
+@pytest.mark.parametrize(
+    ("name", "contents", "reason"),
+    [
+        ("mypy.ini", "[mypy]\nplugins = example.py\n", "checkout-configured plugins"),
+        ("setup.cfg", "[mypy]\npython-executable = other.exe\n", "staged Python interpreter"),
+        (
+            "pyproject.toml",
+            '[tool.mypy]\nplugins = ["example.py"]\n',
+            "checkout-configured plugins",
+        ),
+    ],
+)
+def test_windows_mypy_config_blocks_executable_settings(
+    tmp_path: Path, name: str, contents: str, reason: str
+) -> None:
+    (tmp_path / name).write_text(contents, encoding="utf-8")
+    path, problem = mypy_check.windows_config(tmp_path)
+    assert not path
+    assert problem is not None and reason in problem
+
+
+@pytest.mark.parametrize(
+    ("name", "contents"),
+    [
+        ("mypy.ini", "[mypy]\nignore_missing_imports = True\n"),
+        ("mypy.ini", "[mypy]\nno_ignore_missing_imports = False\n"),
+        ("mypy.ini", "[mypy]\n[mypy-app]\nignore_errors = True\n"),
+        ("mypy.ini", "[mypy]\n[mypy-typed_dep]\nignore_missing_imports = yes\n"),
+        ("mypy.ini", "[mypy]\n[mypy-app]\ndisable_error_code = import-not-found\n"),
+        (
+            "pyproject.toml",
+            '[tool.mypy]\n[[tool.mypy.overrides]]\nmodule = "typed_dep"\n'
+            "ignore_missing_imports = true\n",
+        ),
+    ],
+)
+def test_windows_mypy_config_refuses_missing_type_suppression(
+    tmp_path: Path, name: str, contents: str
+) -> None:
+    (tmp_path / name).write_text(contents, encoding="utf-8")
+    path, problem = mypy_check.windows_config(tmp_path)
+    assert not path
+    assert problem is not None and "cannot verify dependency type coverage" in problem
+
+
+@pytest.mark.parametrize(
+    ("source", "blocks_coverage"),
+    [
+        ("import dep  # type: ignore[import-not-found]\n", True),
+        ("from dep import (\n    f,  # type: ignore\n)\n", True),
+        ("# type: ignore\nimport dep\n", True),
+        ("import dep  # type: ignore[]\n", True),
+        ("# mypy: no-ignore-errors = false\nimport dep\n", True),
+        ("# mypy: ignore-missing-imports\nimport dep\n", True),
+        ("\ufeff# mypy: ignore-errors\nimport dep\n", True),
+        ("value = 1\rimport dep  # type: ignore\r", True),
+        ('"""\n# mypy: ignore-missing-imports\n"""\nimport dep\n', True),
+        ('example = "import dep  # type: ignore[import-not-found]"\n', False),
+        ("f('text')  # type: ignore[arg-type]\n", False),
+        ("f('text')  # type: ignore\n", False),
+    ],
+)
+def test_windows_mypy_checks_import_suppression_in_source(
+    tmp_path: Path, source: str, blocks_coverage: bool
+) -> None:
+    (tmp_path / "app.PY").write_bytes(source.encode())
+    assert (mypy_check.windows_source_coverage_problem(tmp_path) is not None) == blocks_coverage

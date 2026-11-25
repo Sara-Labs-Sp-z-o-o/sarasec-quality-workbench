@@ -6,9 +6,11 @@ import os
 import shutil
 import stat
 import sys
+import sysconfig
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from typing import IO
 
@@ -22,24 +24,40 @@ class WindowsBundleCheck:
 
     package: Path
     script: Path
-    needs_ruff: bool
+    check_id: str
 
 
-def outside_ruff_config(checkout: Path) -> str | None:
-    """Conservatively detect discovery inputs that staging cannot preserve."""
-    locations = list(checkout.resolve().parents)
-    for variable in ("APPDATA", "XDG_CONFIG_HOME"):
-        if directory := os.environ.get(variable):
-            locations.append(Path(directory) / "ruff")
-    for location in locations:
-        for name in (".ruff.toml", "ruff.toml", "pyproject.toml"):
-            try:
-                (location / name).lstat()
-            except FileNotFoundError:
-                continue
-            except OSError:
-                return "cannot verify Ruff configuration outside the checkout"
-            return f"Ruff configuration outside the checkout may be inherited ({name})"
+def outside_tool_config(checkout: Path, check_id: str) -> str | None:
+    """Conservatively detect configuration outside the staged tree."""
+    candidates: tuple[str, ...]
+    if check_id == "ruff":
+        name = "Ruff"
+        candidates = (".ruff.toml", "ruff.toml", "pyproject.toml")
+        user_files = [
+            Path(directory) / "ruff" / candidate
+            for variable in ("APPDATA", "XDG_CONFIG_HOME")
+            if (directory := os.environ.get(variable))
+            for candidate in candidates
+        ]
+    elif check_id == "mypy":
+        name = "mypy"
+        candidates = ("mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg")
+        home = Path.home()
+        user_files = [home / ".config" / "mypy" / "config", home / ".mypy.ini"]
+        if directory := os.environ.get("XDG_CONFIG_HOME"):
+            user_files.append(Path(directory) / "mypy" / "config")
+    else:
+        return None
+
+    paths = [parent / filename for parent in checkout.resolve().parents for filename in candidates]
+    for path in (*paths, *user_files):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return f"cannot verify {name} configuration outside the checkout"
+        return f"{name} configuration outside the checkout may be inherited ({path.name})"
     return None
 
 
@@ -346,6 +364,53 @@ else:
         raise OSError("Windows staging requires Windows")
 
 
+_MYPY_DISTRIBUTIONS = (
+    "mypy",
+    "mypy-extensions",
+    "pathspec",
+    "typing-extensions",
+    "librt",
+    "ast-serialize",
+)
+
+
+def _stage_mypy(
+    checkout: Path, target: Path, copy: Callable[[str | Path, str | Path], None]
+) -> None:
+    """Copy only the host interpreter's installed mypy runtime and its allowlisted dependencies."""
+    installed_roots = {Path(sysconfig.get_path(key)).resolve() for key in ("purelib", "platlib")}
+    for name in _MYPY_DISTRIBUTIONS:
+        try:
+            dist = metadata.distribution(name)
+        except metadata.PackageNotFoundError as exc:
+            if name in {"librt", "ast-serialize"}:
+                continue  # Older mypy releases do not use these compiled dependencies.
+            raise OSError(
+                f"install {name} in the SaraSec Python environment for Windows mypy"
+            ) from exc
+        root = Path(str(dist.locate_file(""))).resolve(strict=True)
+        if root not in installed_roots or root.is_relative_to(checkout) or dist.files is None:
+            raise OSError(f"cannot verify installed distribution location: {name}")
+        for entry in dist.files:
+            relative = Path(str(entry))
+            if relative.is_absolute() or relative.drive or not relative.parts:
+                raise OSError(f"invalid installed distribution path: {name}")
+            if ".." in relative.parts or "__pycache__" in relative.parts:
+                continue
+            if relative.suffix.lower() in (".pth", ".pyc"):
+                continue
+            if relative.parts[0].lower() in {"sitecustomize.py", "usercustomize.py"}:
+                raise OSError(f"unexpected Python startup hook in {name}")
+            source = (root / relative).resolve(strict=True)
+            if not source.is_relative_to(root) or not source.is_file():
+                raise OSError(f"cannot verify installed runtime file: {name}/{relative}")
+            destination = target / relative
+            if destination.exists():
+                raise OSError(f"overlapping installed runtime file: {name}/{relative}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            copy(source, destination)
+
+
 def stage_bundle_check(
     checkout: Path,
     bundle: WindowsBundleCheck,
@@ -379,6 +444,8 @@ def stage_bundle_check(
             )
     if ruff is not None:
         copy_file(ruff, runtime / "ruff.exe")
+    if bundle.check_id == "mypy":
+        _stage_mypy(checkout, runtime / "Lib" / "site-packages", copy_file)
 
     # The adapter already copied and verified the digest of this private package.
     staged_package = destination / "package"
