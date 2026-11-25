@@ -14,6 +14,7 @@ import configparser
 import contextlib
 import os
 import re
+import stat
 import sys
 import tempfile
 import tokenize
@@ -132,7 +133,7 @@ _UNVERIFIED_SOURCES = "Windows mypy could not verify source-level import suppres
 def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] | None:
     """Use mypy's parse log only when it accounts for the entire non-incremental build."""
     try:
-        root = root.resolve(strict=True)
+        root = root.absolute()
         parsed: dict[str, str] = {}
         module_count = None
         for raw_line in log.splitlines():
@@ -154,21 +155,21 @@ def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] 
 
         paths = set()
         for filename in parsed.values():
-            candidate = root / filename
+            # The sealed checkout has no reparse points. Avoid reopening its host-only ancestors.
+            path = Path(os.path.abspath(root / filename))
+            if not path.is_relative_to(root):
+                continue
             try:
-                path = candidate.resolve(strict=True)
+                mode = path.stat().st_mode
             except FileNotFoundError:
                 # Mypy synthesizes empty package initializers for some package roots.
-                parent = candidate.parent.resolve(strict=True)
-                if (
-                    candidate.name == "__init__.py"
-                    and parent.is_relative_to(root)
-                    and parent.is_dir()
-                ):
+                if path.name == "__init__.py" and path.parent.is_dir():
                     continue
                 raise
-            if path.is_relative_to(root) and not path.is_dir():
+            if stat.S_ISREG(mode):
                 paths.add(path)
+            elif not stat.S_ISDIR(mode):
+                return None
         return paths if len(paths) >= checked else None
     except (OSError, ValueError, RuntimeError):
         return None
