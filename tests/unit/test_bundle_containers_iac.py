@@ -488,10 +488,9 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     (repo / "k8s" / "pod.yaml").write_text(POD)
     (repo / "docker").mkdir()
     (repo / "docker" / "Dockerfile").write_text("#trivy:ignore:DS-0002\n" + DOCKERFILE)
+    paths = ["INFRA", "K8S"] if sys.platform == "win32" else ["infra", "k8s"]
     scoped = module_of(
-        run_key(
-            tmp_path, repo, "security.containers_iac", {"paths": ["infra", "k8s"]}, sandbox=True
-        )
+        run_key(tmp_path, repo, "security.containers_iac", {"paths": paths}, sandbox=True)
     )
     assert scoped.status is ModuleStatus.FINDINGS, scoped.reason
     assert {f.path for f in scoped.findings} == {"infra/main.tf", "k8s/pod.yaml"}
@@ -501,8 +500,13 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     assert len(prints) == len(scoped.findings), "no two findings share an identity"
     assert scoped.coverage and "1 terraform" in (scoped.coverage.detail or "")
     assert "dockerfile" not in (scoped.coverage.detail or ""), "outside the chosen paths"
-    (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
-    whole = module_of(run_key(tmp_path, repo, "security.containers_iac", sandbox=True))
+    if sys.platform == "win32":
+        (repo / "docker" / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
+        settings = {"paths": ["DOCKER"]}
+    else:
+        (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
+        settings = None
+    whole = module_of(run_key(tmp_path, repo, "security.containers_iac", settings, sandbox=True))
     assert whole.status is ModuleStatus.INCOMPLETE
     assert whole.reason is not None and "Dockerfile-prod" in whole.reason
     assert any(f.rule_id == "suppression/inline" for f in whole.findings)

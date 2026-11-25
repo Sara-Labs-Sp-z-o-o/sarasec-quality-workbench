@@ -32,6 +32,7 @@ import sys
 import tempfile
 from collections import Counter
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 import _bundle
@@ -266,6 +267,29 @@ def _is_dir(path: str) -> bool:
     return os.path.isdir(path)
 
 
+def _staged_path(path: str) -> str:
+    """Use the on-disk spelling for Trivy and the case-sensitive coverage audit."""
+    if path == ".":
+        return path
+    current = Path(".")
+    for part in Path(path).parts:
+        with os.scandir(current) as entries:
+            name = next(
+                (
+                    entry.name
+                    for entry in entries
+                    if ntpath.normcase(entry.name) == ntpath.normcase(part)
+                ),
+                None,
+            )
+        if name is None or not os.path.samefile(current / part, current / name):
+            raise CheckError(
+                f"path does not exist in the staged checkout: {_bundle.clean(path, 80)}"
+            )
+        current /= name
+    return _bundle.safe_relative(current.as_posix())
+
+
 def _scan(
     base: str, is_dir: bool, cache: str, trivy: str, *, windows_staged: bool
 ) -> tuple[list[dict[str, Any]], Examined, list[str]]:
@@ -298,11 +322,10 @@ def _scan(
 
 
 def run(config: dict[str, Any]) -> Result:
-    paths = sorted(
-        {_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")} or {"."}
-    )
-    kinds = {path: _is_dir(path) for path in paths}
     staged_tool = os.environ.get("SARASEC_WINDOWS_TRIVY")
+    scopes = {_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")} or {"."}
+    paths = sorted({_staged_path(path) if staged_tool else path for path in scopes})
+    kinds = {path: _is_dir(path) for path in paths}
     trivy = staged_tool or "trivy"
     probe = _bundle.run_tool([trivy, "--version"], timeout=60)
     match = _VERSION.search(probe.stdout.decode("utf-8", "replace"))
