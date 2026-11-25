@@ -36,7 +36,13 @@ from sarasec.bundle import load_lock
 from sarasec.config.loader import canonical_json
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
-from sarasec.core.executor import CommandSpec, ExecStatus, require_platform_sandbox, run_command
+from sarasec.core.executor import (
+    CommandSpec,
+    ExecStatus,
+    find_windows_scanner,
+    require_platform_sandbox,
+    run_command,
+)
 from sarasec.core.netgrant import GRANT_VARIABLE, NetworkGrant, network_grant
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
@@ -47,7 +53,7 @@ from sarasec.plugins.descriptor import CheckKind
 from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
-# These checks use staged CPython, with explicit runtime staging for Ruff and mypy.
+# Windows stages the verified package and the tools required by these offline checks.
 _WINDOWS_BUNDLE_CHECKS = {
     "quality": frozenset(
         {
@@ -64,7 +70,7 @@ _WINDOWS_BUNDLE_CHECKS = {
             "typescript",
         }
     ),
-    "security": frozenset({"dependencies"}),
+    "security": frozenset({"dependencies", "secrets"}),
 }
 
 PROTOCOL_VERSION = 1
@@ -231,7 +237,12 @@ class PluginCheckAdapter:
                 and tool.name == "mypy"
             ):
                 continue  # Windows launches the module from staged Python rather than a PATH tool.
-            if shutil.which(tool.name, path=ctx.policy.search_path) is None:
+            found = (
+                find_windows_scanner(tool.name, ctx.policy.search_path, ctx.repo_path)
+                if windows_check is not None
+                else shutil.which(tool.name, path=ctx.policy.search_path)
+            )
+            if found is None:
                 return AdapterResult(
                     incomplete_reason=f"required tool not found: {safe_text(tool.name)}"
                 )

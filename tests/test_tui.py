@@ -116,7 +116,9 @@ async def test_invalid_manifest_is_not_offered_as_ready(tmp_path: Path) -> None:
     manifest.write_text("schema_version: invalid", encoding="utf-8")
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.press("down", "enter")
+        await pilot.pause()
+        assert await pilot.click("#targets ListItem Label")
+        await pilot.pause()
         assert "Invalid:" in str(app.query_one("#selection", Static).render())
         assert app.query_one("#profile", Select).disabled
 
