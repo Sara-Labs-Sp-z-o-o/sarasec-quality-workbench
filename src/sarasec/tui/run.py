@@ -9,6 +9,7 @@ import threading
 from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 
 from rich.text import Text
@@ -152,6 +153,13 @@ class RunProgress(Message):
         self.result = result
 
 
+class RunFinished(Message):
+    def __init__(self, record: RunRecord | None, error: str | None) -> None:
+        super().__init__()
+        self.record = record
+        self.error = error
+
+
 class RunScreen(Screen[None]):
     """Collect run settings and execute off the terminal event loop."""
 
@@ -164,6 +172,7 @@ class RunScreen(Screen[None]):
         Binding("down", "setup_next", show=False, priority=True),
         Binding("up", "setup_previous", show=False, priority=True),
         Binding("f", "results", "Results"),
+        Binding("l", "toggle_activity", "Activity"),
     ]
     CSS = """
     #run-layout { height: 1fr; padding: 0 1; }
@@ -172,7 +181,7 @@ class RunScreen(Screen[None]):
     .section-heading { height: auto; color: $text-accent; text-style: bold; margin-top: 1; }
     .section-help { height: auto; color: $text-muted; margin-bottom: 1; }
     #run-intro, #run-status, #run-result, #run-baseline-info, #run-head-info { height: auto; }
-    #run-progress { height: auto; display: none; }
+    #run-progress, #run-activity { height: auto; display: none; }
     #run-repo, #run-head, #run-base { height: 3; }
     #run-baseline { width: 100%; }
     #run-start { height: 3; margin-top: 1; }
@@ -198,6 +207,10 @@ class RunScreen(Screen[None]):
         self.current_check: str | None = None
         self.processed = 0
         self.recent_results: deque[ModuleResult] = deque(maxlen=5)
+        self.activity: deque[Text] = deque(maxlen=200)
+        self.activity_count = 0
+        self.showing_activity = False
+        self.run_started_at = 0.0
         self.baselines: dict[str, RunRecord] = {}
         self.baseline_warning = ""
 
@@ -267,6 +280,7 @@ class RunScreen(Screen[None]):
                     markup=False,
                 )
                 yield Static("", id="run-progress", markup=False)
+                yield Static("", id="run-activity", markup=False)
                 yield Static("", id="run-result", markup=False)
             yield Button("Start run  ·  Ctrl+Enter", id="run-start", disabled=True)
             yield Static(
@@ -464,8 +478,10 @@ class RunScreen(Screen[None]):
         self.query_one("#run-status", Static).update("Running… Ctrl+X requests cancellation.")
         for control in self.query(".run-section, #run-details, #run-start"):
             control.display = False
-        self.query_one("#run-progress", Static).display = True
+        self.run_started_at = monotonic()
+        self._log_activity("Run started")
         self._render_progress()
+        self._sync_run_view()
         self.query_one("#run-content", VerticalScroll).focus()
         self.run_in_background(repo, baseline, source, head_sha, base_sha)
 
@@ -508,9 +524,9 @@ class RunScreen(Screen[None]):
                 on_module=self._post_progress,
             )
         except Exception as exc:
-            self.app.call_from_thread(self._finish, None, redact(str(exc), 300))
+            self.post_message(RunFinished(None, redact(str(exc), 300)))
         else:
-            self.app.call_from_thread(self._finish, record, None)
+            self.post_message(RunFinished(record, None))
 
     def _post_progress(self, key: str, result: ModuleResult | None) -> None:
         self.post_message(RunProgress(key, result))
@@ -520,11 +536,55 @@ class RunScreen(Screen[None]):
             return
         if event.result is None:
             self.current_check = event.key
+            self._log_activity(f"Started: {_display(event.key, 200)}")
         else:
             self.current_check = None
             self.processed += 1
             self.recent_results.append(event.result)
+            module = event.result
+            line = f"{_display(module.key, 200)} · {module.status.value}"
+            if module.duration_ms:
+                line += f" · {module.duration_ms / 1000:.1f}s"
+            if module.note:
+                line += f" · {_display(module.note, 300)}"
+            self._log_activity(line, style=status_style(module.status.value))
         self._render_progress()
+
+    def _log_activity(self, message: str, *, style: str = "") -> None:
+        elapsed = int(monotonic() - self.run_started_at)
+        minutes, seconds = divmod(elapsed, 60)
+        line = Text(f"+{minutes:02}:{seconds:02}  ", style="dim")
+        line.append(message, style=style)
+        self.activity.append(line)
+        self.activity_count += 1
+        if self.showing_activity:
+            self._render_activity()
+
+    def _render_activity(self) -> None:
+        text = Text("RUN ACTIVITY\n", style="bold cyan", overflow="fold")
+        text.append("Check events and diagnostics for this run\n\n", style="dim")
+        omitted = self.activity_count - len(self.activity)
+        if omitted:
+            text.append(f"{omitted} earlier events omitted\n\n", style="dim")
+        for line in self.activity:
+            text.append_text(line)
+            text.append("\n")
+        self.query_one("#run-activity", Static).update(text)
+
+    def _sync_run_view(self) -> None:
+        self.query_one("#run-progress", Static).display = self.running and not self.showing_activity
+        self.query_one("#run-activity", Static).display = self.showing_activity
+        self.query_one("#run-result", Static).display = self.finished and not self.showing_activity
+
+    def action_toggle_activity(self) -> None:
+        self.showing_activity = not self.showing_activity
+        if self.showing_activity:
+            self._render_activity()
+        self._sync_run_view()
+        self.query_one("#run-content", VerticalScroll).scroll_home(animate=False)
+
+    def on_run_finished(self, event: RunFinished) -> None:
+        self._finish(event.record, event.error)
 
     def _render_progress(self) -> None:
         total = len(self.plan.entries)
@@ -553,14 +613,16 @@ class RunScreen(Screen[None]):
     def _finish(self, record: RunRecord | None, error: str | None) -> None:
         self.running = False
         self.finished = True
-        self.query_one("#run-progress", Static).display = False
+        self._sync_run_view()
         self._set_setup_disabled(True)
         if error is not None:
             self.refresh_bindings()
+            self._log_activity(f"Run failed: {safe_text(error)}", style="bold red")
             self.query_one("#run-status", Static).update(f"Run failed: {safe_text(error)}")
             return
         assert record is not None
         self.record = record
+        self._log_activity(f"Run {record.status.value} · report saved", style="bold")
         self.refresh_bindings()
         verdict = record.verdict
         policy = f"Policy {verdict.status.value}" if verdict else "Policy not evaluated"
@@ -606,6 +668,8 @@ class RunScreen(Screen[None]):
             return focused_id in {"run-base", "run-head", "run-start"}
         if action == "back":
             return not expanded
+        if action == "toggle_activity":
+            return self.running or self.finished
         if action == "results":
             return self.record is not None and not self.running
         if action == "start_run":
@@ -642,8 +706,9 @@ class RunScreen(Screen[None]):
             self.app.push_screen(ResultsScreen(self.record))
 
     def action_cancel_run(self) -> None:
-        if self.running:
+        if self.running and not self.cancel_event.is_set():
             self.cancel_event.set()
+            self._log_activity("Cancellation requested", style="yellow")
             self._render_progress()
             self.query_one("#run-status", Static).update(
                 "Cancellation requested; waiting for cleanup…"
@@ -660,7 +725,9 @@ class RunScreen(Screen[None]):
         self._back_pending = False
         if self.app.screen is not self:
             return
-        if self.preparing:
+        if self.showing_activity:
+            self.action_toggle_activity()
+        elif self.preparing:
             self.query_one("#run-status", Static).update(
                 "Preparing run settings; please wait a moment."
             )

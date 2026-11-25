@@ -707,7 +707,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         assert on_module is not None
         on_module("quality.ruff", None)
         started.set()
-        assert cancel.wait(5)
+        assert cancel.wait(10)
         return real_run(
             plan,
             manifest,
@@ -750,6 +750,10 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         await pilot.press("escape", "q")
         assert app.screen is screen and app.is_running
         assert "active" in str(screen.query_one("#run-status", Static).render())
+        await pilot.press("l")
+        activity = screen.query_one("#run-activity", Static)
+        assert activity.display and "Started: quality.ruff" in str(activity.render())
+        assert not monitor.display
         await pilot.press("ctrl+x")
         for _ in range(50):
             if screen.finished:
@@ -757,6 +761,12 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
         assert not monitor.display
+        timeline = str(activity.render())
+        assert "Cancellation requested" in timeline and "Run cancelled · report saved" in timeline
+        assert timeline.index("Cancellation requested") < timeline.index("report saved")
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is screen and not activity.display
+        assert screen.query_one("#run-result", Static).display
         assert "cancelled" in str(screen.query_one("#run-status", Static).render())
         assert screen.record is not None and screen.record.status is RunStatus.CANCELLED
         assert screen.record.verdict is not None
