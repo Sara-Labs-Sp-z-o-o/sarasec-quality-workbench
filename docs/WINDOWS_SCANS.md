@@ -2,10 +2,12 @@
 
 Native Windows supports the default bundle's offline Ruff, mypy, complexity,
 duplication, architecture, and test integrity checks. It also supports the
-TypeScript, ESLint, JUnit, coverage, and performance-budget report readers.
-Use an x64 Windows installation
-with NTFS and a standalone CPython installation (3.12–3.14). Ruff also needs
-`ruff.exe` on the trusted search path. Windows Server 2025 is
+TypeScript, ESLint, JUnit, coverage, and performance-budget report readers
+and the offline TruffleHog secret scan.
+Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
+Ruff needs `ruff.exe` on the trusted search path. The secret scan needs
+`trufflehog.exe` (3.x) on that path and disables credential verification and
+update checks. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
 support. The target must resolve to a local fixed drive and its staged tree
 must contain ordinary files and directories. Nested links, junctions and
@@ -13,12 +15,13 @@ hard-linked files are refused.
 
 Register the default bundle and select a profile with the supported checks.
 The runner copies the checkout, the verified plugin, Python and any required
-Ruff executable into read-only staging. The AppContainer has private scratch
+scanner executable into read-only staging. The AppContainer has private scratch
 space and the read-only `registryRead` capability. It has no network capabilities.
 Ruff reports incomplete when it finds a candidate configuration in a checkout
-ancestor or user configuration directory. Put the checkout in a directory tree
-with no inherited configuration and keep its configuration files inside the
-checkout.
+ancestor or user configuration directory. The runner ignores an ancestor
+`pyproject.toml` when it can verify that the file has neither Ruff settings nor
+a `requires-python` value that could set Ruff's target Python version. Keep
+Ruff's configuration inside the checkout.
 
 Windows mypy stages mypy and its runtime dependencies from the Python
 environment that runs SaraSec. Install mypy in that environment and keep it
@@ -30,8 +33,8 @@ to checkout settings that select a Python executable or load mypy plugins as
 well. The staged check analyzes source and local stubs. It does not use the
 host's installed third-party packages for import resolution. Reported missing
 dependency types make the check incomplete. The check also reports incomplete
-when configuration or comments in staged `.py` and `.pyi` files can suppress
-import errors.
+when the runner detects import suppression in configuration or in files
+selected or followed by mypy, or when it cannot verify which files mypy analyzed.
 
 Run other checks, including checks with explicit network grants, in an
 Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.

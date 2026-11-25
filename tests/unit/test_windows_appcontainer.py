@@ -142,6 +142,7 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
 
 
 def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_bytes(b'[project]\nname = "unrelated"\n')
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     target = checkout / "app.py"
@@ -223,8 +224,36 @@ def test_staged_windows_coverage_keeps_original_absolute_paths_distinct(tmp_path
     )
 
 
-def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(tmp_path: Path) -> None:
-    (tmp_path / "ruff.toml").write_text('line-length = 20\n[lint]\nselect = ["E501"]\n')
+@pytest.mark.parametrize(
+    ("filename", "contents", "reason"),
+    [
+        (
+            "ruff.toml",
+            'line-length = 20\n[lint]\nselect = ["E501"]\n',
+            "Ruff configuration outside the checkout may be inherited (ruff.toml)",
+        ),
+        (
+            "pyproject.toml",
+            "[tool.ruff]\nline-length = 20\n",
+            "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
+        ),
+        (
+            "pyproject.toml",
+            '[project]\nname = "parent"\nrequires-python = ">=3.14"\n',
+            "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
+        ),
+        (
+            "pyproject.toml",
+            '[project]\nname = "parent"\nrequires_python = ">=3.14"\n',
+            "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
+        ),
+        ("pyproject.toml", "[", "cannot verify Ruff configuration outside the checkout"),
+    ],
+)
+def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(
+    tmp_path: Path, filename: str, contents: str, reason: str
+) -> None:
+    (tmp_path / filename).write_text(contents, encoding="utf-8")
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "app.py").write_text(
@@ -234,7 +263,7 @@ def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(tmp_path
     result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True))
 
     assert result.status is ModuleStatus.INCOMPLETE
-    assert "Ruff configuration outside the checkout may be inherited (ruff.toml)" == result.reason
+    assert result.reason == reason
 
 
 def test_windows_staging_cancel_prevents_launch(
@@ -314,6 +343,27 @@ def test_windows_mypy_refuses_checkout_configured_plugins(tmp_path: Path) -> Non
 
     assert result.status is ModuleStatus.INCOMPLETE
     assert "Windows mypy cannot use checkout-configured plugins" in (result.reason or "")
+
+
+@pytest.mark.parametrize("follow_fixture", [False, True], ids=["excluded", "followed"])
+def test_windows_mypy_checks_suppressions_only_in_analyzed_sources(
+    tmp_path: Path, follow_fixture: bool
+) -> None:
+    checkout = tmp_path / "checkout"
+    sources = checkout / "Missing target module, package, files, or command\u2028"
+    sources.mkdir(parents=True)
+    (sources / "app.py").write_bytes(b"import fixture\n" if follow_fixture else b"x: int = 1\n")
+    (checkout / "fixture.py").write_bytes(b"import missing_dep  # type: ignore[import-not-found]\n")
+    (checkout / "mypy.ini").write_bytes(b"[mypy]\nfiles = .\nexclude = fixture[.]py$\n")
+
+    result = module_of(run_key(tmp_path, checkout, "quality.mypy", sandbox=True))
+
+    if follow_fixture:
+        assert result.status is ModuleStatus.INCOMPLETE, result.reason
+        assert "source comments can suppress import errors" in (result.reason or "")
+    else:
+        assert result.status is ModuleStatus.PASSED, result
+        assert result.coverage is not None and result.coverage.analyzed == 1, result
 
 
 @pytest.mark.parametrize("suppression", ["config", "inline"])

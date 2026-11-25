@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -11,10 +12,10 @@ import pytest
 import secrets_check
 from _bundle import CheckError
 from bundle_support import (
+    NO_SANDBOX,
     SECURITY_ID,
     fake_tool,
     module_of,
-    needs_sandbox,
     python_only_path,
     run_key,
 )
@@ -206,14 +207,23 @@ def test_unsafe_path_setting_is_refused(tmp_path: Path, repo: Path) -> None:
 # ---- through the host, with the real tool --------------------------------------------------
 
 
-@POSIX
-@needs_sandbox
+@pytest.mark.skipif(NO_SANDBOX and sys.platform != "win32", reason="requires an OS sandbox")
+@pytest.mark.skipif(
+    sys.platform == "win32" and not os.environ.get("SARASEC_WINDOWS_PROBE"),
+    reason="requires native Windows AppContainer tests",
+)
 @pytest.mark.security_integration
-@pytest.mark.skipif(shutil.which("trufflehog") is None, reason="trufflehog is not installed")
+@pytest.mark.skipif(
+    sys.platform != "win32" and shutil.which("trufflehog") is None,
+    reason="trufflehog is not installed",
+)
 def test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it(
-    tmp_path: Path, repo: Path
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (repo / "ok.py").write_text("x = 1\n")
+    if sys.platform == "win32":
+        (repo / "trufflehog.exe").write_bytes(b"checkout executable must not be launched")
+        monkeypatch.chdir(repo)
     record = run_key(tmp_path, repo, "security.secrets", sandbox=True)
     module = module_of(record)
     assert module.status is ModuleStatus.FINDINGS, module.reason
@@ -221,3 +231,13 @@ def test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it(
     assert module.coverage and module.coverage.analyzed >= 1
     assert SECRET not in record.model_dump_json()
     assert SECRET[:12] not in record.model_dump_json()
+
+
+def test_staged_secrets_refuses_a_missing_selected_path(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("SARASEC_WINDOWS_TRUFFLEHOG", "must-not-run.exe")
+    result = secrets_check.run({"paths": ["leak.py", ".mypy_cache"]})
+    assert result.analyzed == 0
+    assert result.detail and "missing from the staged Windows checkout" in result.detail

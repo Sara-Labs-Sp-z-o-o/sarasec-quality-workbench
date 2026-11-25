@@ -10,15 +10,17 @@ the private workspace because the checkout is read-only.
 
 from __future__ import annotations
 
+import ast
 import configparser
 import contextlib
 import os
 import re
+import stat
 import sys
 import tempfile
 import tokenize
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,7 @@ _FAILED = re.compile(r"^Found (\d+) errors? in (\d+) files? \(checked (\d+) sour
 _BLOCKED = re.compile(
     r"^Found (\d+) errors? in (\d+) files? \(errors prevented further checking\)$"
 )
+_MISSING_TARGET = b"mypy: error: Missing target module, package, files, or command."
 _LEVELS = {"error": "medium", "warning": "low"}
 
 
@@ -121,25 +124,84 @@ def _source_hides_dependency_types(path: Path) -> bool:
     return has_directive
 
 
-def windows_source_coverage_problem(root: Path) -> str | None:
-    """Check staged checkout sources for comments that can hide unresolved imports."""
+_SELECTED_SOURCE = re.compile(
+    r"""^LOG:  Found source:\s+BuildSource\(path=('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"), module="""
+)
+_PARSED_SOURCE = re.compile(r"^LOG:  Parsing (.+) \(([^()]+)\)$")
+_BUILD_COMPLETE = re.compile(
+    r"^LOG:  Build finished in [\d.]+ seconds with (\d+) modules, and \d+ errors$"
+)
+_UNVERIFIED_SOURCES = "Windows mypy could not verify source-level import suppression"
 
-    def unreadable(error: OSError) -> None:
-        raise error
 
+def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] | None:
+    """Use mypy's parse log only when it accounts for the entire non-incremental build."""
     try:
-        # Mypy may follow imports outside the explicitly selected files.
-        for directory, _, names in os.walk(root, onerror=unreadable):
-            for name in names:
-                if name.lower().endswith((".py", ".pyi")) and _source_hides_dependency_types(
-                    Path(directory) / name
-                ):
-                    return (
-                        "Windows mypy cannot verify dependency type coverage because "
-                        "source comments can suppress import errors"
-                    )
+        root = root.absolute()
+        selected = set()
+        parsed: dict[str, str] = {}
+        module_count = None
+        for raw_line in log.splitlines():
+            line = raw_line.decode("utf-8")
+            if line.startswith("LOG:  Found source:"):
+                source = _SELECTED_SOURCE.match(line)
+                if source is None or module_count is not None:
+                    return None
+                path = Path(os.path.abspath(root / ast.literal_eval(source[1])))
+                if not path.is_relative_to(root):
+                    return None
+                selected.add(path)
+            elif line.startswith("LOG:  Parsing "):
+                source = _PARSED_SOURCE.fullmatch(line)
+                if source is None or module_count is not None:
+                    return None
+                # Parallel mypy can log the same parse in both coordinator and worker.
+                if parsed.setdefault(source[2], source[1]) != source[1]:
+                    return None
+            elif line.startswith("LOG:  Build finished"):
+                complete = _BUILD_COMPLETE.fullmatch(line)
+                if complete is None or module_count is not None:
+                    return None
+                module_count = int(complete[1])
+        if len(parsed) != module_count:
+            return None
+
+        paths = set()
+        checkout_targets = set()
+        for filename in parsed.values():
+            # The sealed checkout has no reparse points. Avoid reopening its host-only ancestors.
+            path = Path(os.path.abspath(root / filename))
+            if not path.is_relative_to(root):
+                continue
+            checkout_targets.add(path)
+            try:
+                mode = path.stat().st_mode
+            except FileNotFoundError:
+                # Mypy synthesizes empty package initializers for some package roots.
+                if path.name == "__init__.py" and path.parent.is_dir():
+                    continue
+                raise
+            if stat.S_ISREG(mode):
+                paths.add(path)
+            elif not stat.S_ISDIR(mode):
+                return None
+        if not paths or len(selected) != checked or not selected <= checkout_targets:
+            return None
+        return paths
+    except (OSError, ValueError, SyntaxError, RuntimeError):
+        return None
+
+
+def windows_source_coverage_problem(sources: Iterable[Path]) -> str | None:
+    """Check staged checkout sources for comments that can hide unresolved imports."""
+    try:
+        if any(_source_hides_dependency_types(source) for source in sources):
+            return (
+                "Windows mypy cannot verify dependency type coverage because "
+                "source comments can suppress import errors"
+            )
     except (OSError, SyntaxError, UnicodeError, tokenize.TokenError):
-        return "Windows mypy could not verify source-level import suppression"
+        return _UNVERIFIED_SOURCES
     return None
 
 
@@ -237,13 +299,15 @@ def run(config: dict[str, Any]) -> Result:
         config_file, problem = windows_config(Path(root))
         if problem is not None:
             return Result(unit="modules", detail=problem)
-        mypy = [sys.executable, "-I", "-B", "-m", "mypy"]
+        mypy = [sys.executable, "-I", "-B", "-X", "utf8", "-m", "mypy"]
         windows_options = [
             "--config-file",
             config_file,
             "--python-executable",
             sys.executable,
             "--no-site-packages",
+            "--no-incremental",
+            "--verbose",
         ]
     else:
         mypy = ["mypy"]
@@ -275,12 +339,14 @@ def run(config: dict[str, Any]) -> Result:
                 cache,
                 "--",
                 *paths,
-            ]
+            ],
+            max_stderr=_bundle.MAX_TOOL_OUTPUT_BYTES
+            if windows_staged
+            else _bundle.MAX_TOOL_STDERR_BYTES,
         )
     text = proc.stdout.decode("utf-8", "replace")
-    combined = text + proc.stderr.decode("utf-8", "replace")
     versions = {"mypy": match.group(1)}
-    if "Missing target module, package, files, or command" in combined:
+    if proc.returncode == 2 and _MISSING_TARGET in (proc.stdout + b"\n" + proc.stderr).splitlines():
         return Result(
             analyzed=0,
             detail="not configured: mypy has no files to check; set paths or files in its config",
@@ -294,7 +360,10 @@ def run(config: dict[str, Any]) -> Result:
         if any(item["rule_id"] in _IMPORT_ERRORS for item in findings):
             reason = "Windows mypy could not resolve dependency types in the staged checkout"
         else:
-            reason = windows_source_coverage_problem(Path(root))
+            sources = windows_analyzed_sources(Path(root), proc.stderr, checked)
+            reason = (
+                _UNVERIFIED_SOURCES if sources is None else windows_source_coverage_problem(sources)
+            )
         if reason:
             checked = 0
     parts = [reason or f"{checked} source files checked"]
