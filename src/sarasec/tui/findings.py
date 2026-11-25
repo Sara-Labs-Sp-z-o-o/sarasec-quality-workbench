@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 
 from pydantic import ValidationError
+from rich import box
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
+from textual.events import Resize
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import Finding, ModuleResult, RunRecord
+from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
 from sarasec.findings.redaction import redact
 from sarasec.tui.export import ExportScreen
 
@@ -152,6 +156,8 @@ class HistoryScreen(Screen[None]):
         Binding("escape", "back", "Back"),
         Binding("q", "back", "Back"),
         Binding("enter", "open_run", "Open run", priority=True),
+        Binding("b", "pin_reference", "Set reference"),
+        Binding("c", "compare_run", "Compare"),
         Binding("left_square_bracket", "previous_history", "Previous page"),
         Binding("right_square_bracket", "next_history", "Next page"),
     ]
@@ -166,6 +172,7 @@ class HistoryScreen(Screen[None]):
         self.store = store
         self.target_id = target_id
         self.run_ids: list[str] = []
+        self.reference_id: str | None = None
         self.page_cursors: list[tuple[str, str] | None] = [None]
         self.page = 0
         self.next_cursor: tuple[str, str] | None = None
@@ -197,8 +204,7 @@ class HistoryScreen(Screen[None]):
         self.page = page
         self.run_ids = [row[0] for row in visible]
         self.next_cursor = (visible[-1][3], visible[-1][0]) if len(rows) > 20 else None
-        title = self.query_one("#history-title", Static)
-        title.update(f"RUN HISTORY · {clean(self.target_id)} · Page {page + 1}")
+        self._update_title()
         status = self.query_one("#history-status", Static)
         listing = self.query_one("#history-list", ListView)
         await listing.clear()
@@ -223,8 +229,10 @@ class HistoryScreen(Screen[None]):
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "open_run":
+        if action in {"open_run", "pin_reference"}:
             return bool(self.run_ids)
+        if action == "compare_run":
+            return bool(self.run_ids) and self.reference_id is not None
         if action == "previous_history":
             return self.page > 0
         if action == "next_history":
@@ -252,23 +260,450 @@ class HistoryScreen(Screen[None]):
         status.update(message)
         status.display = True
 
-    def _open_run(self, index: int | None) -> None:
-        if index is None or index >= len(self.run_ids):
-            return
+    def _update_title(self) -> None:
+        title = f"RUN HISTORY · {clean(self.target_id)} · Page {self.page + 1}"
+        if self.reference_id is not None:
+            title += f"\nReference: {clean(self.reference_id)} · Select another run and press C"
+        self.query_one("#history-title", Static).update(title)
+
+    def _selected_run_id(self, index: int | None) -> str | None:
+        return self.run_ids[index] if index is not None and 0 <= index < len(self.run_ids) else None
+
+    def _read_run(self, run_id: str) -> RunRecord | None:
         try:
-            record = self.store.get_run(self.run_ids[index])
+            record = self.store.get_run(run_id)
         except (StoreError, sqlite3.Error, OSError, ValidationError, ValueError) as exc:
             self._show_status(f"Cannot open run: {clean(exc)}")
-            return
+            return None
         if record is None:
             self._show_status(
                 "This run has no completed report (it may still be running or was interrupted)."
             )
-            return
+            return None
         if record.target_id != self.target_id:
             self._show_status("Run target does not match selection.")
+            return None
+        if record.run_id != run_id:
+            self._show_status("Run ID does not match selection.")
+            return None
+        return record
+
+    def _open_run(self, index: int | None) -> None:
+        run_id = self._selected_run_id(index)
+        if run_id is not None and (record := self._read_run(run_id)) is not None:
+            self.app.push_screen(ResultsScreen(record))
+
+    def action_pin_reference(self) -> None:
+        run_id = self._selected_run_id(self.query_one("#history-list", ListView).index)
+        if run_id is None:
             return
-        self.app.push_screen(ResultsScreen(record))
+        if run_id == self.reference_id:
+            self.reference_id = None
+        elif self._read_run(run_id) is not None:
+            self.reference_id = run_id
+        else:
+            return
+        self.query_one("#history-status", Static).display = False
+        self._update_title()
+        self.refresh_bindings()
+
+    def action_compare_run(self) -> None:
+        run_id = self._selected_run_id(self.query_one("#history-list", ListView).index)
+        if self.reference_id is None or run_id is None:
+            return
+        if self.reference_id == run_id:
+            self._show_status("Select a different run to compare with the reference.")
+            return
+        reference = self._read_run(self.reference_id)
+        if reference is None:
+            return
+        selected = self._read_run(run_id)
+        if selected is None:
+            return
+        if reference.repository != selected.repository:
+            self._show_status("The two reports refer to different repositories.")
+            return
+        self.query_one("#history-status", Static).display = False
+        self.app.push_screen(ComparisonScreen(reference, selected))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+COMPARISON_COMPACT_WIDTH = 76
+
+
+class ComparisonScreen(Screen[None]):
+    """Compare what two runs recorded, without reevaluating policy."""
+
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("enter", "open_selected", "Open selected"),
+        Binding("r", "open_reference", "Open reference"),
+        Binding("f", "finding_counts", "Finding counts"),
+        Binding("d", "change_details", "Change details"),
+    ]
+    CSS = """
+    #comparison-content { height: 1fr; padding: 0 1; }
+    #comparison-content Static { height: auto; }
+    #compare-overview, #compare-differences { margin-bottom: 1; }
+    """
+
+    def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
+        super().__init__()
+        self.reference = reference
+        self.selected = selected
+
+    @staticmethod
+    def _run_summary(label: str, run: RunRecord) -> Text:
+        verdict = run.verdict.status.value if run.verdict else "not evaluated"
+        baseline = run.verdict.baseline.state if run.verdict else "not evaluated"
+        sha = clean(run.head_sha or "unknown")
+        summary = Text(overflow="fold")
+        summary.append(f"{label}  {clean(run.run_id)}\n", style="bold")
+        summary.append(f"{clean(run.started_at)}\n", style="dim")
+        summary.append(f"{clean(run.profile)} · {clean(run.context)}\n")
+        summary.append(f"Head: {sha}\n", style="dim")
+        summary.append("Run: ")
+        summary.append(run.status.value, style=status_style(run.status.value))
+        summary.append("   Policy: ")
+        summary.append(verdict, style=status_style(verdict))
+        summary.append(f"\nFindings: {len(run.findings)}   Baseline: {clean(baseline)}")
+        return summary
+
+    @staticmethod
+    def _module_summary(module: ModuleResult | None) -> Text:
+        if module is None:
+            return Text("Not recorded", style="dim")
+        status = module.status.value
+        summary = Text(status, style=status_style(status))
+        summary.append(f" · {len(module.findings)} findings")
+        if module.coverage is None:
+            summary.append("\nCoverage not reported")
+        else:
+            summary.append(f"\nAnalyzed: {module.coverage.analyzed} {clean(module.coverage.unit)}")
+        return summary
+
+    def _overview(self, *, compact: bool) -> Group | Table:
+        reference = self._run_summary("Reference", self.reference)
+        selected = self._run_summary("Selected", self.selected)
+        if compact:
+            return Group(reference, Text(), selected)
+        table = Table.grid(padding=(0, 1), expand=True)
+        table.add_column(ratio=1, overflow="fold")
+        table.add_column(ratio=1, overflow="fold")
+        table.add_row(reference, selected)
+        return table
+
+    def _differences(self) -> Text:
+        changed = [
+            label
+            for label, value, other in (
+                ("profile", self.reference.profile, self.selected.profile),
+                ("manifest", self.reference.manifest_digest, self.selected.manifest_digest),
+                ("ruleset", self.reference.ruleset_digest, self.selected.ruleset_digest),
+                ("policy", self.reference.policy_digest, self.selected.policy_digest),
+            )
+            if value != other
+        ]
+        if self.reference.scanner_versions != self.selected.scanner_versions:
+            changed.append("scanner versions")
+        return Text(f"Changed: {', '.join(changed)}", style="yellow") if changed else Text()
+
+    def _module_table(self, *, compact: bool = False) -> Table:
+        table = Table(box=box.HORIZONTALS, expand=True, show_lines=True, padding=(0, 1))
+        table.add_column("Check", ratio=3, overflow="fold")
+        if compact:
+            table.add_column("Recorded outcomes", ratio=5, overflow="fold")
+        else:
+            table.add_column("Reference", ratio=4, overflow="fold")
+            table.add_column("Selected", ratio=4, overflow="fold")
+        reference = {module.key: module for module in self.reference.modules}
+        selected = {module.key: module for module in self.selected.modules}
+        for key in sorted(reference.keys() | selected.keys()):
+            before, after = reference.get(key), selected.get(key)
+            label = Text(clean(key), style="bold")
+            if before is not None and after is not None:
+                if (before.engine, before.engine_version, before.plugin) != (
+                    after.engine,
+                    after.engine_version,
+                    after.plugin,
+                ):
+                    label.append("\nScanner/config changed", style="yellow")
+                if before.mode != after.mode:
+                    label.append("\nMode changed", style="yellow")
+                if (
+                    before.coverage
+                    and after.coverage
+                    and before.coverage.unit != after.coverage.unit
+                ):
+                    label.append("\nCoverage units differ", style="yellow")
+            before_summary = self._module_summary(before)
+            after_summary = self._module_summary(after)
+            if compact:
+                pair = Text("Ref. ", style="bold")
+                pair.append_text(before_summary)
+                pair.append("\nSelected ", style="bold")
+                pair.append_text(after_summary)
+                table.add_row(label, pair)
+            else:
+                table.add_row(label, before_summary, after_summary)
+        return table
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="comparison-content"):
+            yield Static(Text("COMPARE STORED RUNS", style="bold cyan"))
+            yield Static(Text("Recorded outcomes and coverage", style="dim"))
+            yield Static(self._overview(compact=True), id="compare-overview")
+            differences = self._differences()
+            if differences:
+                yield Static(differences, id="compare-differences")
+            yield Static(Text("CHECK RESULTS", style="bold cyan"))
+            if self.reference.modules or self.selected.modules:
+                yield Static(self._module_table(compact=True), id="compare-modules")
+            else:
+                yield Static("Neither report contains check results.", markup=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#comparison-content", VerticalScroll).focus()
+        self._layout_for(self.size.width)
+
+    def on_resize(self, event: Resize) -> None:
+        self._layout_for(event.size.width)
+
+    def _layout_for(self, width: int) -> None:
+        compact = width < COMPARISON_COMPACT_WIDTH
+        for overview in self.query("#compare-overview").results(Static):
+            overview.update(self._overview(compact=compact))
+        for modules in self.query("#compare-modules").results(Static):
+            modules.update(self._module_table(compact=compact))
+
+    def action_change_details(self) -> None:
+        self.app.push_screen(ComparisonChangesScreen(self.reference, self.selected))
+
+    def action_open_selected(self) -> None:
+        self.app.push_screen(ResultsScreen(self.selected))
+
+    def action_open_reference(self) -> None:
+        self.app.push_screen(ResultsScreen(self.reference))
+
+    def action_finding_counts(self) -> None:
+        self.app.push_screen(FindingCountsScreen(self.reference, self.selected))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+def _changed_values(entries: tuple[tuple[str, str | None, str | None], ...]) -> Text:
+    details = Text(overflow="fold")
+    for label, reference, selected in entries:
+        if reference == selected:
+            continue
+        if details:
+            details.append("\n\n")
+        old = clean(reference) if reference is not None else "not recorded"
+        new = clean(selected) if selected is not None else "not recorded"
+        details.append(clean(label) + "\n", style="bold")
+        details.append(f"  Reference: {old}\n  Selected:  {new}")
+    return details
+
+
+class ComparisonChangesScreen(Screen[None]):
+    """Display exact recorded changes with room for versions and digests to wrap."""
+
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #comparison-changes { height: 1fr; padding: 0 1; }
+    #compare-change-details { height: auto; }
+    """
+
+    def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
+        super().__init__()
+        self.reference = reference
+        self.selected = selected
+
+    def _details(self) -> Text:
+        before, after = self.reference, self.selected
+        result = Text(overflow="fold")
+        result.append("CHANGE DETAILS\n", style="bold cyan")
+        result.append(f"Reference: {clean(before.run_id)}\nSelected:  {clean(after.run_id)}")
+        configuration = _changed_values(
+            (
+                ("Profile", before.profile, after.profile),
+                ("Manifest digest", before.manifest_digest, after.manifest_digest),
+                ("Ruleset digest", before.ruleset_digest, after.ruleset_digest),
+                ("Policy digest", before.policy_digest, after.policy_digest),
+            )
+        )
+        scanners = _changed_values(
+            tuple(
+                (key, before.scanner_versions.get(key), after.scanner_versions.get(key))
+                for key in sorted(before.scanner_versions.keys() | after.scanner_versions.keys())
+            )
+        )
+        reference = {module.key: module for module in before.modules}
+        selected = {module.key: module for module in after.modules}
+        changes = Text(overflow="fold")
+        for key in sorted(reference.keys() & selected.keys()):
+            details = self._check_changes(reference[key], selected[key])
+            if details:
+                if changes:
+                    changes.append("\n\n")
+                changes.append(clean(key) + "\n", style="bold cyan")
+                changes.append_text(details)
+        for title, details in (
+            ("RUN CONFIGURATION", configuration),
+            ("SCANNER VERSIONS", scanners),
+            ("CHECK PROVENANCE", changes),
+        ):
+            if details:
+                result.append(f"\n\n{title}\n", style="bold cyan")
+                result.append_text(details)
+        if not (configuration or scanners or changes):
+            result.append("\n\nNo differences in recorded scanner versions or configuration.")
+        return result
+
+    @staticmethod
+    def _check_changes(before: ModuleResult, after: ModuleResult) -> Text:
+        left, right = before.plugin, after.plugin
+        return _changed_values(
+            (
+                ("Engine", before.engine, after.engine),
+                ("Engine version", before.engine_version, after.engine_version),
+                ("Mode", before.mode, after.mode),
+                ("Plugin ID", left.plugin_id if left else None, right.plugin_id if right else None),
+                (
+                    "Plugin version",
+                    left.plugin_version if left else None,
+                    right.plugin_version if right else None,
+                ),
+                (
+                    "Plugin check",
+                    left.check_id if left else None,
+                    right.check_id if right else None,
+                ),
+                ("Host API", left.host_api if left else None, right.host_api if right else None),
+                (
+                    "Package digest",
+                    left.package_digest if left else None,
+                    right.package_digest if right else None,
+                ),
+                (
+                    "Config digest",
+                    left.config_digest if left else None,
+                    right.config_digest if right else None,
+                ),
+                (
+                    "Coverage unit",
+                    before.coverage.unit if before.coverage else None,
+                    after.coverage.unit if after.coverage else None,
+                ),
+            )
+        )
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="comparison-changes"):
+            yield Static(self._details(), id="compare-change-details")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#comparison-changes", VerticalScroll).focus()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class FindingCountsScreen(Screen[None]):
+    """Show distributions from each stored report using its own finding labels."""
+
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #finding-counts-content { height: 1fr; padding: 0 1; }
+    #finding-counts-content Static { height: auto; }
+    #counts-run-ids, #counts-context { margin-bottom: 1; }
+    """
+
+    def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
+        super().__init__()
+        self.reference = reference
+        self.selected = selected
+
+    def _counts_table(self, *, compact: bool = False) -> Table:
+        before, after = self.reference.findings, self.selected.findings
+        before_severity = Counter(finding.severity for finding in before)
+        after_severity = Counter(finding.severity for finding in after)
+        before_relation = Counter(finding.baseline_relation for finding in before)
+        after_relation = Counter(finding.baseline_relation for finding in after)
+        table = Table.grid(padding=(0, 1), expand=True)
+        table.add_column(ratio=2, overflow="fold")
+        table.add_column(ratio=1, justify="right", overflow="fold")
+        table.add_column(ratio=1, justify="right", overflow="fold")
+        reference_label = "Ref." if compact else "Reference"
+        selected_label = "Sel." if compact else "Selected"
+        table.add_row(
+            Text("Findings", style="bold cyan"),
+            Text(reference_label, style="bold cyan"),
+            Text(selected_label, style="bold cyan"),
+        )
+        table.add_row(
+            Text("Total", style="bold"), self._count(len(before)), self._count(len(after))
+        )
+        table.add_row("", "", "")
+        table.add_row(Text("SEVERITY", style="bold cyan"), "", "")
+        for severity in reversed(list(Severity)):
+            table.add_row(
+                severity.value,
+                self._count(before_severity[severity]),
+                self._count(after_severity[severity]),
+            )
+        table.add_row("", "", "")
+        table.add_row(Text("RECORDED RELATION", style="bold cyan"), "", "")
+        for relation in BaselineRelation:
+            table.add_row(
+                relation.value,
+                self._count(before_relation[relation]),
+                self._count(after_relation[relation]),
+            )
+        return table
+
+    @staticmethod
+    def _count(value: int) -> Text:
+        return Text(str(value), style="bold" if value else "dim")
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="finding-counts-content"):
+            yield Static(Text("FINDING COUNTS", style="bold cyan"))
+            yield Static(
+                f"Reference: {clean(self.reference.run_id)}\n"
+                f"Selected: {clean(self.selected.run_id)}",
+                id="counts-run-ids",
+                markup=False,
+            )
+            yield Static(
+                Text(
+                    "Baseline labels come from each run’s own comparison. "
+                    "Counts represent finding records.",
+                    style="dim",
+                ),
+                id="counts-context",
+            )
+            yield Static(self._counts_table(compact=True), id="compare-finding-counts")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#finding-counts-content", VerticalScroll).focus()
+        self._layout_for(self.size.width)
+
+    def on_resize(self, event: Resize) -> None:
+        self._layout_for(event.size.width)
+
+    def _layout_for(self, width: int) -> None:
+        for table in self.query("#compare-finding-counts").results(Static):
+            table.update(self._counts_table(compact=width < COMPARISON_COMPACT_WIDTH))
 
     def action_back(self) -> None:
         self.app.pop_screen()
