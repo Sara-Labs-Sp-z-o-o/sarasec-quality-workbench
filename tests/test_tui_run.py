@@ -10,6 +10,7 @@ from sarasec.baseline.load import BaselineError
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Context, Plan, build_plan
+from sarasec.core.runner import ModuleProgress
 from sarasec.core.store import Store
 from sarasec.findings.models import RunRecord, RunStatus
 from sarasec.plugins.registry import PluginRegistry
@@ -701,7 +702,10 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         baseline_source: str | None = None,
         head_sha: str | None = None,
         base_sha: str | None = None,
+        on_module: ModuleProgress | None = None,
     ) -> RunRecord:
+        assert on_module is not None
+        on_module("quality.ruff", None)
         started.set()
         assert cancel.wait(5)
         return real_run(
@@ -715,6 +719,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
             baseline_source=baseline_source,
             head_sha=head_sha,
             base_sha=base_sha,
+            on_module=on_module,
         )
 
     monkeypatch.setattr("sarasec.tui.run.run_local_plan", wait_for_cancel)
@@ -735,6 +740,12 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert started.is_set() and screen.running
+        monitor = screen.query_one("#run-progress", Static)
+        for _ in range(30):
+            if "Running: quality.ruff" in str(monitor.render()):
+                break
+            await pilot.pause(0.1)
+        assert monitor.display and "Running: quality.ruff" in str(monitor.render())
         assert "f" not in app.active_bindings
         await pilot.press("escape", "q")
         assert app.screen is screen and app.is_running
@@ -745,6 +756,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
+        assert not monitor.display
         assert "cancelled" in str(screen.query_one("#run-status", Static).render())
         assert screen.record is not None and screen.record.status is RunStatus.CANCELLED
         assert screen.record.verdict is not None

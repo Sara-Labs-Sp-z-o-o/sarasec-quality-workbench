@@ -6,15 +6,18 @@ import asyncio
 import sqlite3
 import subprocess
 import threading
+from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Literal
 
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.message import Message
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
@@ -23,15 +26,15 @@ from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
 from sarasec.core.planner import Plan, PlanStatus
-from sarasec.core.runner import compute_seal, execute_plan
+from sarasec.core.runner import ModuleProgress, compute_seal, execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import CheckoutProvenance, RunRecord
+from sarasec.findings.models import CheckoutProvenance, ModuleResult, RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
 from sarasec.policy.engine import evaluate
-from sarasec.tui.findings import ResultsScreen
+from sarasec.tui.findings import ResultsScreen, status_style
 
 
 def _display(value: object, limit: int = 1000) -> str:
@@ -86,6 +89,7 @@ def run_local_plan(
     baseline_source: str | None = None,
     head_sha: str | None = None,
     base_sha: str | None = None,
+    on_module: ModuleProgress | None = None,
 ) -> RunRecord:
     """Execute, evaluate and persist a local plan using shared backend services."""
     if not repo.is_dir():
@@ -124,6 +128,7 @@ def run_local_plan(
             head_sha=head_sha,
             base_sha=base_sha,
             on_start=on_start,
+            on_module=on_module,
         )
         head_after, state_after = _checkout_state(repo)
         checkout = CheckoutProvenance(
@@ -138,6 +143,13 @@ def run_local_plan(
         record = evaluate(record, manifest, baseline=baseline, baseline_source=baseline_source)
         store.save_run(record)
         return record
+
+
+class RunProgress(Message):
+    def __init__(self, key: str, result: ModuleResult | None) -> None:
+        super().__init__()
+        self.key = key
+        self.result = result
 
 
 class RunScreen(Screen[None]):
@@ -160,6 +172,7 @@ class RunScreen(Screen[None]):
     .section-heading { height: auto; color: $text-accent; text-style: bold; margin-top: 1; }
     .section-help { height: auto; color: $text-muted; margin-bottom: 1; }
     #run-intro, #run-status, #run-result, #run-baseline-info, #run-head-info { height: auto; }
+    #run-progress { height: auto; display: none; }
     #run-repo, #run-head, #run-base { height: 3; }
     #run-baseline { width: 100%; }
     #run-start { height: 3; margin-top: 1; }
@@ -182,6 +195,9 @@ class RunScreen(Screen[None]):
         self.head_default = ""
         self.head_manually_edited = False
         self.record: RunRecord | None = None
+        self.current_check: str | None = None
+        self.processed = 0
+        self.recent_results: deque[ModuleResult] = deque(maxlen=5)
         self.baselines: dict[str, RunRecord] = {}
         self.baseline_warning = ""
 
@@ -250,6 +266,7 @@ class RunScreen(Screen[None]):
                     classes="section-help",
                     markup=False,
                 )
+                yield Static("", id="run-progress", markup=False)
                 yield Static("", id="run-result", markup=False)
             yield Button("Start run  ·  Ctrl+Enter", id="run-start", disabled=True)
             yield Static(
@@ -444,11 +461,12 @@ class RunScreen(Screen[None]):
         self.preparing = False
         self.running = True
         self.refresh_bindings()
-        self.query_one("#run-status", Static).update(
-            "Running… Ctrl+X requests cancellation. Live progress is not available yet."
-        )
+        self.query_one("#run-status", Static).update("Running… Ctrl+X requests cancellation.")
+        for control in self.query(".run-section, #run-details, #run-start"):
+            control.display = False
+        self.query_one("#run-progress", Static).display = True
+        self._render_progress()
         self.query_one("#run-content", VerticalScroll).focus()
-        self.query_one("#run-status", Static).scroll_visible(animate=False)
         self.run_in_background(repo, baseline, source, head_sha, base_sha)
 
     def _validated_baseline(self, run_id: str) -> RunRecord:
@@ -487,15 +505,55 @@ class RunScreen(Screen[None]):
                 baseline_source=baseline_source,
                 head_sha=head_sha,
                 base_sha=base_sha,
+                on_module=self._post_progress,
             )
         except Exception as exc:
             self.app.call_from_thread(self._finish, None, redact(str(exc), 300))
         else:
             self.app.call_from_thread(self._finish, record, None)
 
+    def _post_progress(self, key: str, result: ModuleResult | None) -> None:
+        self.post_message(RunProgress(key, result))
+
+    def on_run_progress(self, event: RunProgress) -> None:
+        if not self.running:
+            return
+        if event.result is None:
+            self.current_check = event.key
+        else:
+            self.current_check = None
+            self.processed += 1
+            self.recent_results.append(event.result)
+        self._render_progress()
+
+    def _render_progress(self) -> None:
+        total = len(self.plan.entries)
+        text = Text("RUN PROGRESS\n", style="bold cyan", overflow="fold")
+        text.append(
+            f"{_display(self.plan.target_id, 120)} · {_display(self.plan.profile, 120)}\n",
+            style="dim",
+        )
+        text.append(f"{self.processed} of {total} plan entries handled\n")
+        if self.cancel_event.is_set():
+            text.append("Cancellation requested · waiting for cleanup\n", style="yellow")
+        elif self.current_check is not None:
+            text.append(f"Running: {_display(self.current_check, 200)}\n")
+        elif self.processed == total:
+            text.append("Finalizing policy and saving the report…\n", style="dim")
+        else:
+            text.append("Waiting for the next check…\n", style="dim")
+        if self.recent_results:
+            text.append("\nRECENT OUTCOMES\n", style="bold cyan")
+            for module in reversed(self.recent_results):
+                text.append(f"{_display(module.key, 200)}  ")
+                text.append(module.status.value, style=status_style(module.status.value))
+                text.append("\n")
+        self.query_one("#run-progress", Static).update(text)
+
     def _finish(self, record: RunRecord | None, error: str | None) -> None:
         self.running = False
         self.finished = True
+        self.query_one("#run-progress", Static).display = False
         self._set_setup_disabled(True)
         if error is not None:
             self.refresh_bindings()
@@ -586,6 +644,7 @@ class RunScreen(Screen[None]):
     def action_cancel_run(self) -> None:
         if self.running:
             self.cancel_event.set()
+            self._render_progress()
             self.query_one("#run-status", Static).update(
                 "Cancellation requested; waiting for cleanup…"
             )
