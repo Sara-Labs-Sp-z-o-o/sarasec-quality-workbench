@@ -48,21 +48,24 @@ from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 
 # These checks use staged CPython, with explicit runtime staging for Ruff and mypy.
-_WINDOWS_BUNDLE_CHECKS = frozenset(
-    {
-        "architecture",
-        "complexity",
-        "coverage",
-        "duplication",
-        "eslint",
-        "mypy",
-        "performance_budget",
-        "ruff",
-        "test_integrity",
-        "tests",
-        "typescript",
-    }
-)
+_WINDOWS_BUNDLE_CHECKS = {
+    "quality": frozenset(
+        {
+            "architecture",
+            "complexity",
+            "coverage",
+            "duplication",
+            "eslint",
+            "mypy",
+            "performance_budget",
+            "ruff",
+            "test_integrity",
+            "tests",
+            "typescript",
+        }
+    ),
+    "security": frozenset({"dependencies"}),
+}
 
 PROTOCOL_VERSION = 1
 MAX_FINDINGS = 1000
@@ -201,11 +204,10 @@ class PluginCheckAdapter:
             if (
                 sys.platform == "win32"
                 and ctx.policy.sandbox
-                and check.id in _WINDOWS_BUNDLE_CHECKS
                 and any(
-                    item.directory == "quality"
-                    and item.plugin_id == plugin.plugin_id
+                    item.plugin_id == plugin.plugin_id
                     and item.digest == current
+                    and check.id in _WINDOWS_BUNDLE_CHECKS.get(item.directory, ())
                     for item in load_lock()
                 )
             ):

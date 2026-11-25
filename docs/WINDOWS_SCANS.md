@@ -3,8 +3,9 @@
 Native Windows supports the default bundle's offline Ruff, mypy, complexity,
 duplication, architecture, and test integrity checks. It also supports the
 TypeScript, ESLint, JUnit, coverage, and performance-budget report readers.
-Use an x64 Windows installation
-with NTFS and a standalone CPython installation (3.12–3.14). Ruff also needs
+The `security.dependencies` check reads saved OSV-Scanner reports offline.
+Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
+Ruff also needs
 `ruff.exe` on the trusted search path. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
 support. The target must resolve to a local fixed drive and its staged tree

@@ -73,7 +73,8 @@ jobs:
           uv run pytest -q tests/unit/test_windows_appcontainer.py `
             tests/unit/test_bundle_cli.py::test_cli_run_reads_reports_inside_the_sandbox `
             tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
-            tests/unit/test_bundle_cli.py::test_cli_run_checks_test_integrity_and_budgets_inside_the_sandbox
+            tests/unit/test_bundle_cli.py::test_cli_run_checks_test_integrity_and_budgets_inside_the_sandbox `
+            tests/unit/test_bundle_dependencies.py::test_sandboxed_dependency_reader_maps_the_original_lockfile
       - run: uv run pytest --ignore=tests/unit/test_windows_appcontainer.py
 
   security-scanners:
