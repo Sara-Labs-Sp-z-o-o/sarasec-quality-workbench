@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from collections import Counter
@@ -13,10 +14,10 @@ import containers_iac_check as check
 import pytest
 from _bundle import CheckError
 from bundle_support import (
+    NO_SANDBOX,
     SECURITY_ID,
     fake_tool,
     module_of,
-    needs_sandbox,
     python_only_path,
     run_key,
 )
@@ -25,6 +26,12 @@ from sarasec.findings.models import ModuleStatus, RunStatus
 
 POSIX = pytest.mark.skipif(
     sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
+)
+REAL_TRIVY = pytest.mark.skipif(
+    not os.environ.get("SARASEC_WINDOWS_PROBE")
+    if sys.platform == "win32"
+    else NO_SANDBOX or shutil.which("trivy") is None,
+    reason="requires native Windows CI or an installed Trivy with an OS sandbox",
 )
 SOURCE_LINE = 'ENV API_PASSWORD="synthetic-source-line"'
 
@@ -431,10 +438,8 @@ spec:
 """
 
 
-@POSIX
-@needs_sandbox
+@REAL_TRIVY
 @pytest.mark.security_integration
-@pytest.mark.skipif(shutil.which("trivy") is None, reason="trivy is not installed")
 def test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw(
     tmp_path: Path,
 ) -> None:
@@ -471,10 +476,8 @@ TERRAFORM = (
 )
 
 
-@POSIX
-@needs_sandbox
+@REAL_TRIVY
 @pytest.mark.security_integration
-@pytest.mark.skipif(shutil.which("trivy") is None, reason="trivy is not installed")
 def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     tmp_path: Path,
 ) -> None:
@@ -504,6 +507,18 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     assert whole.reason is not None and "Dockerfile-prod" in whole.reason
     assert any(f.rule_id == "suppression/inline" for f in whole.findings)
     assert whole.findings, "what was found is kept"
+
+
+def test_trivy_windows_report_uses_checkout_relative_paths() -> None:
+    findings, examined = check.parse_report(
+        output([target(r"nested\pod.yaml", "kubernetes", [misconfiguration("KSV001")])]),
+        "deploy",
+        windows_paths=True,
+    )
+    assert [finding["path"] for finding in findings] == ["deploy/nested/pod.yaml"]
+    assert examined == {("deploy/nested/pod.yaml", "kubernetes")}
+    with pytest.raises(CheckError, match="absolute configuration path"):
+        check.parse_report(output([target(r"C:\other\pod.yaml")]), windows_paths=True)
 
 
 def test_a_suppression_deep_in_a_large_module_is_still_found(

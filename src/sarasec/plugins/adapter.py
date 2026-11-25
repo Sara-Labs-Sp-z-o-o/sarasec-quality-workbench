@@ -68,7 +68,7 @@ _WINDOWS_BUNDLE_CHECKS = {
             "typescript",
         }
     ),
-    "security": frozenset({"secrets"}),
+    "security": frozenset({"containers_iac", "secrets"}),
 }
 
 PROTOCOL_VERSION = 1

@@ -2,11 +2,13 @@
 
 Native Windows supports the default bundle's offline Ruff, mypy, complexity,
 duplication, and architecture checks. It also supports the TypeScript, ESLint,
-JUnit, and coverage report readers, and the offline TruffleHog secret scan.
+JUnit, and coverage report readers. The TruffleHog secret scan and Trivy
+configuration scan also run offline.
 Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
 Ruff needs `ruff.exe` on the trusted search path. The secret scan needs
 `trufflehog.exe` (3.x) on that path and disables credential verification and
-update checks. Windows Server 2025 is
+update checks. The configuration scan needs `trivy.exe` (0.x). It uses embedded
+checks for Dockerfiles, Kubernetes manifests, and Terraform. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
 support. The target must resolve to a local fixed drive and its staged tree
 must contain ordinary files and directories. Nested links, junctions and

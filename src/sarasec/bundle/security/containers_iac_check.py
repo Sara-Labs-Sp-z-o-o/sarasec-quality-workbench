@@ -24,12 +24,14 @@ message, the file and line, and Trivy's resolution text.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import posixpath
 import re
 import sys
 import tempfile
 from collections import Counter
+from contextlib import nullcontext
 from typing import Any
 
 import _bundle
@@ -54,7 +56,7 @@ def _join(base: str, is_dir: bool, target: str) -> str:
 
 
 def parse_report(
-    stdout: bytes, base: str = ".", is_dir: bool = True
+    stdout: bytes, base: str = ".", is_dir: bool = True, *, windows_paths: bool = False
 ) -> tuple[list[dict[str, Any]], Examined]:
     """Return raw misconfigurations and the (path, type) of every examined target.
 
@@ -79,6 +81,10 @@ def parse_report(
         target, kind = result.get("Target"), result.get("Type")
         if not isinstance(target, str) or not isinstance(kind, str) or not target:
             raise CheckError("trivy result has an unexpected shape")
+        if windows_paths:
+            target = target.replace("\\", "/")
+            if ntpath.splitdrive(target)[0] or target.startswith("/"):
+                raise CheckError("trivy reported an absolute configuration path")
         path = _join(base, is_dir, target)
         examined.add((path, _bundle.clean(kind, 40)))
         misconfigurations = result.get("Misconfigurations")
@@ -260,11 +266,14 @@ def _is_dir(path: str) -> bool:
     return os.path.isdir(path)
 
 
-def _scan(base: str, is_dir: bool, cache: str) -> tuple[list[dict[str, Any]], Examined, list[str]]:
+def _scan(
+    base: str, is_dir: bool, cache: str, trivy: str, *, windows_staged: bool
+) -> tuple[list[dict[str, Any]], Examined, list[str]]:
     skip = ",".join(f"**/{name}" for name in sorted(_bundle.SKIP_DIRS))
+    offline_options = ["--skip-version-check"] if windows_staged else []
     proc = _bundle.run_tool(
         [
-            "trivy",
+            trivy,
             "config",
             "--format",
             "json",
@@ -278,12 +287,13 @@ def _scan(base: str, is_dir: bool, cache: str) -> tuple[list[dict[str, Any]], Ex
             skip,
             "--cache-dir",
             cache,
+            *offline_options,
             base,
         ]
     )
     if proc.returncode != 0:
         raise CheckError(f"trivy failed (exit {proc.returncode}): " + _bundle.tail(proc.stderr))
-    raw, examined = parse_report(proc.stdout, base, is_dir)
+    raw, examined = parse_report(proc.stdout, base, is_dir, windows_paths=windows_staged)
     return raw, examined, trivy_errors(proc.stderr)
 
 
@@ -292,7 +302,9 @@ def run(config: dict[str, Any]) -> Result:
         {_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")} or {"."}
     )
     kinds = {path: _is_dir(path) for path in paths}
-    probe = _bundle.run_tool(["trivy", "--version"], timeout=60)
+    staged_tool = os.environ.get("SARASEC_WINDOWS_TRIVY")
+    trivy = staged_tool or "trivy"
+    probe = _bundle.run_tool([trivy, "--version"], timeout=60)
     match = _VERSION.search(probe.stdout.decode("utf-8", "replace"))
     if probe.returncode != 0 or match is None:
         raise CheckError("cannot determine the trivy version")
@@ -307,9 +319,18 @@ def run(config: dict[str, Any]) -> Result:
     raw: list[dict[str, Any]] = []
     examined: Examined = set()
     problems: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="trivy-", dir=_workspace()) as cache:
+    workspace = _workspace()
+    # The host removes the disposable AppContainer profile after the scan.
+    cache_dir = (
+        nullcontext(os.path.join(workspace, "trivy-cache"))
+        if staged_tool
+        else tempfile.TemporaryDirectory(prefix="trivy-", dir=workspace)
+    )
+    with cache_dir as cache:
         for path in paths:
-            found, seen, errors = _scan(path, kinds[path], cache)
+            found, seen, errors = _scan(
+                path, kinds[path], cache, trivy, windows_staged=bool(staged_tool)
+            )
             raw += found
             examined |= seen
             problems += [e for e in errors if e not in problems]
