@@ -2,9 +2,11 @@
 
 Native Windows supports the default bundle's offline Ruff, mypy, complexity,
 duplication, and architecture checks. It also supports the TypeScript, ESLint,
-JUnit, and coverage report readers. Use an x64 Windows installation
-with NTFS and a standalone CPython installation (3.12–3.14). Ruff also needs
-`ruff.exe` on the trusted search path. Windows Server 2025 is
+JUnit, and coverage report readers, and the offline TruffleHog secret scan.
+Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
+Ruff needs `ruff.exe` on the trusted search path. The secret scan needs
+`trufflehog.exe` (3.x) on that path and disables credential verification and
+update checks. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
 support. The target must resolve to a local fixed drive and its staged tree
 must contain ordinary files and directories. Nested links, junctions and
@@ -12,7 +14,7 @@ hard-linked files are refused.
 
 Register the default bundle and select a profile with the supported checks.
 The runner copies the checkout, the verified plugin, Python and any required
-Ruff executable into read-only staging. The AppContainer has private scratch
+scanner executable into read-only staging. The AppContainer has private scratch
 space and the read-only `registryRead` capability. It has no network capabilities.
 Ruff reports incomplete when it finds a candidate configuration in a checkout
 ancestor or user configuration directory. The runner ignores an ancestor
