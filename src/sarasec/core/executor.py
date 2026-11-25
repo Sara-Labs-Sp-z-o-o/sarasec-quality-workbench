@@ -582,7 +582,11 @@ def run_command(
     command: list[str] = []
     if bundle is None:
         command = [resolve_binary(spec.argv[0], policy, cwd), *spec.argv[1:]]
-    elif tool := {"ruff": "ruff", "secrets": "trufflehog"}.get(bundle.check_id):
+    elif tool := {
+        "containers_iac": "trivy",
+        "ruff": "ruff",
+        "secrets": "trufflehog",
+    }.get(bundle.check_id):
         binary = find_windows_scanner(tool, policy.search_path, cwd)
         if binary is None:
             raise ExecError(f"{tool}.exe not found on the trusted search path")
