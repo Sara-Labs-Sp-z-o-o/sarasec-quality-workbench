@@ -50,6 +50,26 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/promptfoo" --no-audit --no-fund promptfoo@0.125.1
           echo "$RUNNER_TEMP/promptfoo/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install pinned TruffleHog (Windows sandbox test)
+        if: runner.os == 'Windows'
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'trufflehog.tar.gz'
+          $bin = Join-Path $env:RUNNER_TEMP 'trufflehog-bin'
+          $url = 'https://github.com/trufflesecurity/trufflehog/releases/download/v3.99.8/trufflehog_3.99.8_windows_amd64.tar.gz'
+          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o $archive $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -Algorithm SHA256 $archive).Hash
+          if ($digest -ne '89415ee864cf343bd37633645ef04f87493aed3a52fc4529ae8f25828f4004d2') {
+            throw "Unexpected TruffleHog archive SHA-256: $digest"
+          }
+          New-Item -ItemType Directory -Path $bin | Out-Null
+          tar.exe -xzf $archive -C $bin trufflehog.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = & (Join-Path $bin 'trufflehog.exe') --version 2>&1
+          if ($LASTEXITCODE -ne 0 -or "$version" -ne 'trufflehog 3.99.8') {
+            throw "Unexpected TruffleHog version: $version"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -72,7 +92,8 @@ jobs:
           }
           uv run pytest -q tests/unit/test_windows_appcontainer.py `
             tests/unit/test_bundle_cli.py::test_cli_run_reads_reports_inside_the_sandbox `
-            tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox
+            tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
+            tests/unit/test_bundle_secrets.py::test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it
       - run: uv run pytest --ignore=tests/unit/test_windows_appcontainer.py
 
   security-scanners:

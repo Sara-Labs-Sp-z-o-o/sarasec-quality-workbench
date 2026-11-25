@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -11,10 +12,10 @@ import pytest
 import secrets_check
 from _bundle import CheckError
 from bundle_support import (
+    NO_SANDBOX,
     SECURITY_ID,
     fake_tool,
     module_of,
-    needs_sandbox,
     python_only_path,
     run_key,
 )
@@ -206,14 +207,19 @@ def test_unsafe_path_setting_is_refused(tmp_path: Path, repo: Path) -> None:
 # ---- through the host, with the real tool --------------------------------------------------
 
 
-@POSIX
-@needs_sandbox
+@pytest.mark.skipif(NO_SANDBOX and sys.platform != "win32", reason="requires an OS sandbox")
+@pytest.mark.skipif(
+    sys.platform == "win32" and not os.environ.get("SARASEC_WINDOWS_PROBE"),
+    reason="requires native Windows AppContainer tests",
+)
 @pytest.mark.security_integration
 @pytest.mark.skipif(shutil.which("trufflehog") is None, reason="trufflehog is not installed")
 def test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it(
     tmp_path: Path, repo: Path
 ) -> None:
     (repo / "ok.py").write_text("x = 1\n")
+    if sys.platform == "win32":
+        (repo / "trufflehog.exe").write_bytes(b"checkout executable must not be launched")
     record = run_key(tmp_path, repo, "security.secrets", sandbox=True)
     module = module_of(record)
     assert module.status is ModuleStatus.FINDINGS, module.reason

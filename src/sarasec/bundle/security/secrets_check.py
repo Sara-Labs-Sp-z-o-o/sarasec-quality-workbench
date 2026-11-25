@@ -85,7 +85,8 @@ def scanned_chunks(stderr: bytes) -> int | None:
 
 def run(config: dict[str, Any]) -> Result:
     paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")] or ["."]
-    probe = _bundle.run_tool(["trufflehog", "--version"], timeout=30)
+    trufflehog = os.environ.get("SARASEC_WINDOWS_TRUFFLEHOG", "trufflehog")
+    probe = _bundle.run_tool([trufflehog, "--version"], timeout=30)
     found = tool_version(probe.stdout, probe.stderr)
     if found is None:
         raise CheckError("cannot determine the trufflehog version")
@@ -98,7 +99,7 @@ def run(config: dict[str, Any]) -> Result:
             versions=versions,
         )
     proc = _bundle.run_tool(
-        ["trufflehog", "filesystem", "--json", "--no-verification", "--no-update", *paths]
+        [trufflehog, "filesystem", "--json", "--no-verification", "--no-update", *paths]
     )
     if proc.returncode != 0:
         raise CheckError(

@@ -563,15 +563,16 @@ def run_command(
     cwd = spec.cwd.resolve()
     if not cwd.is_dir():
         raise ExecError(f"working directory does not exist: {cwd}")
-    ruff: Path | None = None
+    staged_tool: tuple[str, Path] | None = None
     command: list[str] = []
     if bundle is None:
         command = [resolve_binary(spec.argv[0], policy, cwd), *spec.argv[1:]]
-    elif bundle.check_id == "ruff":
-        ruff_policy = CommandPolicy(frozenset({"ruff"}), search_path=policy.search_path)
-        ruff = Path(resolve_binary("ruff", ruff_policy, cwd))
-        if ruff.suffix.lower() != ".exe":
-            raise ExecError("native Windows Ruff requires a ruff.exe executable")
+    elif tool := {"ruff": "ruff", "secrets": "trufflehog"}.get(bundle.check_id):
+        tool_policy = CommandPolicy(frozenset({tool}), search_path=policy.search_path)
+        binary = Path(resolve_binary(tool, tool_policy, cwd))
+        if binary.suffix.lower() != ".exe":
+            raise ExecError(f"native Windows {tool} requires a {tool}.exe executable")
+        staged_tool = (tool, binary)
 
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="sarasec-run-") as tmp, contextlib.ExitStack() as stack:
@@ -649,7 +650,7 @@ def run_command(
                 cwd, argv = stage_bundle_check(
                     cwd,
                     bundle,
-                    ruff,
+                    staged_tool,
                     workspace / "inputs",
                     profile,
                     check_staging,
@@ -668,8 +669,9 @@ def run_command(
                     "SARASEC_ORIGINAL_CHECKOUT": str(original_checkout),
                 }
             )
-            if ruff is not None:
-                env["SARASEC_WINDOWS_RUFF"] = str(runtime / "ruff.exe")
+            if staged_tool is not None:
+                tool, _ = staged_tool
+                env[f"SARASEC_WINDOWS_{tool.upper()}"] = str(runtime / f"{tool}.exe")
             if bundle.check_id == "mypy":
                 env["SARASEC_WINDOWS_MYPY"] = "1"
         else:

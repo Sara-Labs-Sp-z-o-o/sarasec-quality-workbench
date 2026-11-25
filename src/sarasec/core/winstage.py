@@ -457,7 +457,7 @@ def _stage_mypy(
 def stage_bundle_check(
     checkout: Path,
     bundle: WindowsBundleCheck,
-    ruff: Path | None,
+    tool: tuple[str, Path] | None,
     destination: Path,
     profile: AppContainer,
     check: Callable[[], None],
@@ -485,8 +485,9 @@ def stage_bundle_check(
                 ignore=shutil.ignore_patterns("site-packages", "__pycache__"),
                 copy_function=copy_file,
             )
-    if ruff is not None:
-        copy_file(ruff, runtime / "ruff.exe")
+    if tool is not None:
+        name, binary = tool
+        copy_file(binary, runtime / f"{name}.exe")
     if bundle.check_id == "mypy":
         _stage_mypy(checkout, runtime / "Lib" / "site-packages", copy_file)
 
