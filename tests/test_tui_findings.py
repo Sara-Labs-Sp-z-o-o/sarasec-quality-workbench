@@ -1,6 +1,7 @@
 """Exercise stored results and finding navigation using synthetic data."""
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -239,7 +240,7 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
         assert app.active_bindings["c"].binding.description == "Clear search"
         for _ in range(5):  # the footer recomposes as bindings change: look the key up afresh
             try:
-                await click_footer_key(pilot, screen, "c")
+                await click_footer_key(pilot, screen, "c", lambda: not screen.search_query)
             except AssertionError:  # the key is gone because an earlier click already cleared it
                 pass
             for _ in range(10):
@@ -412,11 +413,16 @@ async def test_history_paginates_and_opens_older_runs(tmp_path: Path) -> None:
         assert "left_square_bracket" not in app.active_bindings
 
 
-async def click_footer_key(pilot: Any, screen: Any, key: str) -> None:
+async def click_footer_key(
+    pilot: Any, screen: Any, key: str, action_finished: Callable[[], bool]
+) -> None:
     """Click the key after the recomposed footer has a mouse target."""
     from textual.widgets._footer import FooterKey
 
     for _ in range(100):
+        # A replacement key can handle the event even when Pilot reports a miss.
+        if action_finished():
+            return
         for widget in screen.query(FooterKey):
             if widget.key == key and widget.region.area and await pilot.click(widget):
                 return
@@ -450,10 +456,10 @@ async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> Non
         with pytest.raises(StoreError, match="Cannot change the start time"):
             store.save_run(replacement)
         await until(pilot, lambda: len(history.run_ids) == 20, "the first history page")
-        await click_footer_key(pilot, history, "right_square_bracket")
+        await click_footer_key(pilot, history, "right_square_bracket", lambda: history.page == 1)
         await until(pilot, lambda: history.page == 1, "the second history page")
         assert history.run_ids == [f"run-{i:02d}" for i in range(20, 25)]
-        await click_footer_key(pilot, history, "left_square_bracket")
+        await click_footer_key(pilot, history, "left_square_bracket", lambda: history.page == 0)
         await until(pilot, lambda: history.page == 0, "the first history page again")
         assert history.run_ids[0] == "run-00"
 
