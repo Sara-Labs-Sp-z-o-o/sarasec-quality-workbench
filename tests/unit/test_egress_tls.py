@@ -269,10 +269,25 @@ def test_dns_name_is_verified_while_connecting_to_the_checked_ip() -> None:
             broker.close()
 
 
-def test_a_request_after_the_run_deadline_is_not_forwarded() -> None:
+def test_a_request_after_the_run_deadline_is_not_forwarded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     with tls_api() as (api, broker):
+        read_request = egress._read_request
+
+        def read_and_expire(
+            client: socket.socket, timeout: float = egress.HEAD_TIMEOUT_S
+        ) -> egress._Request:
+            head = read_request(client, timeout)
+            if isinstance(client, ssl.SSLSocket):
+                # Expire after reading headers, before the broker can forward them.
+                broker._clock = lambda: broker._deadline + 1
+            return head
+
+        monkeypatch.setattr(egress, "_read_request", read_and_expire)
         with https_client(broker, api.authority) as client:
-            broker._clock = lambda: broker._deadline + 1
             client.sendall(request(api.authority))
-            assert status(response(client)) == 403
+            reply = response(client)
+            assert status(reply) == 403
+            assert b"budget: time budget reached before HTTPS request" in reply
         assert not api.seen and broker.report().gaps()
