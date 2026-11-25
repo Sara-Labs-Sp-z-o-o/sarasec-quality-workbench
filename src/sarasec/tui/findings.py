@@ -6,11 +6,14 @@ import sqlite3
 from collections import Counter
 
 from pydantic import ValidationError
+from rich import box
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
+from textual.events import Resize
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
@@ -327,6 +330,9 @@ class HistoryScreen(Screen[None]):
         self.app.pop_screen()
 
 
+COMPARISON_COMPACT_WIDTH = 76
+
+
 class ComparisonScreen(Screen[None]):
     """Compare what two runs recorded, without reevaluating policy."""
 
@@ -339,6 +345,7 @@ class ComparisonScreen(Screen[None]):
     CSS = """
     #comparison-content { height: 1fr; padding: 0 1; }
     #comparison-content Static { height: auto; }
+    #compare-overview, #compare-differences { margin-bottom: 1; }
     """
 
     def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
@@ -351,13 +358,16 @@ class ComparisonScreen(Screen[None]):
         verdict = run.verdict.status.value if run.verdict else "not evaluated"
         baseline = run.verdict.baseline.state if run.verdict else "not evaluated"
         sha = clean(run.head_sha or "unknown")
-        summary = Text(f"{label} · {clean(run.run_id)}\n", style="bold", overflow="fold")
-        summary.append(
-            f"{clean(run.started_at)} · {clean(run.profile)} / {clean(run.context)}\n"
-            f"Head: {sha}\n"
-            f"Recorded: {clean(run.status.value)} · Policy: {verdict}\n"
-            f"Recorded baseline: {clean(baseline)} · Findings: {len(run.findings)}"
-        )
+        summary = Text(overflow="fold")
+        summary.append(f"{label}  {clean(run.run_id)}\n", style="bold")
+        summary.append(f"{clean(run.started_at)}\n", style="dim")
+        summary.append(f"{clean(run.profile)} · {clean(run.context)}\n")
+        summary.append(f"Head: {sha}\n", style="dim")
+        summary.append("Run: ")
+        summary.append(run.status.value, style=status_style(run.status.value))
+        summary.append("   Policy: ")
+        summary.append(verdict, style=status_style(verdict))
+        summary.append(f"\nFindings: {len(run.findings)}   Baseline: {clean(baseline)}")
         return summary
 
     @staticmethod
@@ -373,13 +383,38 @@ class ComparisonScreen(Screen[None]):
             summary.append(f"\nAnalyzed: {module.coverage.analyzed} {clean(module.coverage.unit)}")
         return summary
 
-    def _module_table(self) -> Table:
+    def _overview(self, *, compact: bool) -> Group | Table:
+        reference = self._run_summary("Reference", self.reference)
+        selected = self._run_summary("Selected", self.selected)
+        if compact:
+            return Group(reference, Text(), selected)
         table = Table.grid(padding=(0, 1), expand=True)
-        for ratio in (2, 3, 3):
-            table.add_column(ratio=ratio, overflow="fold")
-        table.add_row(
-            *(Text(label, style="bold cyan") for label in ("CHECK", "REFERENCE", "SELECTED"))
-        )
+        table.add_column(ratio=1, overflow="fold")
+        table.add_column(ratio=1, overflow="fold")
+        table.add_row(reference, selected)
+        return table
+
+    def _differences(self) -> Text:
+        changed = [
+            label
+            for label, value, other in (
+                ("profile", self.reference.profile, self.selected.profile),
+                ("manifest", self.reference.manifest_digest, self.selected.manifest_digest),
+                ("ruleset", self.reference.ruleset_digest, self.selected.ruleset_digest),
+                ("policy", self.reference.policy_digest, self.selected.policy_digest),
+            )
+            if value != other
+        ]
+        return Text(f"Changed: {', '.join(changed)}", style="yellow") if changed else Text()
+
+    def _module_table(self, *, compact: bool = False) -> Table:
+        table = Table(box=box.HORIZONTALS, expand=True, show_lines=True, padding=(0, 1))
+        table.add_column("Check", ratio=3, overflow="fold")
+        if compact:
+            table.add_column("Recorded outcomes", ratio=5, overflow="fold")
+        else:
+            table.add_column("Reference", ratio=4, overflow="fold")
+            table.add_column("Selected", ratio=4, overflow="fold")
         reference = {module.key: module for module in self.reference.modules}
         selected = {module.key: module for module in self.selected.modules}
         for key in sorted(reference.keys() | selected.keys()):
@@ -400,32 +435,47 @@ class ComparisonScreen(Screen[None]):
                     and before.coverage.unit != after.coverage.unit
                 ):
                     label.append("\nCoverage units differ", style="yellow")
-            table.add_row(label, self._module_summary(before), self._module_summary(after))
+            before_summary = self._module_summary(before)
+            after_summary = self._module_summary(after)
+            if compact:
+                pair = Text("Ref. ", style="bold")
+                pair.append_text(before_summary)
+                pair.append("\nSelected ", style="bold")
+                pair.append_text(after_summary)
+                table.add_row(label, pair)
+            else:
+                table.add_row(label, before_summary, after_summary)
         return table
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="comparison-content"):
             yield Static(Text("COMPARE STORED RUNS", style="bold cyan"))
-            yield Static(self._run_summary("Reference", self.reference), id="compare-reference")
-            yield Static(self._run_summary("Selected", self.selected), id="compare-selected")
-            if (
-                self.reference.profile != self.selected.profile
-                or self.reference.manifest_digest != self.selected.manifest_digest
-                or self.reference.ruleset_digest != self.selected.ruleset_digest
-            ):
-                yield Static(Text("Profile, manifest or ruleset differs.", style="yellow"))
-            yield Static(
-                "Recorded outcomes only. Counts do not identify new or resolved findings.",
-                markup=False,
-            )
-            if self.reference.policy_digest != self.selected.policy_digest:
-                yield Static(Text("Policy differs between the recorded runs.", style="yellow"))
-            yield Static(self._module_table(), id="compare-modules")
+            yield Static(Text("Recorded outcomes and coverage", style="dim"))
+            yield Static(self._overview(compact=True), id="compare-overview")
+            differences = self._differences()
+            if differences:
+                yield Static(differences, id="compare-differences")
+            yield Static(Text("CHECK RESULTS", style="bold cyan"))
+            if self.reference.modules or self.selected.modules:
+                yield Static(self._module_table(compact=True), id="compare-modules")
+            else:
+                yield Static("Neither report contains check results.", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#comparison-content", VerticalScroll).focus()
+        self._layout_for(self.size.width)
+
+    def on_resize(self, event: Resize) -> None:
+        self._layout_for(event.size.width)
+
+    def _layout_for(self, width: int) -> None:
+        compact = width < COMPARISON_COMPACT_WIDTH
+        for overview in self.query("#compare-overview").results(Static):
+            overview.update(self._overview(compact=compact))
+        for modules in self.query("#compare-modules").results(Static):
+            modules.update(self._module_table(compact=compact))
 
     def action_open_selected(self) -> None:
         self.app.push_screen(ResultsScreen(self.selected))
@@ -447,6 +497,7 @@ class FindingCountsScreen(Screen[None]):
     CSS = """
     #finding-counts-content { height: 1fr; padding: 0 1; }
     #finding-counts-content Static { height: auto; }
+    #counts-run-ids, #counts-context { margin-bottom: 1; }
     """
 
     def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
@@ -454,7 +505,7 @@ class FindingCountsScreen(Screen[None]):
         self.reference = reference
         self.selected = selected
 
-    def _counts_table(self) -> Table:
+    def _counts_table(self, *, compact: bool = False) -> Table:
         before, after = self.reference.findings, self.selected.findings
         before_severity = Counter(finding.severity for finding in before)
         after_severity = Counter(finding.severity for finding in after)
@@ -464,21 +515,37 @@ class FindingCountsScreen(Screen[None]):
         table.add_column(ratio=2, overflow="fold")
         table.add_column(ratio=1, justify="right", overflow="fold")
         table.add_column(ratio=1, justify="right", overflow="fold")
+        reference_label = "Ref." if compact else "Reference"
+        selected_label = "Sel." if compact else "Selected"
         table.add_row(
-            *(Text(label, style="bold cyan") for label in ("FINDINGS", "REFERENCE", "SELECTED"))
+            Text("Findings", style="bold cyan"),
+            Text(reference_label, style="bold cyan"),
+            Text(selected_label, style="bold cyan"),
         )
-        table.add_row("Total", str(len(before)), str(len(after)))
-        table.add_row(Text("Severity", style="bold"), "", "")
+        table.add_row(
+            Text("Total", style="bold"), self._count(len(before)), self._count(len(after))
+        )
+        table.add_row("", "", "")
+        table.add_row(Text("SEVERITY", style="bold cyan"), "", "")
         for severity in reversed(list(Severity)):
             table.add_row(
-                severity.value, str(before_severity[severity]), str(after_severity[severity])
+                severity.value,
+                self._count(before_severity[severity]),
+                self._count(after_severity[severity]),
             )
-        table.add_row(Text("Recorded baseline relation", style="bold"), "", "")
+        table.add_row("", "", "")
+        table.add_row(Text("RECORDED RELATION", style="bold cyan"), "", "")
         for relation in BaselineRelation:
             table.add_row(
-                relation.value, str(before_relation[relation]), str(after_relation[relation])
+                relation.value,
+                self._count(before_relation[relation]),
+                self._count(after_relation[relation]),
             )
         return table
+
+    @staticmethod
+    def _count(value: int) -> Text:
+        return Text(str(value), style="bold" if value else "dim")
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -487,19 +554,30 @@ class FindingCountsScreen(Screen[None]):
             yield Static(
                 f"Reference: {clean(self.reference.run_id)}\n"
                 f"Selected: {clean(self.selected.run_id)}",
+                id="counts-run-ids",
                 markup=False,
             )
             yield Static(
-                "Each column uses the labels stored in that run. "
-                "New and regressed refer to that report’s own baseline. "
-                "Counts represent finding records. Resolved verdict entries are separate.",
-                markup=False,
+                Text(
+                    "Baseline labels come from each run’s own comparison. "
+                    "Counts represent finding records.",
+                    style="dim",
+                ),
+                id="counts-context",
             )
-            yield Static(self._counts_table(), id="compare-finding-counts")
+            yield Static(self._counts_table(compact=True), id="compare-finding-counts")
         yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#finding-counts-content", VerticalScroll).focus()
+        self._layout_for(self.size.width)
+
+    def on_resize(self, event: Resize) -> None:
+        self._layout_for(event.size.width)
+
+    def _layout_for(self, width: int) -> None:
+        for table in self.query("#compare-finding-counts").results(Static):
+            table.update(self._counts_table(compact=width < COMPARISON_COMPACT_WIDTH))
 
     def action_back(self) -> None:
         self.app.pop_screen()

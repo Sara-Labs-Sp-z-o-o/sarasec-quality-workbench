@@ -5,6 +5,7 @@ from pathlib import Path
 
 from policy_support import finding, module, record
 from rich.console import Console
+from rich.table import Table
 from test_tui_findings import app_with_target, until
 from textual.widgets import ListView, Static
 
@@ -53,11 +54,26 @@ async def test_compare_runs_from_history_across_pages(tmp_path: Path) -> None:
         table = output.getvalue()
         assert "Scanner/config changed" in table
         assert "Analyzed: 5 files" in table and "Analyzed: 7 files" in table
+        await pilot.resize_terminal(36, 12)
+        modules = screen.query_one("#compare-modules", Static)
+
+        def compact_columns() -> bool:
+            rendered = modules.content
+            return isinstance(rendered, Table) and len(rendered.columns) == 2
+
+        await until(pilot, compact_columns, "stacked comparison columns")
+        compact_output = StringIO()
+        Console(file=compact_output, width=36, color_system=None).print(modules.content)
+        assert "Ref." in compact_output.getvalue()
+        assert "Selected" in compact_output.getvalue()
         await pilot.press("f")
         counts = app.screen
         assert isinstance(counts, FindingCountsScreen)
+        counts_table = counts.query_one("#compare-finding-counts", Static)
+        await until(pilot, lambda: 0 < counts_table.region.width <= 36, "compact findings table")
         count_output = StringIO()
-        Console(file=count_output, width=80, color_system=None).print(counts._counts_table())
+        Console(file=count_output, width=36, color_system=None).print(counts_table.content)
+        assert "Ref." in count_output.getvalue() and "Sel." in count_output.getvalue()
         rows = {
             fields[0]: fields[1:]
             for line in count_output.getvalue().splitlines()

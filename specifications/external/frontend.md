@@ -44,6 +44,8 @@ In History, use `B` to pin a stored run as the reference and `C` to compare a se
 
 ## 3. Terminal experience
 
+Follow the [terminal UI design guide](../../docs/TUI_DESIGN.md) for layout, visual hierarchy, status colors, keyboard conventions, and compact layouts.
+
 Suggested initial full-screen layout:
 
 ```text
