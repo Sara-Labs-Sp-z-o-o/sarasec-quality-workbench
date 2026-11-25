@@ -2,14 +2,17 @@
 
 Native Windows supports the default bundle's offline Ruff, mypy, complexity,
 duplication, architecture, and test integrity checks. It also supports the
-TypeScript, ESLint, JUnit, coverage, and performance-budget report readers
-and the offline TruffleHog secret scan.
+TypeScript, ESLint, JUnit, coverage, and performance-budget report readers.
+The TruffleHog secret scan and Trivy configuration scan also run offline.
+The `assist.llm_review` check reads saved Ollama advice receipts as advisory
+findings inside AppContainer.
 The `security.dependencies` check reads saved OSV-Scanner reports offline.
 The advisory `signals.posthog` check reads saved, sanitized snapshots offline.
 Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
 Ruff needs `ruff.exe` on the trusted search path. The secret scan needs
 `trufflehog.exe` (3.x) on that path and disables credential verification and
-update checks. Windows Server 2025 is
+update checks. The configuration scan needs `trivy.exe` (0.x). It uses embedded
+checks for Dockerfiles, Kubernetes manifests, and Terraform. Windows Server 2025 is
 covered in CI with Python 3.12 and 3.14. Setup requires Windows AppContainer
 support. The target must resolve to a local fixed drive and its staged tree
 must contain ordinary files and directories. Nested links, junctions and
@@ -116,4 +119,6 @@ absolute path and run `uv run pytest -q tests/unit/test_windows_appcontainer.py`
 Windows CI also runs the bundled Ruff check through the normal runner with the
 read-only `registryRead` capability. The same native boundary probe checks the
 token and repeats the filesystem and loopback tests with that capability.
+Native CI also holds a handle to a live detached descendant and checks that
+the job reaps it after normal exit, timeout, cancellation, and output overflow.
 [Microsoft AppContainer API](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
 import threading
 from collections.abc import Iterator
@@ -258,11 +259,21 @@ def test_generation_is_source_free_and_only_uses_fixed_endpoints(
     assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="offline plugin execution needs POSIX")
+@pytest.mark.skipif(
+    sys.platform == "win32" and not os.environ.get("SARASEC_WINDOWS_PROBE"),
+    reason="requires native Windows AppContainer tests",
+)
 def test_offline_advice_cannot_change_a_deterministic_gate(tmp_path: Path) -> None:
     with local_api() as api:
         _, config, source = generate(tmp_path / "repo", api)
-    scan = run_key(tmp_path, tmp_path / "repo", "assist.llm_review", config, mode="advisory")
+    scan = run_key(
+        tmp_path,
+        tmp_path / "repo",
+        "assist.llm_review",
+        config,
+        mode="advisory",
+        sandbox=sys.platform == "win32",
+    )
     advice_module = module_of(scan)
     assert advice_module.status is ModuleStatus.FINDINGS
     (advice,) = advice_module.findings

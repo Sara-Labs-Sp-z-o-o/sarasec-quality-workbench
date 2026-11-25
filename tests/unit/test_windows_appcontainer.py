@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -9,9 +10,12 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from bundle_support import module_of, run_key
@@ -20,7 +24,7 @@ from sarasec.core import executor, winstage
 from sarasec.core.planner import Context
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
-from sarasec.core.winstage import seal_inputs
+from sarasec.core.winstage import WindowsBundleCheck, seal_inputs
 from sarasec.findings.models import ModuleStatus
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows AppContainer")
@@ -287,6 +291,118 @@ def test_windows_staging_cancel_prevents_launch(
     result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True, cancel=cancel))
 
     assert result.status is ModuleStatus.CANCELLED
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        executor.ExecStatus.COMPLETED,
+        executor.ExecStatus.TIMEOUT,
+        executor.ExecStatus.CANCELLED,
+        executor.ExecStatus.OUTPUT_LIMIT,
+    ],
+)
+def test_appcontainer_reaps_detached_descendants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: executor.ExecStatus
+) -> None:
+    winapi = importlib.import_module("_winapi")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    package = tmp_path / "package"
+    package.mkdir()
+    child_code = (
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "(Path(os.environ['TMPDIR']) / 'child-started').touch()\n"
+        "time.sleep(35)\n"
+    )
+    (package / "probe.py").write_text(
+        f"""
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# Windows may redirect TEMP. TMPDIR is the exact profile path given by the executor.
+workspace = Path(os.environ["TMPDIR"])
+child = subprocess.Popen(
+    [sys.executable, "-I", "-B", "-c", {child_code!r}],
+    creationflags=subprocess.DETACHED_PROCESS,
+)
+print("started detached probe", flush=True)
+while not (workspace / "child-started").exists():
+    if child.poll() is not None:
+        raise RuntimeError(f"detached probe exited early: {{child.returncode}}")
+    time.sleep(0.02)
+(workspace / "ready").write_text(str(child.pid), encoding="ascii")
+while not (workspace / "release").exists():
+    time.sleep(0.02)
+if {status.value!r} == "output_limit":
+    while True:
+        print("x" * 2048, flush=True)
+""",
+        encoding="utf-8",
+    )
+
+    cancel = threading.Event()
+    expire = threading.Event()
+    if status is executor.ExecStatus.TIMEOUT:
+        clock = SimpleNamespace(
+            monotonic=lambda: time.monotonic() + (60 if expire.is_set() else 0),
+            sleep=time.sleep,
+        )
+        monkeypatch.setattr(executor, "time", clock)
+    spec = executor.CommandSpec(
+        (sys.executable, "probe.py"),
+        checkout,
+        timeout_s=30,
+        max_output_bytes=4096,
+        windows_bundle_check=WindowsBundleCheck(package, Path("probe.py"), "process_tree_probe"),
+    )
+    with (
+        disposable_profile() as profile,
+        ThreadPoolExecutor(max_workers=1) as worker,
+        ExitStack() as cleanup,
+    ):
+        cleanup.callback(cancel.set)
+
+        @contextmanager
+        def keep_profile() -> Iterator[AppContainer]:
+            # Retain the disposable workspace for the host handshake and process assertion.
+            yield profile
+
+        monkeypatch.setattr(executor, "disposable_profile", keep_profile)
+        run = worker.submit(executor.run_command, spec, executor.CommandPolicy(frozenset()), cancel)
+        ready = profile.workspace / "ready"
+        deadline = time.monotonic() + 25
+        while True:
+            try:
+                pid = ready.read_text(encoding="ascii")
+            except (FileNotFoundError, PermissionError):
+                pid = ""
+            if pid.isdecimal():
+                break
+            assert not run.done(), run.result()
+            if time.monotonic() >= deadline:
+                cancel.set()
+                pytest.fail(f"detached child did not signal readiness: {run.result(timeout=15)}")
+            time.sleep(0.02)
+
+        handle = winapi.OpenProcess(winapi.SYNCHRONIZE, False, int(pid))
+        cleanup.callback(winapi.CloseHandle, handle)
+        assert winapi.WaitForSingleObject(handle, 0) == winapi.WAIT_TIMEOUT
+        if status is executor.ExecStatus.CANCELLED:
+            cancel.set()
+        elif status is executor.ExecStatus.TIMEOUT:
+            expire.set()
+        else:
+            (profile.workspace / "release").touch()
+        result = run.result(timeout=15)
+        assert result.status is status, result
+        if status is executor.ExecStatus.COMPLETED:
+            assert result.ok, result
+        assert winapi.WaitForSingleObject(handle, 3000) == winapi.WAIT_OBJECT_0
 
 
 def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(

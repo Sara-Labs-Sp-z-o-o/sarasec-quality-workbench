@@ -874,8 +874,9 @@ def walk_source(
     instead of reporting full coverage. A directory the target excluded is not reported.
     """
     root = os.getcwd()
-    inc = tuple(safe_relative(p) for p in include)
-    exc = tuple(safe_relative(p) for p in exclude)
+    # A leading "./" protects command arguments. Walk paths use repository spelling.
+    inc = tuple(safe_relative(p).removeprefix("./") for p in include)
+    exc = tuple(safe_relative(p).removeprefix("./") for p in exclude)
     files: list[str] = []
     skipped: list[Skip] = []
     truncated = False
