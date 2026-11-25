@@ -167,11 +167,13 @@ def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] 
             return None
 
         paths = set()
+        checkout_targets = set()
         for filename in parsed.values():
             # The sealed checkout has no reparse points. Avoid reopening its host-only ancestors.
             path = Path(os.path.abspath(root / filename))
             if not path.is_relative_to(root):
                 continue
+            checkout_targets.add(path)
             try:
                 mode = path.stat().st_mode
             except FileNotFoundError:
@@ -183,7 +185,9 @@ def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] 
                 paths.add(path)
             elif not stat.S_ISDIR(mode):
                 return None
-        return paths if len(selected) == checked and selected <= paths else None
+        if not paths or len(selected) != checked or not selected <= checkout_targets:
+            return None
+        return paths
     except (OSError, ValueError, SyntaxError, RuntimeError):
         return None
 
