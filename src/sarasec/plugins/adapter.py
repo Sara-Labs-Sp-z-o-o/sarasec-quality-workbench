@@ -55,7 +55,9 @@ _WINDOWS_BUNDLE_CHECKS = frozenset(
         "coverage",
         "duplication",
         "eslint",
+        "performance_budget",
         "ruff",
+        "test_integrity",
         "tests",
         "typescript",
     }

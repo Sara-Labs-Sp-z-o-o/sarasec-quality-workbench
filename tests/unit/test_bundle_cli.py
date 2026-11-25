@@ -223,6 +223,66 @@ plugin_checks:
     } == {name: source.encode() for name, source in files.items()}
 
 
+@needs_bundle_sandbox
+def test_cli_run_checks_test_integrity_and_budgets_inside_the_sandbox(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    test = repo / "tests" / "test_app.py"
+    test.write_bytes(b'def test_unchecked():\n    print("no assertion")\n')
+    report = repo / "lighthouse.json"
+    report.write_text(
+        json.dumps(
+            {
+                "lighthouseVersion": "12.3.0",
+                "audits": {
+                    "largest-contentful-paint": {
+                        "numericValue": 3200,
+                        "numericUnit": "millisecond",
+                    }
+                },
+                "configSettings": {"formFactor": "mobile", "throttlingMethod": "simulate"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(
+        """\
+schema_version: 1
+target: {id: demo, repository: example-org/demo, languages: [python]}
+profiles: {p: [quality.test_integrity, quality.performance_budget]}
+plugin_checks:
+  org.sarasec.quality/performance_budget:
+    mode: audit
+    settings:
+      reports: [lighthouse.json]
+      budgets: ["largest-contentful-paint <= 2500"]
+      min_samples: 1
+"""
+    )
+    assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
+
+    result = runner.invoke(
+        app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    record = json.loads(result.output)
+    modules = {module["key"]: module for module in record["modules"]}
+    integrity = modules["quality.test_integrity"]
+    assert integrity["status"] == "findings", integrity
+    assert integrity["coverage"]["analyzed"] == 1
+    assert [(item["rule_id"], item["path"]) for item in integrity["findings"]] == [
+        ("test-integrity/no-assertions", "tests/test_app.py")
+    ]
+    budget = modules["quality.performance_budget"]
+    assert budget["status"] == "findings", budget
+    assert budget["coverage"]["analyzed"] == 1
+    assert [(item["rule_id"], item["symbol"]) for item in budget["findings"]] == [
+        ("budget/lighthouse", "largest-contentful-paint")
+    ]
+    assert test.read_bytes() == b'def test_unchecked():\n    print("no assertion")\n'
+
+
 @needs_sandbox
 @pytest.mark.skipif(
     shutil.which("ruff") is None or shutil.which("mypy") is None, reason="ruff and mypy needed"

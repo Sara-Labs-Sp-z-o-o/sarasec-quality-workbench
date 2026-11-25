@@ -17,6 +17,7 @@ import pytest
 from bundle_support import module_of, run_key
 
 from sarasec.core import winstage
+from sarasec.core.planner import Context
 from sarasec.core.winappcontainer import _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
 from sarasec.core.winstage import seal_inputs
@@ -165,7 +166,12 @@ def test_appcontainer_refuses_a_bundled_check_outside_the_windows_allowlist(tmp_
 
     result = module_of(
         run_key(
-            tmp_path, checkout, "quality.mypy", sandbox=True, search_path=str(tmp_path / "tools")
+            tmp_path,
+            checkout,
+            "quality.mutation_smoke",
+            sandbox=True,
+            context=Context.MANUAL,
+            search_path=str(tmp_path / "tools"),
         )
     )
 
