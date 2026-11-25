@@ -113,7 +113,8 @@ jobs:
             tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
             tests/unit/test_bundle_secrets.py::test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it `
             tests/unit/test_bundle_containers_iac.py::test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw `
-            tests/unit/test_bundle_containers_iac.py::test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see
+            tests/unit/test_bundle_containers_iac.py::test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see `
+            tests/unit/test_advice.py::test_offline_advice_cannot_change_a_deterministic_gate
       - run: uv run pytest --ignore=tests/unit/test_windows_appcontainer.py
 
   security-scanners:
