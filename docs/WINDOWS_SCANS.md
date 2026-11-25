@@ -15,9 +15,10 @@ The runner copies the checkout, the verified plugin, Python and any required
 Ruff executable into read-only staging. The AppContainer has private scratch
 space and the read-only `registryRead` capability. It has no network capabilities.
 Ruff reports incomplete when it finds a candidate configuration in a checkout
-ancestor or user configuration directory. Put the checkout in a directory tree
-with no inherited configuration and keep its configuration files inside the
-checkout.
+ancestor or user configuration directory. The runner ignores an ancestor
+`pyproject.toml` when it can verify that the file has neither Ruff settings nor
+a `requires-python` value that could set Ruff's target Python version. Keep
+Ruff's configuration inside the checkout.
 
 Windows mypy stages mypy and its runtime dependencies from the Python
 environment that runs SaraSec. Install mypy in that environment and keep it

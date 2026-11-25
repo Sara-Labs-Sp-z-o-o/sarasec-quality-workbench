@@ -141,6 +141,7 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
 
 
 def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_bytes(b'[project]\nname = "unrelated"\n')
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     target = checkout / "app.py"
@@ -221,8 +222,36 @@ def test_staged_windows_coverage_keeps_original_absolute_paths_distinct(tmp_path
     )
 
 
-def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(tmp_path: Path) -> None:
-    (tmp_path / "ruff.toml").write_text('line-length = 20\n[lint]\nselect = ["E501"]\n')
+@pytest.mark.parametrize(
+    ("filename", "contents", "reason"),
+    [
+        (
+            "ruff.toml",
+            'line-length = 20\n[lint]\nselect = ["E501"]\n',
+            "Ruff configuration outside the checkout may be inherited (ruff.toml)",
+        ),
+        (
+            "pyproject.toml",
+            "[tool.ruff]\nline-length = 20\n",
+            "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
+        ),
+        (
+            "pyproject.toml",
+            '[project]\nname = "parent"\nrequires-python = ">=3.14"\n',
+            "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
+        ),
+        (
+            "pyproject.toml",
+            '[project]\nname = "parent"\nrequires_python = ">=3.14"\n',
+            "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
+        ),
+        ("pyproject.toml", "[", "cannot verify Ruff configuration outside the checkout"),
+    ],
+)
+def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(
+    tmp_path: Path, filename: str, contents: str, reason: str
+) -> None:
+    (tmp_path / filename).write_text(contents, encoding="utf-8")
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "app.py").write_text(
@@ -232,7 +261,7 @@ def test_windows_ruff_is_incomplete_when_it_would_inherit_parent_config(tmp_path
     result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True))
 
     assert result.status is ModuleStatus.INCOMPLETE
-    assert "Ruff configuration outside the checkout may be inherited (ruff.toml)" == result.reason
+    assert result.reason == reason
 
 
 def test_windows_staging_cancel_prevents_launch(
