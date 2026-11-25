@@ -235,6 +235,11 @@ def test_staged_windows_coverage_keeps_original_absolute_paths_distinct(tmp_path
             "[tool.ruff]\nline-length = 20\n",
             "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
         ),
+        (
+            "pyproject.toml",
+            '[project]\nname = "parent"\nrequires-python = ">=3.14"\n',
+            "Ruff configuration outside the checkout may be inherited (pyproject.toml)",
+        ),
         ("pyproject.toml", "[", "cannot verify Ruff configuration outside the checkout"),
     ],
 )

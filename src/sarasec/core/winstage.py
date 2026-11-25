@@ -70,10 +70,12 @@ def outside_tool_config(checkout: Path, check_id: str) -> str | None:
                     data = stream.read(_MAX_ANCESTOR_PYPROJECT_BYTES + 1)
                 if len(data) > _MAX_ANCESTOR_PYPROJECT_BYTES:
                     raise ValueError("pyproject.toml exceeds the inspection size limit")
-                tool = tomllib.loads(data.decode("utf-8")).get("tool", {})
-                if not isinstance(tool, dict):
-                    raise ValueError("expected a tool table")
-                if "ruff" not in tool:
+                config = tomllib.loads(data.decode("utf-8"))
+                tool = config.get("tool", {})
+                project = config.get("project", {})
+                if not isinstance(tool, dict) or not isinstance(project, dict):
+                    raise ValueError("expected tool and project tables")
+                if "ruff" not in tool and "requires-python" not in project:
                     continue
             except (OSError, ValueError, RecursionError):
                 return "cannot verify Ruff configuration outside the checkout"
