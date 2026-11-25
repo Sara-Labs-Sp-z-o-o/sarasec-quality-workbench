@@ -8,6 +8,8 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 
 > **Status: early development.** The CLI and terminal interface can register targets, preview plans and start local runs. First-party quality and security bundles, baseline comparison, policy evaluation and a GitHub Actions example are available. Coverage is limited and depends on configuration, tools and inputs; SaraSec is not a complete security solution.
 
+![SaraSec terminal dashboard with the demo-app target selected and the standard profile ready for plan preview or a run](docs/assets/screenshots/01-targets.png)
+
 ## What works today
 
 - Validate a target manifest and register it locally.
