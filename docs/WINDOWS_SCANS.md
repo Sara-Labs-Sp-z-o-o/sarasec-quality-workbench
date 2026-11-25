@@ -113,4 +113,6 @@ absolute path and run `uv run pytest -q tests/unit/test_windows_appcontainer.py`
 Windows CI also runs the bundled Ruff check through the normal runner with the
 read-only `registryRead` capability. The same native boundary probe checks the
 token and repeats the filesystem and loopback tests with that capability.
+Native CI also holds a handle to a live detached descendant and checks that
+the job reaps it after normal exit, timeout, cancellation, and output overflow.
 [Microsoft AppContainer API](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
