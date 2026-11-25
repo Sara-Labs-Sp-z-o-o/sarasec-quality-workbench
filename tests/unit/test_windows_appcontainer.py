@@ -308,6 +308,12 @@ def test_appcontainer_reaps_detached_descendants(
     checkout.mkdir()
     package = tmp_path / "package"
     package.mkdir()
+    child_code = (
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "(Path(os.environ['TMPDIR']) / 'child-started').touch()\n"
+        "time.sleep(35)\n"
+    )
     (package / "probe.py").write_text(
         f"""
 import os
@@ -316,15 +322,17 @@ import sys
 import time
 from pathlib import Path
 
-workspace = Path(os.environ["TEMP"])
+# Windows may redirect TEMP. TMPDIR is the exact profile path given by the executor.
+workspace = Path(os.environ["TMPDIR"])
 child = subprocess.Popen(
-    [sys.executable, "-I", "-B", "-c", "import time; print('ready', flush=True); time.sleep(35)"],
-    stdin=subprocess.PIPE,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
+    [sys.executable, "-I", "-B", "-c", {child_code!r}],
     creationflags=subprocess.DETACHED_PROCESS,
 )
-assert child.stdout.readline().strip() == b"ready"
+print("started detached probe", flush=True)
+while not (workspace / "child-started").exists():
+    if child.poll() is not None:
+        raise RuntimeError(f"detached probe exited early: {{child.returncode}}")
+    time.sleep(0.02)
 (workspace / "ready").write_text(str(child.pid), encoding="ascii")
 while not (workspace / "release").exists():
     time.sleep(0.02)
@@ -374,7 +382,9 @@ if {status.value!r} == "output_limit":
             if pid.isdecimal():
                 break
             assert not run.done(), run.result()
-            assert time.monotonic() < deadline, "detached child did not start"
+            if time.monotonic() >= deadline:
+                cancel.set()
+                pytest.fail(f"detached child did not signal readiness: {run.result(timeout=15)}")
             time.sleep(0.02)
 
         handle = winapi.OpenProcess(winapi.SYNCHRONIZE, False, int(pid))
