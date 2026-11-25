@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 
 from pydantic import ValidationError
 from rich.table import Table
@@ -15,7 +16,7 @@ from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, St
 
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import Finding, ModuleResult, RunRecord
+from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
 from sarasec.findings.redaction import redact
 from sarasec.tui.export import ExportScreen
 
@@ -329,7 +330,12 @@ class HistoryScreen(Screen[None]):
 class ComparisonScreen(Screen[None]):
     """Compare what two runs recorded, without reevaluating policy."""
 
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("enter", "open_selected", "Open run")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("enter", "open_selected", "Open selected"),
+        Binding("r", "open_reference", "Open reference"),
+        Binding("f", "finding_counts", "Finding counts"),
+    ]
     CSS = """
     #comparison-content { height: 1fr; padding: 0 1; }
     #comparison-content Static { height: auto; }
@@ -343,12 +349,14 @@ class ComparisonScreen(Screen[None]):
     @staticmethod
     def _run_summary(label: str, run: RunRecord) -> Text:
         verdict = run.verdict.status.value if run.verdict else "not evaluated"
+        baseline = run.verdict.baseline.state if run.verdict else "not evaluated"
         sha = clean(run.head_sha or "unknown")
         summary = Text(f"{label} · {clean(run.run_id)}\n", style="bold", overflow="fold")
         summary.append(
             f"{clean(run.started_at)} · {clean(run.profile)} / {clean(run.context)}\n"
             f"Head: {sha}\n"
-            f"Recorded: {clean(run.status.value)} · Policy: {verdict}"
+            f"Recorded: {clean(run.status.value)} · Policy: {verdict}\n"
+            f"Recorded baseline: {clean(baseline)} · Findings: {len(run.findings)}"
         )
         return summary
 
@@ -411,6 +419,8 @@ class ComparisonScreen(Screen[None]):
                 "Recorded outcomes only. Counts do not identify new or resolved findings.",
                 markup=False,
             )
+            if self.reference.policy_digest != self.selected.policy_digest:
+                yield Static(Text("Policy differs between the recorded runs.", style="yellow"))
             yield Static(self._module_table(), id="compare-modules")
         yield Footer()
 
@@ -419,6 +429,77 @@ class ComparisonScreen(Screen[None]):
 
     def action_open_selected(self) -> None:
         self.app.push_screen(ResultsScreen(self.selected))
+
+    def action_open_reference(self) -> None:
+        self.app.push_screen(ResultsScreen(self.reference))
+
+    def action_finding_counts(self) -> None:
+        self.app.push_screen(FindingCountsScreen(self.reference, self.selected))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class FindingCountsScreen(Screen[None]):
+    """Show distributions from each stored report using its own finding labels."""
+
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #finding-counts-content { height: 1fr; padding: 0 1; }
+    #finding-counts-content Static { height: auto; }
+    """
+
+    def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
+        super().__init__()
+        self.reference = reference
+        self.selected = selected
+
+    def _counts_table(self) -> Table:
+        before, after = self.reference.findings, self.selected.findings
+        before_severity = Counter(finding.severity for finding in before)
+        after_severity = Counter(finding.severity for finding in after)
+        before_relation = Counter(finding.baseline_relation for finding in before)
+        after_relation = Counter(finding.baseline_relation for finding in after)
+        table = Table.grid(padding=(0, 1), expand=True)
+        table.add_column(ratio=2, overflow="fold")
+        table.add_column(ratio=1, justify="right", overflow="fold")
+        table.add_column(ratio=1, justify="right", overflow="fold")
+        table.add_row(
+            *(Text(label, style="bold cyan") for label in ("FINDINGS", "REFERENCE", "SELECTED"))
+        )
+        table.add_row("Total", str(len(before)), str(len(after)))
+        table.add_row(Text("Severity", style="bold"), "", "")
+        for severity in reversed(list(Severity)):
+            table.add_row(
+                severity.value, str(before_severity[severity]), str(after_severity[severity])
+            )
+        table.add_row(Text("Recorded baseline relation", style="bold"), "", "")
+        for relation in BaselineRelation:
+            table.add_row(
+                relation.value, str(before_relation[relation]), str(after_relation[relation])
+            )
+        return table
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="finding-counts-content"):
+            yield Static(Text("FINDING COUNTS", style="bold cyan"))
+            yield Static(
+                f"Reference: {clean(self.reference.run_id)}\n"
+                f"Selected: {clean(self.selected.run_id)}",
+                markup=False,
+            )
+            yield Static(
+                "Each column uses the labels stored in that run. "
+                "New and regressed refer to that report’s own baseline. "
+                "Counts represent finding records. Resolved verdict entries are separate.",
+                markup=False,
+            )
+            yield Static(self._counts_table(), id="compare-finding-counts")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#finding-counts-content", VerticalScroll).focus()
 
     def action_back(self) -> None:
         self.app.pop_screen()

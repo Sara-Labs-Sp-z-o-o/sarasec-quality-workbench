@@ -8,12 +8,14 @@ from rich.console import Console
 from test_tui_findings import app_with_target, until
 from textual.widgets import ListView, Static
 
-from sarasec.tui.findings import ComparisonScreen, HistoryScreen, ResultsScreen
+from sarasec.findings.models import BaselineRelation, Severity
+from sarasec.tui.findings import ComparisonScreen, FindingCountsScreen, HistoryScreen, ResultsScreen
 
 
 async def test_compare_runs_from_history_across_pages(tmp_path: Path) -> None:
     app, store = app_with_target(tmp_path)
-    reference = record(module(version="1"), target="demo-app").model_copy(
+    earlier = finding("old", severity=Severity.HIGH, relation=BaselineRelation.EXISTING)
+    reference = record(module(findings=(earlier,), version="1"), target="demo-app").model_copy(
         update={"run_id": "reference", "started_at": "2026-01-01T00:00:00+00:00"}
     )
     selected = record(
@@ -51,7 +53,26 @@ async def test_compare_runs_from_history_across_pages(tmp_path: Path) -> None:
         table = output.getvalue()
         assert "Scanner/config changed" in table
         assert "Analyzed: 5 files" in table and "Analyzed: 7 files" in table
-        await pilot.press("enter")
+        await pilot.press("f")
+        counts = app.screen
+        assert isinstance(counts, FindingCountsScreen)
+        count_output = StringIO()
+        Console(file=count_output, width=80, color_system=None).print(counts._counts_table())
+        rows = {
+            fields[0]: fields[1:]
+            for line in count_output.getvalue().splitlines()
+            if (fields := line.split())
+        }
+        assert rows["Total"] == ["1", "1"]
+        assert rows["high"] == ["1", "0"]
+        assert rows["existing"] == ["1", "0"]
+        assert rows["medium"] == ["0", "1"]
+        assert rows["unclassified"] == ["0", "1"]
+        await pilot.press("escape", "r")
+        reference_results = app.screen
+        assert isinstance(reference_results, ResultsScreen)
+        assert reference_results.record == reference
+        await pilot.press("escape", "enter")
         results = app.screen
         assert isinstance(results, ResultsScreen)
         assert results.record == selected

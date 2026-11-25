@@ -40,7 +40,7 @@ The UI calls the same in-process application services and typed schemas as CLI a
 
 A terminal *screen* is not a new service. All target state and findings come from backend contracts defined in `backend.md`.
 
-In History, use `B` to pin a stored run as the reference and `C` to compare a second run. The view displays recorded outcomes and coverage. It does not reclassify findings or reevaluate policy.
+In History, use `B` to pin a stored run as the reference and `C` to compare a second run. The view displays recorded outcomes and coverage. Press `F` to inspect stored finding counts by severity and baseline relation, `R` to open the reference, or Enter to open the selected report. This view does not reclassify findings or reevaluate policy.
 
 ## 3. Terminal experience
 
