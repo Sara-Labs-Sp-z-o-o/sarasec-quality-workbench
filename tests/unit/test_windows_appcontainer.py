@@ -343,6 +343,27 @@ def test_windows_mypy_refuses_checkout_configured_plugins(tmp_path: Path) -> Non
     assert "Windows mypy cannot use checkout-configured plugins" in (result.reason or "")
 
 
+@pytest.mark.parametrize("follow_fixture", [False, True], ids=["excluded", "followed"])
+def test_windows_mypy_checks_suppressions_only_in_analyzed_sources(
+    tmp_path: Path, follow_fixture: bool
+) -> None:
+    checkout = tmp_path / "checkout"
+    sources = checkout / "Missing target module, package, files, or command\u2028"
+    sources.mkdir(parents=True)
+    (sources / "app.py").write_bytes(b"import fixture\n" if follow_fixture else b"x: int = 1\n")
+    (checkout / "fixture.py").write_bytes(b"import missing_dep  # type: ignore[import-not-found]\n")
+    (checkout / "mypy.ini").write_bytes(b"[mypy]\nfiles = .\nexclude = fixture[.]py$\n")
+
+    result = module_of(run_key(tmp_path, checkout, "quality.mypy", sandbox=True))
+
+    if follow_fixture:
+        assert result.status is ModuleStatus.INCOMPLETE, result.reason
+        assert "source comments can suppress import errors" in (result.reason or "")
+    else:
+        assert result.status is ModuleStatus.PASSED, result
+        assert result.coverage is not None and result.coverage.analyzed == 1, result
+
+
 @pytest.mark.parametrize("suppression", ["config", "inline"])
 def test_windows_mypy_does_not_pass_when_dependency_types_are_hidden(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suppression: str
