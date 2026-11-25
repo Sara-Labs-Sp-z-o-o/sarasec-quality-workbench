@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from bundle_support import module_of, run_key
@@ -335,14 +336,26 @@ if {status.value!r} == "output_limit":
     )
 
     cancel = threading.Event()
+    expire = threading.Event()
+    if status is executor.ExecStatus.TIMEOUT:
+        clock = SimpleNamespace(
+            monotonic=lambda: time.monotonic() + (60 if expire.is_set() else 0),
+            sleep=time.sleep,
+        )
+        monkeypatch.setattr(executor, "time", clock)
     spec = executor.CommandSpec(
         (sys.executable, "probe.py"),
         checkout,
-        timeout_s=12 if status is executor.ExecStatus.TIMEOUT else 20,
+        timeout_s=30,
         max_output_bytes=4096,
         windows_bundle_check=WindowsBundleCheck(package, Path("probe.py"), "process_tree_probe"),
     )
-    with disposable_profile() as profile, ThreadPoolExecutor(max_workers=1) as worker:
+    with (
+        disposable_profile() as profile,
+        ThreadPoolExecutor(max_workers=1) as worker,
+        ExitStack() as cleanup,
+    ):
+        cleanup.callback(cancel.set)
 
         @contextmanager
         def keep_profile() -> Iterator[AppContainer]:
@@ -352,7 +365,7 @@ if {status.value!r} == "output_limit":
         monkeypatch.setattr(executor, "disposable_profile", keep_profile)
         run = worker.submit(executor.run_command, spec, executor.CommandPolicy(frozenset()), cancel)
         ready = profile.workspace / "ready"
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 25
         while True:
             try:
                 pid = ready.read_text(encoding="ascii")
@@ -365,19 +378,19 @@ if {status.value!r} == "output_limit":
             time.sleep(0.02)
 
         handle = winapi.OpenProcess(winapi.SYNCHRONIZE, False, int(pid))
-        try:
-            assert winapi.WaitForSingleObject(handle, 0) == winapi.WAIT_TIMEOUT
-            if status is executor.ExecStatus.CANCELLED:
-                cancel.set()
-            elif status is not executor.ExecStatus.TIMEOUT:
-                (profile.workspace / "release").touch()
-            result = run.result(timeout=25)
-            assert result.status is status, result
-            if status is executor.ExecStatus.COMPLETED:
-                assert result.ok, result
-            assert winapi.WaitForSingleObject(handle, 3000) == winapi.WAIT_OBJECT_0
-        finally:
-            winapi.CloseHandle(handle)
+        cleanup.callback(winapi.CloseHandle, handle)
+        assert winapi.WaitForSingleObject(handle, 0) == winapi.WAIT_TIMEOUT
+        if status is executor.ExecStatus.CANCELLED:
+            cancel.set()
+        elif status is executor.ExecStatus.TIMEOUT:
+            expire.set()
+        else:
+            (profile.workspace / "release").touch()
+        result = run.result(timeout=15)
+        assert result.status is status, result
+        if status is executor.ExecStatus.COMPLETED:
+            assert result.ok, result
+        assert winapi.WaitForSingleObject(handle, 3000) == winapi.WAIT_OBJECT_0
 
 
 def test_appcontainer_runs_mypy_with_checkout_config_and_private_cache(
