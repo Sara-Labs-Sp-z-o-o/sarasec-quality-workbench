@@ -10,6 +10,7 @@ the private workspace because the checkout is read-only.
 
 from __future__ import annotations
 
+import ast
 import configparser
 import contextlib
 import os
@@ -123,6 +124,9 @@ def _source_hides_dependency_types(path: Path) -> bool:
     return has_directive
 
 
+_SELECTED_SOURCE = re.compile(
+    r"""^LOG:  Found source:\s+BuildSource\(path=('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"), module="""
+)
 _PARSED_SOURCE = re.compile(r"^LOG:  Parsing (.+) \(([^()]+)\)$")
 _BUILD_COMPLETE = re.compile(
     r"^LOG:  Build finished in [\d.]+ seconds with (\d+) modules, and \d+ errors$"
@@ -134,11 +138,20 @@ def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] 
     """Use mypy's parse log only when it accounts for the entire non-incremental build."""
     try:
         root = root.absolute()
+        selected = set()
         parsed: dict[str, str] = {}
         module_count = None
         for raw_line in log.splitlines():
             line = raw_line.decode("utf-8")
-            if line.startswith("LOG:  Parsing "):
+            if line.startswith("LOG:  Found source:"):
+                source = _SELECTED_SOURCE.match(line)
+                if source is None or module_count is not None:
+                    return None
+                path = Path(os.path.abspath(root / ast.literal_eval(source[1])))
+                if not path.is_relative_to(root):
+                    return None
+                selected.add(path)
+            elif line.startswith("LOG:  Parsing "):
                 source = _PARSED_SOURCE.fullmatch(line)
                 if source is None or module_count is not None:
                     return None
@@ -170,8 +183,8 @@ def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] 
                 paths.add(path)
             elif not stat.S_ISDIR(mode):
                 return None
-        return paths if len(paths) >= checked else None
-    except (OSError, ValueError, RuntimeError):
+        return paths if len(selected) == checked and selected <= paths else None
+    except (OSError, ValueError, SyntaxError, RuntimeError):
         return None
 
 

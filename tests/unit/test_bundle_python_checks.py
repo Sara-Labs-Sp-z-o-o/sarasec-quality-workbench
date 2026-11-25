@@ -371,6 +371,7 @@ def test_windows_mypy_checks_import_suppression_in_source(
 def test_windows_mypy_refuses_an_incomplete_source_log(tmp_path: Path) -> None:
     (tmp_path / "app.py").touch()
     log = (
+        b"LOG:  Found source:           BuildSource(path='app.py', module='app')\n"
         b"LOG:  Parsing app.py (app)\n"
         b"LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\n"
     )
@@ -384,9 +385,24 @@ def test_windows_mypy_scope_accepts_duplicate_logs_and_synthetic_packages(tmp_pa
     app.touch()
     parsed = f"LOG:  Parsing {app} (namespace.app)\r\n"
     log = (
-        parsed
+        f"LOG:  Found source:           BuildSource(path={str(app)!r}, module='namespace.app')\r\n"
+        + parsed
         + parsed
         + f"LOG:  Parsing {package / '__init__.py'} (namespace)\r\n"
         + "LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\r\n"
     ).encode()
     assert mypy_check.windows_analyzed_sources(tmp_path, log, checked=1) == {app.resolve()}
+
+
+def test_windows_mypy_scope_requires_checkout_targets(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "local.py").touch()
+    (tmp_path / "tool.py").touch()
+    log = (
+        b"LOG:  Found source:           BuildSource(path='../tool.py', module='tool')\n"
+        b"LOG:  Parsing ../tool.py (tool)\n"
+        b"LOG:  Parsing local.py (local)\n"
+        b"LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\n"
+    )
+    assert mypy_check.windows_analyzed_sources(checkout, log, checked=1) is None
