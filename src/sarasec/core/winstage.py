@@ -75,7 +75,8 @@ def outside_tool_config(checkout: Path, check_id: str) -> str | None:
                 project = config.get("project", {})
                 if not isinstance(tool, dict) or not isinstance(project, dict):
                     raise ValueError("expected tool and project tables")
-                if "ruff" not in tool and "requires-python" not in project:
+                requires_python = "requires-python" in project or "requires_python" in project
+                if "ruff" not in tool and not requires_python:
                     continue
             except (OSError, ValueError, RecursionError):
                 return "cannot verify Ruff configuration outside the checkout"
