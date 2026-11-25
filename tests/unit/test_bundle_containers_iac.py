@@ -486,8 +486,9 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     (repo / "k8s").mkdir()
     (repo / "infra" / "main.tf").write_text(TERRAFORM)
     (repo / "k8s" / "pod.yaml").write_text(POD)
-    (repo / "docker").mkdir()
-    (repo / "docker" / "Dockerfile").write_text("#trivy:ignore:DS-0002\n" + DOCKERFILE)
+    docker = repo / ("-docker" if sys.platform == "win32" else "docker")
+    docker.mkdir()
+    (docker / "Dockerfile").write_text("#trivy:ignore:DS-0002\n" + DOCKERFILE)
     paths = ["INFRA", "K8S"] if sys.platform == "win32" else ["infra", "k8s"]
     scoped = module_of(
         run_key(tmp_path, repo, "security.containers_iac", {"paths": paths}, sandbox=True)
@@ -501,8 +502,8 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     assert scoped.coverage and "1 terraform" in (scoped.coverage.detail or "")
     assert "dockerfile" not in (scoped.coverage.detail or ""), "outside the chosen paths"
     if sys.platform == "win32":
-        (repo / "docker" / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
-        settings = {"paths": ["DOCKER"]}
+        (docker / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
+        settings = {"paths": ["-DOCKER"]}
     else:
         (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
         settings = None
@@ -523,6 +524,26 @@ def test_trivy_windows_report_uses_checkout_relative_paths() -> None:
     assert examined == {("deploy/nested/pod.yaml", "kubernetes")}
     with pytest.raises(CheckError, match="absolute configuration path"):
         check.parse_report(output([target(r"C:\other\pod.yaml")]), windows_paths=True)
+
+
+@POSIX
+def test_dash_prefixed_trivy_scope_audits_unexamined_files(tmp_path: Path, repo: Path) -> None:
+    scope = repo / "-infra"
+    scope.mkdir()
+    (scope / "Dockerfile").write_text(DOCKERFILE)
+    (scope / "Dockerfile-prod").write_text(DOCKERFILE)
+    fake_tool(tmp_path / "bin", "trivy", fake(body=output([target()])))
+    module = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "security.containers_iac",
+            {"paths": ["-infra"]},
+            bin_dir=tmp_path / "bin",
+        )
+    )
+    assert module.status is ModuleStatus.INCOMPLETE, module
+    assert module.reason and "-infra/Dockerfile-prod" in module.reason
 
 
 def test_a_suppression_deep_in_a_large_module_is_still_found(

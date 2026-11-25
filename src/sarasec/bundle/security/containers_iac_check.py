@@ -317,7 +317,9 @@ def _scan(
     )
     if proc.returncode != 0:
         raise CheckError(f"trivy failed (exit {proc.returncode}): " + _bundle.tail(proc.stderr))
-    raw, examined = parse_report(proc.stdout, base, is_dir, windows_paths=windows_staged)
+    raw, examined = parse_report(
+        proc.stdout, base.removeprefix("./"), is_dir, windows_paths=windows_staged
+    )
     return raw, examined, trivy_errors(proc.stderr)
 
 
