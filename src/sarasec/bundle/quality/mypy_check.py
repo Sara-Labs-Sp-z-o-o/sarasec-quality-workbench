@@ -18,7 +18,7 @@ import sys
 import tempfile
 import tokenize
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -121,25 +121,53 @@ def _source_hides_dependency_types(path: Path) -> bool:
     return has_directive
 
 
-def windows_source_coverage_problem(root: Path) -> str | None:
-    """Check staged checkout sources for comments that can hide unresolved imports."""
+_PARSED_SOURCE = re.compile(r"^LOG:  Parsing (.+) \(([^()]+)\)$")
+_BUILD_COMPLETE = re.compile(
+    r"^LOG:  Build finished in [\d.]+ seconds with (\d+) modules, and \d+ errors$"
+)
+_UNVERIFIED_SOURCES = "Windows mypy could not verify source-level import suppression"
 
-    def unreadable(error: OSError) -> None:
-        raise error
 
+def windows_analyzed_sources(root: Path, log: bytes, checked: int) -> set[Path] | None:
+    """Use mypy's parse log only when it accounts for the entire non-incremental build."""
     try:
-        # Mypy may follow imports outside the explicitly selected files.
-        for directory, _, names in os.walk(root, onerror=unreadable):
-            for name in names:
-                if name.lower().endswith((".py", ".pyi")) and _source_hides_dependency_types(
-                    Path(directory) / name
-                ):
-                    return (
-                        "Windows mypy cannot verify dependency type coverage because "
-                        "source comments can suppress import errors"
-                    )
+        root = root.resolve(strict=True)
+        parsed: dict[str, str] = {}
+        module_count = None
+        for line in log.decode("utf-8").splitlines():
+            if line.startswith("LOG:  Parsing "):
+                source = _PARSED_SOURCE.fullmatch(line)
+                if source is None or source[2] in parsed or module_count is not None:
+                    return None
+                parsed[source[2]] = source[1]
+            elif line.startswith("LOG:  Build finished"):
+                complete = _BUILD_COMPLETE.fullmatch(line)
+                if complete is None or module_count is not None:
+                    return None
+                module_count = int(complete[1])
+        if len(parsed) != module_count:
+            return None
+
+        paths = set()
+        for filename in parsed.values():
+            path = (root / filename).resolve(strict=True)
+            if path.is_relative_to(root) and not path.is_dir():
+                paths.add(path)
+        return paths if len(paths) >= checked else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def windows_source_coverage_problem(sources: Iterable[Path]) -> str | None:
+    """Check staged checkout sources for comments that can hide unresolved imports."""
+    try:
+        if any(_source_hides_dependency_types(source) for source in sources):
+            return (
+                "Windows mypy cannot verify dependency type coverage because "
+                "source comments can suppress import errors"
+            )
     except (OSError, SyntaxError, UnicodeError, tokenize.TokenError):
-        return "Windows mypy could not verify source-level import suppression"
+        return _UNVERIFIED_SOURCES
     return None
 
 
@@ -237,13 +265,15 @@ def run(config: dict[str, Any]) -> Result:
         config_file, problem = windows_config(Path(root))
         if problem is not None:
             return Result(unit="modules", detail=problem)
-        mypy = [sys.executable, "-I", "-B", "-m", "mypy"]
+        mypy = [sys.executable, "-I", "-B", "-X", "utf8", "-m", "mypy"]
         windows_options = [
             "--config-file",
             config_file,
             "--python-executable",
             sys.executable,
             "--no-site-packages",
+            "--no-incremental",
+            "--verbose",
         ]
     else:
         mypy = ["mypy"]
@@ -275,7 +305,10 @@ def run(config: dict[str, Any]) -> Result:
                 cache,
                 "--",
                 *paths,
-            ]
+            ],
+            max_stderr=_bundle.MAX_TOOL_OUTPUT_BYTES
+            if windows_staged
+            else _bundle.MAX_TOOL_STDERR_BYTES,
         )
     text = proc.stdout.decode("utf-8", "replace")
     combined = text + proc.stderr.decode("utf-8", "replace")
@@ -294,7 +327,10 @@ def run(config: dict[str, Any]) -> Result:
         if any(item["rule_id"] in _IMPORT_ERRORS for item in findings):
             reason = "Windows mypy could not resolve dependency types in the staged checkout"
         else:
-            reason = windows_source_coverage_problem(Path(root))
+            sources = windows_analyzed_sources(Path(root), proc.stderr, checked)
+            reason = (
+                _UNVERIFIED_SOURCES if sources is None else windows_source_coverage_problem(sources)
+            )
         if reason:
             checked = 0
     parts = [reason or f"{checked} source files checked"]

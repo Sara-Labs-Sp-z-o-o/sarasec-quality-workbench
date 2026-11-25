@@ -29,8 +29,9 @@ to checkout settings that select a Python executable or load mypy plugins as
 well. The staged check analyzes source and local stubs. It does not use the
 host's installed third-party packages for import resolution. Reported missing
 dependency types make the check incomplete. The check also reports incomplete
-when configuration or comments in staged `.py` and `.pyi` files can suppress
-import errors.
+when configuration or comments in files selected or followed by mypy can
+suppress import errors, or when the runner cannot verify which files mypy
+analyzed.
 
 Run other checks, including checks with explicit network grants, in an
 Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.

@@ -363,5 +363,15 @@ def test_windows_mypy_config_refuses_missing_type_suppression(
 def test_windows_mypy_checks_import_suppression_in_source(
     tmp_path: Path, source: str, blocks_coverage: bool
 ) -> None:
-    (tmp_path / "app.PY").write_bytes(source.encode())
-    assert (mypy_check.windows_source_coverage_problem(tmp_path) is not None) == blocks_coverage
+    path = tmp_path / "app.PY"
+    path.write_bytes(source.encode())
+    assert (mypy_check.windows_source_coverage_problem([path]) is not None) == blocks_coverage
+
+
+def test_windows_mypy_refuses_an_incomplete_source_log(tmp_path: Path) -> None:
+    (tmp_path / "app.py").touch()
+    log = (
+        b"LOG:  Parsing app.py (app)\n"
+        b"LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\n"
+    )
+    assert mypy_check.windows_analyzed_sources(tmp_path, log, checked=1) is None
