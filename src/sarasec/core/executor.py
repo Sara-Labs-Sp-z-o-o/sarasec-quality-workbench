@@ -145,6 +145,21 @@ def resolve_binary(name: str, policy: CommandPolicy, cwd: Path) -> str:
     return str(resolved)
 
 
+def find_windows_scanner(name: str, search_path: str, checkout: Path) -> Path | None:
+    """Find a Windows executable through explicit, absolute PATH entries."""
+    root = checkout.resolve()
+    for entry in search_path.split(os.pathsep):
+        folder = Path(entry)
+        if not folder.is_absolute():
+            continue
+        candidate = folder / f"{name}.exe"
+        if candidate.is_file():
+            binary = candidate.resolve()
+            if binary.suffix.lower() == ".exe" and not binary.is_relative_to(root):
+                return binary
+    return None
+
+
 def build_env(spec: CommandSpec, policy: CommandPolicy, workspace: Path) -> dict[str, str]:
     env: dict[str, str] = {
         "PATH": policy.search_path,
@@ -568,10 +583,9 @@ def run_command(
     if bundle is None:
         command = [resolve_binary(spec.argv[0], policy, cwd), *spec.argv[1:]]
     elif tool := {"ruff": "ruff", "secrets": "trufflehog"}.get(bundle.check_id):
-        tool_policy = CommandPolicy(frozenset({tool}), search_path=policy.search_path)
-        binary = Path(resolve_binary(tool, tool_policy, cwd))
-        if binary.suffix.lower() != ".exe":
-            raise ExecError(f"native Windows {tool} requires a {tool}.exe executable")
+        binary = find_windows_scanner(tool, policy.search_path, cwd)
+        if binary is None:
+            raise ExecError(f"{tool}.exe not found on the trusted search path")
         staged_tool = (tool, binary)
 
     start = time.monotonic()

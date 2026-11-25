@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any
 
 import _bundle
@@ -85,7 +86,10 @@ def scanned_chunks(stderr: bytes) -> int | None:
 
 def run(config: dict[str, Any]) -> Result:
     paths = [_bundle.safe_relative(p) for p in _bundle.option_paths(config, "paths")] or ["."]
-    trufflehog = os.environ.get("SARASEC_WINDOWS_TRUFFLEHOG", "trufflehog")
+    staged_tool = os.environ.get("SARASEC_WINDOWS_TRUFFLEHOG")
+    if staged_tool and any(not Path(path).exists() for path in paths):
+        return Result(detail="a requested scan path is missing from the staged Windows checkout")
+    trufflehog = staged_tool or "trufflehog"
     probe = _bundle.run_tool([trufflehog, "--version"], timeout=30)
     found = tool_version(probe.stdout, probe.stderr)
     if found is None:
@@ -98,8 +102,11 @@ def run(config: dict[str, Any]) -> Result:
             tool_version=version,
             versions=versions,
         )
+    # TruffleHog's update supervisor re-launches the executable even with updates off.
+    # AppContainer cannot resolve the executable through the host-only staging ancestors.
+    startup = ["--local-dev"] if staged_tool else []
     proc = _bundle.run_tool(
-        [trufflehog, "filesystem", "--json", "--no-verification", "--no-update", *paths]
+        [trufflehog, "filesystem", "--json", "--no-verification", "--no-update", *startup, *paths]
     )
     if proc.returncode != 0:
         raise CheckError(

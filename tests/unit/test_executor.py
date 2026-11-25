@@ -177,6 +177,22 @@ def test_binary_inside_target_is_refused(tmp_path: Path) -> None:
         run_command(CommandSpec(("ruff",), target), policy)
 
 
+def test_windows_scanner_lookup_requires_an_explicit_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout, ambient, trusted = (tmp_path / name for name in ("checkout", "ambient", "trusted"))
+    for directory in (checkout, ambient, trusted):
+        directory.mkdir()
+        (directory / "trufflehog.exe").touch()
+    monkeypatch.chdir(ambient)
+    path = os.pathsep.join((".", str(checkout), str(trusted)))
+    assert (
+        executor.find_windows_scanner("trufflehog", path, checkout)
+        == (trusted / "trufflehog.exe").resolve()
+    )
+    assert executor.find_windows_scanner("trufflehog", str(checkout), checkout) is None
+
+
 def test_missing_cwd_and_missing_binary(policy: CommandPolicy, tmp_path: Path) -> None:
     with pytest.raises(ExecError):
         run_command(CommandSpec((PY.name,), tmp_path / "nope"), policy)
