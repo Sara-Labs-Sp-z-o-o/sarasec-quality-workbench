@@ -64,7 +64,7 @@ _WINDOWS_BUNDLE_CHECKS = {
             "typescript",
         }
     ),
-    "security": frozenset({"dependencies"}),
+    "security": frozenset({"dependencies", "posthog"}),
 }
 
 PROTOCOL_VERSION = 1

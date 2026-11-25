@@ -4,6 +4,7 @@ Native Windows supports the default bundle's offline Ruff, mypy, complexity,
 duplication, architecture, and test integrity checks. It also supports the
 TypeScript, ESLint, JUnit, coverage, and performance-budget report readers.
 The `security.dependencies` check reads saved OSV-Scanner reports offline.
+The advisory `signals.posthog` check reads saved, sanitized snapshots offline.
 Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
 Ruff also needs
 `ruff.exe` on the trusted search path. Windows Server 2025 is

@@ -6,6 +6,7 @@ import copy
 import http.client
 import io
 import json
+import os
 import ssl
 import sys
 from datetime import UTC, datetime, timedelta
@@ -437,7 +438,10 @@ def test_changing_fetch_time_cannot_refresh_an_old_window() -> None:
         parse(data)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="plugin execution needs POSIX")
+@pytest.mark.skipif(
+    sys.platform == "win32" and not os.environ.get("SARASEC_WINDOWS_PROBE"),
+    reason="requires the Windows CI sandbox fixture",
+)
 @pytest.mark.parametrize(
     "rows,capped,status",
     [
@@ -459,7 +463,15 @@ def test_offline_advisory_findings_and_empty_windows_through_host(
     (repo / "posthog.json").write_text(json.dumps(data))
     monkeypatch.delenv("SARASEC_POSTHOG_API_KEY", raising=False)
     settings = {"project_id": 17, "region": "eu", "snapshot": "posthog.json"}
-    record = run_key(tmp_path, repo, "signals.posthog", settings, mode="advisory")
+    record = run_key(
+        tmp_path,
+        repo,
+        "signals.posthog",
+        settings,
+        mode="advisory",
+        sandbox=sys.platform == "win32",
+        context=Context.PULL_REQUEST,
+    )
     module = module_of(record)
     assert module.status is status, module
     assert module.mode == "advisory" and "posthog-snapshot" in record.scanner_versions
