@@ -341,3 +341,25 @@ def test_windows_mypy_config_refuses_missing_type_suppression(
     path, problem = mypy_check.windows_config(tmp_path)
     assert not path
     assert problem is not None and "cannot verify dependency type coverage" in problem
+
+
+@pytest.mark.parametrize(
+    ("source", "blocks_coverage"),
+    [
+        ("import dep  # type: ignore[import-not-found]\n", True),
+        ("from dep import (\n    f,  # type: ignore\n)\n", True),
+        ("# type: ignore\nimport dep\n", True),
+        ("import dep  # type: ignore[]\n", True),
+        ("# mypy: no-ignore-errors = false\nimport dep\n", True),
+        ("# mypy: ignore-missing-imports\nimport dep\n", True),
+        ('"""\n# mypy: ignore-missing-imports\n"""\nimport dep\n', True),
+        ('example = "import dep  # type: ignore[import-not-found]"\n', False),
+        ("f('text')  # type: ignore[arg-type]\n", False),
+        ("f('text')  # type: ignore\n", False),
+    ],
+)
+def test_windows_mypy_checks_import_suppression_in_source(
+    tmp_path: Path, source: str, blocks_coverage: bool
+) -> None:
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    assert (mypy_check.windows_source_coverage_problem(tmp_path) is not None) == blocks_coverage

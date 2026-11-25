@@ -16,6 +16,7 @@ import os
 import re
 import sys
 import tempfile
+import tokenize
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -74,6 +75,73 @@ def _hides_dependency_types(options: Mapping[str, Any]) -> bool:
         if isinstance(codes, list) and any(str(code).strip() in _IMPORT_ERRORS for code in codes):
             return True
     return False
+
+
+_TYPE_IGNORE = re.compile(r"#\s*type:\s*ignore\b(?:\s*\[([^\]]*)\])?")
+_MYPY_DIRECTIVE = re.compile(r"#\s*mypy\s*:")
+_MYPY_IMPORT_SUPPRESSION = re.compile(
+    r"\b(?:(?:no_)?(?:ignore_missing_imports|ignore_errors)|disable_error_code)\b"
+)
+
+
+def _source_hides_dependency_types(path: Path) -> bool:
+    """Inspect actual comments and track import statements across physical lines."""
+    has_code = False
+    in_import = False
+    has_directive = False
+    with path.open("rb") as source:
+
+        def read_line() -> bytes:
+            nonlocal has_directive
+            line = source.readline()
+            # Mypy reads these directives from raw lines, including multiline strings.
+            if line.lstrip().startswith(b"#"):
+                directive = line.lstrip().decode("ascii", errors="replace")
+                if _MYPY_DIRECTIVE.match(directive) and _MYPY_IMPORT_SUPPRESSION.search(
+                    directive.replace("-", "_")
+                ):
+                    has_directive = True
+            return line
+
+        for token in tokenize.tokenize(read_line):
+            if has_directive:
+                return True
+            if token.type == tokenize.COMMENT:
+                match = _TYPE_IGNORE.match(token.string)
+                if match is None:
+                    continue
+                codes = {code.strip() for code in (match.group(1) or "").split(",")} - {""}
+                if codes & _IMPORT_ERRORS or (not codes and (in_import or not has_code)):
+                    return True
+            elif token.type == tokenize.NEWLINE:
+                in_import = False
+            elif token.type not in (tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):
+                has_code = True
+                if token.type == tokenize.NAME and token.string == "import":
+                    in_import = True
+    return has_directive
+
+
+def windows_source_coverage_problem(root: Path) -> str | None:
+    """Check staged checkout sources for comments that can hide unresolved imports."""
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    try:
+        # Mypy may follow imports outside the explicitly selected files.
+        for directory, _, names in os.walk(root, onerror=unreadable):
+            for name in names:
+                if name.endswith((".py", ".pyi")) and _source_hides_dependency_types(
+                    Path(directory) / name
+                ):
+                    return (
+                        "Windows mypy cannot verify dependency type coverage because "
+                        "source comments can suppress import errors"
+                    )
+    except (OSError, SyntaxError, UnicodeError, tokenize.TokenError):
+        return "Windows mypy could not verify source-level import suppression"
+    return None
 
 
 def windows_config(root: Path) -> tuple[str, str | None]:
@@ -223,9 +291,13 @@ def run(config: dict[str, Any]) -> Result:
     if proc.returncode not in (0, 1, 2):
         raise CheckError(f"mypy failed (exit {proc.returncode}): " + _bundle.tail(proc.stderr))
     findings, checked, reason = parse_output(text, root)
-    if windows_staged and any(item["rule_id"] in _IMPORT_ERRORS for item in findings):
-        checked = 0
-        reason = "Windows mypy could not resolve dependency types in the staged checkout"
+    if windows_staged and checked:
+        if any(item["rule_id"] in _IMPORT_ERRORS for item in findings):
+            reason = "Windows mypy could not resolve dependency types in the staged checkout"
+        else:
+            reason = windows_source_coverage_problem(Path(root))
+        if reason:
+            checked = 0
     parts = [reason or f"{checked} source files checked"]
     note = config_note(Path(root))
     if note:

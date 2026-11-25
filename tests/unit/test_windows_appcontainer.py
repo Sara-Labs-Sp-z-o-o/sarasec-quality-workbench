@@ -314,15 +314,20 @@ def test_windows_mypy_refuses_checkout_configured_plugins(tmp_path: Path) -> Non
     assert "Windows mypy cannot use checkout-configured plugins" in (result.reason or "")
 
 
+@pytest.mark.parametrize("suppression", ["config", "inline"])
 def test_windows_mypy_does_not_pass_when_dependency_types_are_hidden(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suppression: str
 ) -> None:
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    (checkout / "app.py").write_text('from typed_dep import f\nf("text")\n')
-    (checkout / "mypy.ini").write_text(
-        "[mypy]\nfiles = app.py\n[mypy-typed_dep]\nignore_missing_imports = True\n"
-    )
+    import_line = "from typed_dep import f"
+    config = "[mypy]\nfiles = app.py\n"
+    if suppression == "config":
+        config += "[mypy-typed_dep]\nignore_missing_imports = True\n"
+    else:
+        import_line += "  # type: ignore[import-not-found]"
+    (checkout / "app.py").write_text(import_line + '\nf("text")\n')
+    (checkout / "mypy.ini").write_text(config)
     host_types = tmp_path / "host-types"
     host_types.mkdir()
     (host_types / "typed_dep.pyi").write_text("def f(value: int) -> None: ...\n")
