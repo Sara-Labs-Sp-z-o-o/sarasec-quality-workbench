@@ -7,6 +7,7 @@ import shutil
 import stat
 import sys
 import sysconfig
+import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from typing import IO
 
 from sarasec.core.snapshot import DEFAULT_IGNORE, MAX_FILES, MAX_HASHED_TOTAL
 from sarasec.core.winappcontainer import AppContainer
+
+_MAX_ANCESTOR_PYPROJECT_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -52,11 +55,28 @@ def outside_tool_config(checkout: Path, check_id: str) -> str | None:
     paths = [parent / filename for parent in checkout.resolve().parents for filename in candidates]
     for path in (*paths, *user_files):
         try:
-            path.lstat()
+            info = path.lstat()
         except FileNotFoundError:
             continue
         except OSError:
             return f"cannot verify {name} configuration outside the checkout"
+        if check_id == "ruff" and path.name == "pyproject.toml" and path not in user_files:
+            try:
+                if not stat.S_ISREG(info.st_mode) or (
+                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    raise OSError("expected an ordinary pyproject.toml file")
+                with _open_ancestor_pyproject(path) as stream:
+                    data = stream.read(_MAX_ANCESTOR_PYPROJECT_BYTES + 1)
+                if len(data) > _MAX_ANCESTOR_PYPROJECT_BYTES:
+                    raise ValueError("pyproject.toml exceeds the inspection size limit")
+                tool = tomllib.loads(data.decode("utf-8")).get("tool", {})
+                if not isinstance(tool, dict):
+                    raise ValueError("expected a tool table")
+                if "ruff" not in tool:
+                    continue
+            except (OSError, ValueError, RecursionError):
+                return "cannot verify Ruff configuration outside the checkout"
         return f"{name} configuration outside the checkout may be inherited ({path.name})"
     return None
 
@@ -164,6 +184,7 @@ if sys.platform == "win32":
     _SYNCHRONOUS_IO_NONALERT = 0x20
     _NON_DIRECTORY_FILE = 0x40
     _DONT_REPARSE = 0x1000
+    _CASE_INSENSITIVE = 0x40
     _FILE_ID_BOTH_DIRECTORY_INFO = 10
     _ERROR_NO_MORE_FILES = 18
 
@@ -201,7 +222,9 @@ if sys.platform == "win32":
         finally:
             _kernel.CloseHandle(handle)
 
-    def _open_child(parent: int, path: Path, *, directory: bool) -> int:
+    def _open_child(
+        parent: int, path: Path, *, directory: bool, case_insensitive: bool = False
+    ) -> int:
         name = ctypes.create_unicode_buffer(path.name)
         length = len(path.name.encode("utf-16-le", errors="surrogatepass"))
         native_name = _UnicodeString(length, length + 2, ctypes.cast(name, wintypes.LPWSTR))
@@ -209,7 +232,7 @@ if sys.platform == "win32":
             ctypes.sizeof(_ObjectAttributes),
             parent,
             ctypes.pointer(native_name),
-            _DONT_REPARSE,
+            _DONT_REPARSE | (_CASE_INSENSITIVE if case_insensitive else 0),
             None,
             None,
         )
@@ -244,8 +267,8 @@ if sys.platform == "win32":
         finally:
             _kernel.CloseHandle(handle)
 
-    def _file(parent: int, path: Path) -> IO[bytes]:
-        handle = _open_child(parent, path, directory=False)
+    def _file(parent: int, path: Path, *, case_insensitive: bool = False) -> IO[bytes]:
+        handle = _open_child(parent, path, directory=False, case_insensitive=case_insensitive)
         try:
             fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
         except BaseException:
@@ -256,6 +279,27 @@ if sys.platform == "win32":
         except BaseException:
             os.close(fd)
             raise
+
+    @contextmanager
+    def _local_directory(path: Path) -> Iterator[int]:
+        # Open each component relative to a held handle so path changes cannot redirect reads.
+        if len(path.anchor) != 3 or _kernel.GetDriveTypeW(path.anchor) != _DRIVE_FIXED:
+            raise OSError("Windows staging requires a checkout on a local fixed drive")
+        with ExitStack() as ancestors:
+            current = Path(path.anchor)
+            handle = ancestors.enter_context(_volume(current))
+            for component in path.parts[1:]:
+                current /= component
+                handle = ancestors.enter_context(_directory(handle, current))
+            yield handle
+
+    @contextmanager
+    def _open_ancestor_pyproject(path: Path) -> Iterator[IO[bytes]]:
+        with (
+            _local_directory(path.parent) as parent,
+            _file(parent, path, case_insensitive=True) as stream,
+        ):
+            yield stream
 
     def _entries(handle: int) -> Iterator[tuple[str, int]]:
         # The API resumes enumeration on this handle and returns aligned variable-size entries.
@@ -304,8 +348,6 @@ if sys.platform == "win32":
 
     def copy_checkout(source: Path, destination: Path, check: Callable[[], None]) -> None:
         """Copy a local tree without following links or reopening verified file paths."""
-        if len(source.anchor) != 3 or _kernel.GetDriveTypeW(source.anchor) != _DRIVE_FIXED:
-            raise OSError("Windows staging requires a checkout on a local fixed drive")
         entries = 0
         total = 0
 
@@ -344,18 +386,16 @@ if sys.platform == "win32":
                                 raise OSError("Windows checkout exceeds the staging byte limit")
                             out.write(data)
 
-        # Every component after the fixed volume root is opened relative to an existing
-        # directory handle. Enumeration and reads use handles even if a path changes.
-        with ExitStack() as ancestors:
-            current = Path(source.anchor)
-            handle = ancestors.enter_context(_volume(current))
-            for component in source.parts[1:]:
-                current /= component
-                handle = ancestors.enter_context(_directory(handle, current))
+        with _local_directory(source) as handle:
             walk(handle, source, destination, 0)
 
 
 else:
+
+    @contextmanager
+    def _open_ancestor_pyproject(path: Path) -> Iterator[IO[bytes]]:
+        with path.open("rb") as stream:
+            yield stream
 
     def seal_inputs(path: Path, profile: AppContainer) -> None:
         raise OSError("Windows staging requires Windows")
