@@ -287,5 +287,7 @@ def test_a_request_after_the_run_deadline_is_not_forwarded(
         monkeypatch.setattr(egress, "_read_request", read_and_expire)
         with https_client(broker, api.authority) as client:
             client.sendall(request(api.authority))
-            assert status(response(client)) == 403
+            reply = response(client)
+            assert status(reply) == 403
+            assert b"budget: time budget reached before HTTPS request" in reply
         assert not api.seen and broker.report().gaps()
