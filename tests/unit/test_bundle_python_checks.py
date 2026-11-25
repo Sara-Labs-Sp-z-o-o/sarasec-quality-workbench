@@ -363,5 +363,74 @@ def test_windows_mypy_config_refuses_missing_type_suppression(
 def test_windows_mypy_checks_import_suppression_in_source(
     tmp_path: Path, source: str, blocks_coverage: bool
 ) -> None:
-    (tmp_path / "app.PY").write_bytes(source.encode())
-    assert (mypy_check.windows_source_coverage_problem(tmp_path) is not None) == blocks_coverage
+    path = tmp_path / "app.PY"
+    path.write_bytes(source.encode())
+    assert (mypy_check.windows_source_coverage_problem([path]) is not None) == blocks_coverage
+
+
+def test_windows_mypy_refuses_an_incomplete_source_log(tmp_path: Path) -> None:
+    (tmp_path / "app.py").touch()
+    log = (
+        b"LOG:  Found source:           BuildSource(path='app.py', module='app')\n"
+        b"LOG:  Parsing app.py (app)\n"
+        b"LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\n"
+    )
+    assert mypy_check.windows_analyzed_sources(tmp_path, log, checked=1) is None
+
+
+def test_windows_mypy_scope_accepts_duplicate_logs_and_synthetic_packages(tmp_path: Path) -> None:
+    package = tmp_path / "with\u2028separator"
+    package.mkdir()
+    app = package / "app.py"
+    app.touch()
+    parsed = f"LOG:  Parsing {app} (namespace.app)\r\n"
+    log = (
+        f"LOG:  Found source:           BuildSource(path={str(app)!r}, module='namespace.app')\r\n"
+        + parsed
+        + parsed
+        + f"LOG:  Parsing {package / '__init__.py'} (namespace)\r\n"
+        + "LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\r\n"
+    ).encode()
+    assert mypy_check.windows_analyzed_sources(tmp_path, log, checked=1) == {app.resolve()}
+
+
+def test_windows_mypy_scope_requires_checkout_targets(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "local.py").touch()
+    (tmp_path / "tool.py").touch()
+    log = (
+        b"LOG:  Found source:           BuildSource(path='../tool.py', module='tool')\n"
+        b"LOG:  Parsing ../tool.py (tool)\n"
+        b"LOG:  Parsing local.py (local)\n"
+        b"LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\n"
+    )
+    assert mypy_check.windows_analyzed_sources(checkout, log, checked=1) is None
+
+
+def test_windows_mypy_scope_counts_namespace_directories_without_scanning_them(
+    tmp_path: Path,
+) -> None:
+    namespace = tmp_path / "namespace"
+    namespace.mkdir()
+    app = namespace / "app.py"
+    app.touch()
+    namespace_source = b"LOG:  Found source:           BuildSource(path='namespace', module='ns')\n"
+    app_source = (
+        b"LOG:  Found source:           BuildSource(path='namespace/app.py', module='app')\n"
+    )
+    namespace_parse = b"LOG:  Parsing namespace (ns)\n"
+    log = (
+        namespace_source
+        + app_source
+        + namespace_parse
+        + b"LOG:  Parsing namespace/app.py (app)\n"
+        + b"LOG:  Build finished in 0.2 seconds with 2 modules, and 0 errors\n"
+    )
+    assert mypy_check.windows_analyzed_sources(tmp_path, log, checked=2) == {app}
+    empty_log = (
+        namespace_source
+        + namespace_parse
+        + b"LOG:  Build finished in 0.2 seconds with 1 modules, and 0 errors\n"
+    )
+    assert mypy_check.windows_analyzed_sources(tmp_path, empty_log, checked=1) is None
