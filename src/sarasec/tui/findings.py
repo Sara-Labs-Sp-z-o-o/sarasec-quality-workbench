@@ -152,6 +152,8 @@ class HistoryScreen(Screen[None]):
         Binding("escape", "back", "Back"),
         Binding("q", "back", "Back"),
         Binding("enter", "open_run", "Open run", priority=True),
+        Binding("b", "pin_reference", "Set reference"),
+        Binding("c", "compare_run", "Compare"),
         Binding("left_square_bracket", "previous_history", "Previous page"),
         Binding("right_square_bracket", "next_history", "Next page"),
     ]
@@ -166,6 +168,7 @@ class HistoryScreen(Screen[None]):
         self.store = store
         self.target_id = target_id
         self.run_ids: list[str] = []
+        self.reference_id: str | None = None
         self.page_cursors: list[tuple[str, str] | None] = [None]
         self.page = 0
         self.next_cursor: tuple[str, str] | None = None
@@ -197,8 +200,7 @@ class HistoryScreen(Screen[None]):
         self.page = page
         self.run_ids = [row[0] for row in visible]
         self.next_cursor = (visible[-1][3], visible[-1][0]) if len(rows) > 20 else None
-        title = self.query_one("#history-title", Static)
-        title.update(f"RUN HISTORY · {clean(self.target_id)} · Page {page + 1}")
+        self._update_title()
         status = self.query_one("#history-status", Static)
         listing = self.query_one("#history-list", ListView)
         await listing.clear()
@@ -223,8 +225,10 @@ class HistoryScreen(Screen[None]):
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "open_run":
+        if action in {"open_run", "pin_reference"}:
             return bool(self.run_ids)
+        if action == "compare_run":
+            return bool(self.run_ids) and self.reference_id is not None
         if action == "previous_history":
             return self.page > 0
         if action == "next_history":
@@ -252,23 +256,167 @@ class HistoryScreen(Screen[None]):
         status.update(message)
         status.display = True
 
-    def _open_run(self, index: int | None) -> None:
-        if index is None or index >= len(self.run_ids):
-            return
+    def _update_title(self) -> None:
+        title = f"RUN HISTORY · {clean(self.target_id)} · Page {self.page + 1}"
+        if self.reference_id is not None:
+            title += f"\nReference: {clean(self.reference_id)} · Select another run and press C"
+        self.query_one("#history-title", Static).update(title)
+
+    def _selected_run_id(self, index: int | None) -> str | None:
+        return self.run_ids[index] if index is not None and 0 <= index < len(self.run_ids) else None
+
+    def _read_run(self, run_id: str) -> RunRecord | None:
         try:
-            record = self.store.get_run(self.run_ids[index])
+            record = self.store.get_run(run_id)
         except (StoreError, sqlite3.Error, OSError, ValidationError, ValueError) as exc:
             self._show_status(f"Cannot open run: {clean(exc)}")
-            return
+            return None
         if record is None:
             self._show_status(
                 "This run has no completed report (it may still be running or was interrupted)."
             )
-            return
+            return None
         if record.target_id != self.target_id:
             self._show_status("Run target does not match selection.")
+            return None
+        if record.run_id != run_id:
+            self._show_status("Run ID does not match selection.")
+            return None
+        return record
+
+    def _open_run(self, index: int | None) -> None:
+        run_id = self._selected_run_id(index)
+        if run_id is not None and (record := self._read_run(run_id)) is not None:
+            self.app.push_screen(ResultsScreen(record))
+
+    def action_pin_reference(self) -> None:
+        run_id = self._selected_run_id(self.query_one("#history-list", ListView).index)
+        if run_id is None:
             return
-        self.app.push_screen(ResultsScreen(record))
+        if run_id == self.reference_id:
+            self.reference_id = None
+        elif self._read_run(run_id) is not None:
+            self.reference_id = run_id
+        else:
+            return
+        self.query_one("#history-status", Static).display = False
+        self._update_title()
+        self.refresh_bindings()
+
+    def action_compare_run(self) -> None:
+        run_id = self._selected_run_id(self.query_one("#history-list", ListView).index)
+        if self.reference_id is None or run_id is None:
+            return
+        if self.reference_id == run_id:
+            self._show_status("Select a different run to compare with the reference.")
+            return
+        reference = self._read_run(self.reference_id)
+        if reference is None:
+            return
+        selected = self._read_run(run_id)
+        if selected is None:
+            return
+        if reference.repository != selected.repository:
+            self._show_status("The two reports refer to different repositories.")
+            return
+        self.query_one("#history-status", Static).display = False
+        self.app.push_screen(ComparisonScreen(reference, selected))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class ComparisonScreen(Screen[None]):
+    """Compare what two runs recorded, without reevaluating policy."""
+
+    BINDINGS = [Binding("escape", "back", "Back"), Binding("enter", "open_selected", "Open run")]
+    CSS = """
+    #comparison-content { height: 1fr; padding: 0 1; }
+    #comparison-content Static { height: auto; }
+    """
+
+    def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
+        super().__init__()
+        self.reference = reference
+        self.selected = selected
+
+    @staticmethod
+    def _run_summary(label: str, run: RunRecord) -> Text:
+        verdict = run.verdict.status.value if run.verdict else "not evaluated"
+        sha = clean(run.head_sha or "unknown")
+        summary = Text(f"{label} · {clean(run.run_id)}\n", style="bold", overflow="fold")
+        summary.append(
+            f"{clean(run.started_at)} · {clean(run.profile)} / {clean(run.context)}\n"
+            f"Head: {sha}\n"
+            f"Recorded: {clean(run.status.value)} · Policy: {verdict}"
+        )
+        return summary
+
+    @staticmethod
+    def _module_summary(module: ModuleResult | None) -> Text:
+        if module is None:
+            return Text("Not recorded", style="dim")
+        status = module.status.value
+        summary = Text(status, style=status_style(status))
+        summary.append(f" · {len(module.findings)} findings")
+        if module.coverage is None:
+            summary.append("\nCoverage not reported")
+        else:
+            summary.append(f"\nAnalyzed: {module.coverage.analyzed} {clean(module.coverage.unit)}")
+        return summary
+
+    def _module_table(self) -> Table:
+        table = Table.grid(padding=(0, 1), expand=True)
+        for ratio in (2, 3, 3):
+            table.add_column(ratio=ratio, overflow="fold")
+        table.add_row(
+            *(Text(label, style="bold cyan") for label in ("CHECK", "REFERENCE", "SELECTED"))
+        )
+        reference = {module.key: module for module in self.reference.modules}
+        selected = {module.key: module for module in self.selected.modules}
+        for key in sorted(reference.keys() | selected.keys()):
+            before, after = reference.get(key), selected.get(key)
+            label = Text(clean(key), style="bold")
+            if before is not None and after is not None:
+                if (before.engine, before.engine_version, before.plugin) != (
+                    after.engine, after.engine_version, after.plugin
+                ):
+                    label.append("\nScanner/config changed", style="yellow")
+                if before.mode != after.mode:
+                    label.append("\nMode changed", style="yellow")
+                if (
+                    before.coverage
+                    and after.coverage
+                    and before.coverage.unit != after.coverage.unit
+                ):
+                    label.append("\nCoverage units differ", style="yellow")
+            table.add_row(label, self._module_summary(before), self._module_summary(after))
+        return table
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="comparison-content"):
+            yield Static(Text("COMPARE STORED RUNS", style="bold cyan"))
+            yield Static(self._run_summary("Reference", self.reference), id="compare-reference")
+            yield Static(self._run_summary("Selected", self.selected), id="compare-selected")
+            if (
+                self.reference.profile != self.selected.profile
+                or self.reference.manifest_digest != self.selected.manifest_digest
+                or self.reference.ruleset_digest != self.selected.ruleset_digest
+            ):
+                yield Static(Text("Profile, manifest or ruleset differs.", style="yellow"))
+            yield Static(
+                "Recorded outcomes only. Counts do not identify new or resolved findings.",
+                markup=False,
+            )
+            yield Static(self._module_table(), id="compare-modules")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#comparison-content", VerticalScroll).focus()
+
+    def action_open_selected(self) -> None:
+        self.app.push_screen(ResultsScreen(self.selected))
 
     def action_back(self) -> None:
         self.app.pop_screen()

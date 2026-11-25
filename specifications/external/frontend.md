@@ -34,10 +34,13 @@ The UI calls the same in-process application services and typed schemas as CLI a
 | **Findings** | Filterable table, severity, confidence, module, baseline relation, location, status | View evidence, jump to file/line, copy command, export agent brief |
 | **Finding Detail** | Evidence, rule, exact revision, how reproduced, suggested verification, suppression/waiver trail | Open file, copy agent brief, suppress with reason/expiry, inspect related findings |
 | **History / Compare** | Runs by branch/commit/profile, module coverage, config digest, changed findings | Compare base/head, open run, re-export |
+
 | **Settings** | Target settings, profile definitions, scanner adapters, network controls, AI, PostHog, storage | Edit via typed forms, validate, save/rollback, show effective config |
 | **Help / Diagnostics** | Shortcuts, tool inventory, versions, missing binaries, readiness, offline status | Copy diagnostics, view docs |
 
 A terminal *screen* is not a new service. All target state and findings come from backend contracts defined in `backend.md`.
+
+In History, use `B` to pin a stored run as the reference and `C` to compare a second run. The view displays recorded outcomes and coverage. It does not reclassify findings or reevaluate policy.
 
 ## 3. Terminal experience
 

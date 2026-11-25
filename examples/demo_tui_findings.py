@@ -31,6 +31,7 @@ def main() -> None:
     parser.add_argument(
         "--history-pages", action="store_true", help="seed additional synthetic history runs"
     )
+    parser.add_argument("--compare", action="store_true", help="seed an earlier synthetic run")
     args = parser.parse_args()
     manifest_path = Path(__file__).parent / "targets/demo/sarasec.yaml"
     manifest_path = manifest_path.resolve()
@@ -109,6 +110,20 @@ def main() -> None:
         store = Store(Path(directory))
         store.register_target(record.target_id, record.repository, manifest_path, loaded.digest)
         store.save_run(record)
+        if args.compare:
+            earlier = (datetime.fromisoformat(timestamp) - timedelta(days=1)).isoformat()
+            first = modules[0].model_copy(update={"findings": (finding,)})
+            reference = record.model_copy(
+                update={
+                    "run_id": "SYNTHETIC-REFERENCE",
+                    "started_at": earlier,
+                    "finished_at": earlier,
+                    "modules": (first,),
+                }
+            )
+            store.save_run(
+                evaluate(reference, loaded.manifest, today=datetime.fromisoformat(earlier).date())
+            )
         if args.history_pages:
             original = datetime.fromisoformat(timestamp)
             for index in range(1, 25):
