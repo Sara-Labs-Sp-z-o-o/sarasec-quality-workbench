@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from collections import Counter
@@ -13,10 +14,10 @@ import containers_iac_check as check
 import pytest
 from _bundle import CheckError
 from bundle_support import (
+    NO_SANDBOX,
     SECURITY_ID,
     fake_tool,
     module_of,
-    needs_sandbox,
     python_only_path,
     run_key,
 )
@@ -25,6 +26,12 @@ from sarasec.findings.models import ModuleStatus, RunStatus
 
 POSIX = pytest.mark.skipif(
     sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
+)
+REAL_TRIVY = pytest.mark.skipif(
+    not os.environ.get("SARASEC_WINDOWS_PROBE")
+    if sys.platform == "win32"
+    else NO_SANDBOX or shutil.which("trivy") is None,
+    reason="requires native Windows CI or an installed Trivy with an OS sandbox",
 )
 SOURCE_LINE = 'ENV API_PASSWORD="synthetic-source-line"'
 
@@ -431,10 +438,8 @@ spec:
 """
 
 
-@POSIX
-@needs_sandbox
+@REAL_TRIVY
 @pytest.mark.security_integration
-@pytest.mark.skipif(shutil.which("trivy") is None, reason="trivy is not installed")
 def test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw(
     tmp_path: Path,
 ) -> None:
@@ -471,10 +476,8 @@ TERRAFORM = (
 )
 
 
-@POSIX
-@needs_sandbox
+@REAL_TRIVY
 @pytest.mark.security_integration
-@pytest.mark.skipif(shutil.which("trivy") is None, reason="trivy is not installed")
 def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     tmp_path: Path,
 ) -> None:
@@ -483,12 +486,12 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     (repo / "k8s").mkdir()
     (repo / "infra" / "main.tf").write_text(TERRAFORM)
     (repo / "k8s" / "pod.yaml").write_text(POD)
-    (repo / "docker").mkdir()
-    (repo / "docker" / "Dockerfile").write_text("#trivy:ignore:DS-0002\n" + DOCKERFILE)
+    docker = repo / ("-docker" if sys.platform == "win32" else "docker")
+    docker.mkdir()
+    (docker / "Dockerfile").write_text("#trivy:ignore:DS-0002\n" + DOCKERFILE)
+    paths = ["INFRA", "K8S"] if sys.platform == "win32" else ["infra", "k8s"]
     scoped = module_of(
-        run_key(
-            tmp_path, repo, "security.containers_iac", {"paths": ["infra", "k8s"]}, sandbox=True
-        )
+        run_key(tmp_path, repo, "security.containers_iac", {"paths": paths}, sandbox=True)
     )
     assert scoped.status is ModuleStatus.FINDINGS, scoped.reason
     assert {f.path for f in scoped.findings} == {"infra/main.tf", "k8s/pod.yaml"}
@@ -498,12 +501,49 @@ def test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see(
     assert len(prints) == len(scoped.findings), "no two findings share an identity"
     assert scoped.coverage and "1 terraform" in (scoped.coverage.detail or "")
     assert "dockerfile" not in (scoped.coverage.detail or ""), "outside the chosen paths"
-    (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
-    whole = module_of(run_key(tmp_path, repo, "security.containers_iac", sandbox=True))
+    if sys.platform == "win32":
+        (docker / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
+        settings = {"paths": ["-DOCKER"]}
+    else:
+        (repo / "Dockerfile-prod").write_text("FROM ubuntu:latest\n")
+        settings = None
+    whole = module_of(run_key(tmp_path, repo, "security.containers_iac", settings, sandbox=True))
     assert whole.status is ModuleStatus.INCOMPLETE
     assert whole.reason is not None and "Dockerfile-prod" in whole.reason
     assert any(f.rule_id == "suppression/inline" for f in whole.findings)
     assert whole.findings, "what was found is kept"
+
+
+def test_trivy_windows_report_uses_checkout_relative_paths() -> None:
+    findings, examined = check.parse_report(
+        output([target(r"nested\pod.yaml", "kubernetes", [misconfiguration("KSV001")])]),
+        "deploy",
+        windows_paths=True,
+    )
+    assert [finding["path"] for finding in findings] == ["deploy/nested/pod.yaml"]
+    assert examined == {("deploy/nested/pod.yaml", "kubernetes")}
+    with pytest.raises(CheckError, match="absolute configuration path"):
+        check.parse_report(output([target(r"C:\other\pod.yaml")]), windows_paths=True)
+
+
+@POSIX
+def test_dash_prefixed_trivy_scope_audits_unexamined_files(tmp_path: Path, repo: Path) -> None:
+    scope = repo / "-infra"
+    scope.mkdir()
+    (scope / "Dockerfile").write_text(DOCKERFILE)
+    (scope / "Dockerfile-prod").write_text(DOCKERFILE)
+    fake_tool(tmp_path / "bin", "trivy", fake(body=output([target()])))
+    module = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "security.containers_iac",
+            {"paths": ["-infra"]},
+            bin_dir=tmp_path / "bin",
+        )
+    )
+    assert module.status is ModuleStatus.INCOMPLETE, module
+    assert module.reason and "-infra/Dockerfile-prod" in module.reason
 
 
 def test_a_suppression_deep_in_a_large_module_is_still_found(

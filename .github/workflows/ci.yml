@@ -70,6 +70,24 @@ jobs:
             throw "Unexpected TruffleHog version: $version"
           }
           Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
+      - name: Install pinned Trivy (Windows sandbox test)
+        if: runner.os == 'Windows'
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'trivy.zip'
+          $bin = Join-Path $env:RUNNER_TEMP 'trivy-bin'
+          $url = 'https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_windows-64bit.zip'
+          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o $archive $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -Algorithm SHA256 $archive).Hash
+          if ($digest -ne '691f737a7e5566a673c3a74dab9160552ec32101e953b659e5c77443d16dddb6') {
+            throw "Unexpected Trivy archive SHA-256: $digest"
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bin
+          $version = @(& (Join-Path $bin 'trivy.exe') --version 2>&1)
+          if ($LASTEXITCODE -ne 0 -or $version[0] -ne 'Version: 0.76.2') {
+            throw "Unexpected Trivy version: $version"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -95,7 +113,10 @@ jobs:
             tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
             tests/unit/test_bundle_cli.py::test_cli_run_checks_test_integrity_and_budgets_inside_the_sandbox `
             tests/unit/test_bundle_dependencies.py::test_sandboxed_dependency_reader_maps_the_original_lockfile `
-            tests/unit/test_bundle_secrets.py::test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it
+            tests/unit/test_bundle_secrets.py::test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it `
+            tests/unit/test_bundle_containers_iac.py::test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw `
+            tests/unit/test_bundle_containers_iac.py::test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see `
+            tests/unit/test_advice.py::test_offline_advice_cannot_change_a_deterministic_gate
       - run: uv run pytest --ignore=tests/unit/test_windows_appcontainer.py
 
   security-scanners:
