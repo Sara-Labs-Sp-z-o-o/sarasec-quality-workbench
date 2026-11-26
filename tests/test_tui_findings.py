@@ -429,7 +429,8 @@ async def click_footer_key(
         if action_finished():
             return
         for widget in screen.query(ShortcutKey):
-            if widget.active.binding.key == key and widget.region.area and await pilot.click(widget):
+            key_matches = widget.active.binding.key == key
+            if key_matches and widget.region.area and await pilot.click(widget):
                 return
         await pilot.pause(0.05)
     raise AssertionError(f"the footer never accepted a click on {key}")
