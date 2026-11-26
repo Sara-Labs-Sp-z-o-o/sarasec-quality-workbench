@@ -83,11 +83,18 @@ class PipeEgressServer:
                     pass
 
         self._thread = threading.Thread(target=serve, daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError as exc:
+            raise OSError(f"cannot start the Windows egress broker: {exc}") from exc
+
+    def revoke(self) -> None:
+        """Stop upstream traffic immediately, before waiting for the relay thread."""
+        self._broker.close()
 
     def close(self) -> EgressReport:
         if self._report is None:
-            self._broker.close()
+            self.revoke()
             if self._thread is not None and self._thread.ident is not None:
                 self._thread.join(timeout=CLOSE_GRACE_S)
             self._report = self._broker.report()

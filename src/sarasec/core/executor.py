@@ -704,7 +704,7 @@ def run_command(
         job: JobObject | None = None
         try:
             if sys.platform == "win32":
-                job = JobObject()
+                job = JobObject(pipe_server)
                 stack.callback(job.close)
                 proc = job.start(
                     argv,
@@ -713,15 +713,7 @@ def run_command(
                     stack,
                     appcontainer_sid=profile.sid if profile is not None else None,
                     _registry_read=profile is not None,
-                    broker_pipes=pipe_server is not None,
                 )
-                if pipe_server is not None:
-                    if proc.broker is None:
-                        raise OSError("the Windows AppContainer has no broker pipes")
-                    try:
-                        pipe_server.start(proc.broker)
-                    except RuntimeError as exc:
-                        raise OSError(f"cannot start the Windows egress broker: {exc}") from exc
             else:
                 proc = subprocess.Popen(  # noqa: S603
                     argv,

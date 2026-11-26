@@ -24,11 +24,11 @@ from api_support import serve
 from bundle_support import module_of, run_key
 from test_egress import grant
 
-from sarasec.core import executor, winstage
+from sarasec.core import executor, winjob, winstage
 from sarasec.core.egress import EgressBroker
-from sarasec.core.egress_pipe import relay_pipe_request
+from sarasec.core.egress_pipe import PipeEgressServer, relay_pipe_request
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
-from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject
+from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject, WindowsProcess
 from sarasec.core.winstage import WindowsBundleCheck, seal_inputs
 from sarasec.findings.models import ModuleStatus
 
@@ -320,11 +320,42 @@ def test_windows_executor_relays_scoped_requests_and_reports_refusals(tmp_path: 
         assert allowed.seen == [("GET", "/health", None)] and not denied.seen
 
 
-def test_cancelled_windows_executor_revokes_an_open_broker_connection(tmp_path: Path) -> None:
+def test_windows_executor_does_not_launch_after_broker_startup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broker_failed(*_args: object) -> None:
+        raise OSError("fixture could not start the broker")
+
+    def must_not_launch(*_args: object) -> int:
+        pytest.fail("the staged child reached CreateProcessW after broker startup failed")
+
+    monkeypatch.setattr(PipeEgressServer, "start", broker_failed)
+    monkeypatch.setattr(vars(winjob)["_k32"], "CreateProcessW", must_not_launch)
+    result = executor.run_command(
+        _broker_spec(tmp_path, "127.0.0.1:1"), executor.CommandPolicy(frozenset())
+    )
+    assert result.status is executor.ExecStatus.FAILED_TO_START
+    assert result.detail == "fixture could not start the broker"
+
+
+def test_cancelled_windows_executor_revokes_an_open_broker_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor() as worker:
         listener.settimeout(35)
         authority = f"127.0.0.1:{listener.getsockname()[1]}"
         cancel = threading.Event()
+        upstream_closed = threading.Event()
+        closed_before_wait: list[bool] = []
+        process_class = vars(winjob)["_Process"]
+        wait = process_class.wait
+
+        def observe_wait(process: WindowsProcess, timeout: float | None = None) -> int:
+            if timeout and cancel.is_set():
+                closed_before_wait.append(upstream_closed.wait(3))
+            return int(wait(process, timeout))
+
+        monkeypatch.setattr(process_class, "wait", observe_wait)
 
         def monitor() -> None:
             connection, _ = listener.accept()
@@ -336,6 +367,7 @@ def test_cancelled_windows_executor_revokes_an_open_broker_connection(tmp_path: 
                 assert line == b"\r\n"
                 cancel.set()
                 assert stream.read(1) == b""
+                upstream_closed.set()
 
         upstream = worker.submit(monitor)
         try:
@@ -345,6 +377,7 @@ def test_cancelled_windows_executor_revokes_an_open_broker_connection(tmp_path: 
         finally:
             cancel.set()
         upstream.result(timeout=12)
+        assert closed_before_wait == [True]
         assert result.status is executor.ExecStatus.CANCELLED
         assert result.egress is not None and result.egress.requests == 1
 
