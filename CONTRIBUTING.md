@@ -15,6 +15,16 @@ CI runs ruff, mypy and pytest on Linux and Windows. Optionally, `uv run mypy --p
 
 The separate Linux [real security-scanner job](docs/SECURITY_SCANNER_CI.md) requires pinned, integrity-verified Trivy, Semgrep and TruffleHog plus a working OS sandbox. Its selected real-tool and confinement tests must run without skips. Follow that guide when updating scanner versions or reproducing the job locally.
 
+### Targeted CI pilot
+
+Pull requests use the full CI suite by default. The `ci:targeted` label opts in to the pilot. `ci:full` takes precedence and reruns the full suite. Pushes to `dev` or `main` and manual runs of the `CI` workflow always use the full suite. A newer run cancels earlier runs for the same PR.
+
+- The docs lane accepts `README.md`, `CONTRIBUTING.md`, `specifications/external/frontend.md`, Markdown under `docs/`, and PNG or SVG files under `docs/assets/screenshots/`. CI checks for conflict markers and whitespace errors while allowing Markdown hard line breaks. It also checks that the packaging README is a regular UTF-8 file.
+- The TUI lane accepts those docs paths, Python under `src/sarasec/tui/`, `examples/demo_tui_findings.py`, and the six explicit TUI test files listed in `.github/scripts/ci_lanes.py`. It runs Ruff and mypy once and runs the TUI and CLI smoke tests on Ubuntu and Windows with Python 3.12.
+- Other paths select full CI. CI uses the diff between the tested PR merge commit and its verified base parent, with moves counted as removal from the old path and addition to the new one. Unavailable or incomplete diffs select full CI.
+
+The `CI / required` result verifies the selected lane's job conclusions. Keep existing branch requirements until the pilot is measured and GitHub's branch rules require the aggregate job. Compare the elapsed time and summed job durations against the baseline in [#90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/90) before enabling targeted CI by default. Pytest reports the ten slowest tests in each suite.
+
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
 
 ## Branch and review workflow
