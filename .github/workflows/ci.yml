@@ -2,14 +2,39 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select CI lane
+        id: lane
+        env:
+          TARGETED_PILOT: ${{ contains(github.event.pull_request.labels.*.name, 'ci:targeted') }}
+          FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: python3 .github/scripts/ci_lanes.py classify
+
   checks:
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.lane != 'tui' && needs.classify.outputs.lane != 'docs' }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,17 +133,19 @@ jobs:
           } finally {
             Pop-Location
           }
-          uv run pytest -q tests/unit/test_windows_appcontainer.py `
+          uv run pytest -q --durations=10 tests/unit/test_windows_appcontainer.py `
             tests/unit/test_bundle_cli.py::test_cli_run_reads_reports_inside_the_sandbox `
             tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
             tests/unit/test_bundle_secrets.py::test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it `
             tests/unit/test_bundle_containers_iac.py::test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw `
             tests/unit/test_bundle_containers_iac.py::test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see `
             tests/unit/test_advice.py::test_offline_advice_cannot_change_a_deterministic_gate
-      - run: uv run pytest --ignore=tests/unit/test_windows_appcontainer.py
+      - run: uv run pytest --durations=10 --ignore=tests/unit/test_windows_appcontainer.py
 
   security-scanners:
     name: real security scanners (Linux)
+    needs: classify
+    if: ${{ !cancelled() && needs.classify.outputs.lane != 'tui' && needs.classify.outputs.lane != 'docs' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -143,4 +170,71 @@ jobs:
         env:
           SEMGREP_SEND_METRICS: "off"
           SEMGREP_ENABLE_VERSION_CHECK: "0"
-        run: uv run pytest --require-security-scanners -m security_integration
+        run: uv run pytest --durations=10 --require-security-scanners -m security_integration
+
+  tui-static:
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'tui' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  tui-tests:
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'tui' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Run TUI and CLI smoke tests
+        run: >-
+          uv run pytest --durations=10
+          tests/test_tui.py tests/test_tui_compare.py tests/test_tui_findings.py
+          tests/test_tui_plan.py tests/test_tui_plugins.py tests/test_tui_run.py
+          tests/unit/test_cli.py::test_version tests/unit/test_cli.py::test_register_list_plan_roundtrip
+
+  docs:
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'docs' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check documentation diff for whitespace errors and conflict markers
+        run: python3 .github/scripts/ci_lanes.py docs
+
+  required:
+    name: required
+    needs: [classify, checks, security-scanners, tui-static, tui-tests, docs]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the selected lane completed
+        env:
+          CI_LANE: ${{ needs.classify.outputs.lane }}
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci_lanes.py required
