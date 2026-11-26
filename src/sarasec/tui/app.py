@@ -18,7 +18,6 @@ from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
 from sarasec.tui.export import ExportScreen, ReportPreviewScreen
-from sarasec.tui.footer import ShortcutFooter, single_row_width
 from sarasec.tui.findings import (
     ComparisonChangesScreen,
     ComparisonScreen,
@@ -27,6 +26,7 @@ from sarasec.tui.findings import (
     HistoryScreen,
     ResultsScreen,
 )
+from sarasec.tui.footer import ShortcutFooter, single_row_width
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import DiffScreen, DiscardScreen, ModulesScreen
 from sarasec.tui.plan import PlanScreen
