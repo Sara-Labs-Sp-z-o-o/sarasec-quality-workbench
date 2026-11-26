@@ -13,14 +13,17 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
+from textual.events import Resize
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from sarasec.config.schema import Manifest
 from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
 from sarasec.core.planner import Context, PlanError, build_plan, effective_module
+from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
+from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
 
 
 class ModuleDraft:
@@ -391,13 +394,15 @@ class ModulesScreen(Screen[None]):
     #modules-content { height: 1fr; padding: 0 1; }
     #modules-help { height: auto; }
     #module-filter { height: 3; }
-    #module-table { height: 1fr; min-height: 3; }
+    #module-table { height: 1fr; min-height: 3; scrollbar-size-vertical: 1; }
+    #module-table .datatable--header { text-style: bold; color: $text-accent; }
     #module-status { height: auto; }
     """
 
     def __init__(self, manifest: Manifest, registry: PluginRegistry | None = None) -> None:
         super().__init__()
         self.draft = ModuleDraft(manifest, registry)
+        self._table_width: int | None = None
         # An aliased check is represented by its built-in row. Keep a separate row when a
         # profile explicitly names the plugin ID: that is a distinct planner entry with its
         # own mode, and must not be hidden behind the alias.
@@ -441,7 +446,7 @@ class ModulesScreen(Screen[None]):
                 help_text += f"\nUnavailable descriptors: {safe}"
             yield Static(help_text, id="modules-help", markup=False)
             yield Input(placeholder="Filter modules (/ to focus)", id="module-filter")
-            yield DataTable(id="module-table", cursor_type="row")
+            yield DataTable(id="module-table", cursor_type="row", zebra_stripes=True)
             yield Static(
                 "Space: change mode | D: diff | V: validate | R: rollback | Esc: back",
                 id="module-status",
@@ -451,11 +456,15 @@ class ModulesScreen(Screen[None]):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("Module", "Mode", "Source", "Network", "Provider / status")
         self.refresh_rows()
         table.focus()
 
-    def refresh_rows(self) -> None:
+    def on_resize(self, event: Resize) -> None:
+        if self._table_width is not None and event.size.width != self._table_width:
+            if self.query(DataTable):
+                self.refresh_rows(width=event.size.width)
+
+    def refresh_rows(self, *, width: int | None = None) -> None:
         table = self.query_one(DataTable)
         cursor = table.cursor_row
         query = self.query_one(Input).value.casefold().strip()
@@ -468,7 +477,22 @@ class ModulesScreen(Screen[None]):
                 and query in registered.check_id.casefold()
             )
         ]
-        table.clear()
+        table.clear(columns=True)
+        screen_width = width if width is not None else self.size.width
+        self._table_width = screen_width
+        compact = screen_width < COMPACT_TABLE_WIDTH
+        available = max(36, screen_width) - (8 if compact else 14)
+        if compact:
+            name_width = available * 2 // 5
+            headings = table_headings("Module", "Details")
+            widths = (name_width, available - name_width)
+        else:
+            flexible = available - 27
+            name_width = flexible // 2
+            headings = table_headings("Module", "Mode", "Source", "Network", "Provider / status")
+            widths = (name_width, 10, 9, 8, flexible - name_width)
+        for heading, column_width in zip(headings, widths, strict=True):
+            table.add_column(heading, width=column_width)
         for key in self.visible_keys:
             mode, source = self.draft.mode(key)
             spec = MODULES_BY_KEY.get(key)
@@ -499,7 +523,20 @@ class ModulesScreen(Screen[None]):
             provider = (
                 f"{registered.plugin.plugin_id} ({availability})" if registered else availability
             )
-            table.add_row(key, mode, source, network, provider)
+            name = Text(safe_text(key), style="bold", overflow="fold")
+            if compact:
+                details = Text(
+                    f"Mode: {safe_text(mode)} ({safe_text(source)})\n"
+                    f"Network: {safe_text(network)}\n{safe_text(provider)}",
+                    overflow="fold",
+                )
+                table.add_row(name, details, height=None)
+            else:
+                cells = (
+                    Text(safe_text(value), overflow="fold")
+                    for value in (mode, source, network, provider)
+                )
+                table.add_row(name, *cells, height=None)
         if self.visible_keys:
             table.move_cursor(row=min(cursor, len(self.visible_keys) - 1))
 

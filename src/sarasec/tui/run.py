@@ -12,6 +12,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal
 
+from rich.console import Group
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
@@ -160,7 +161,7 @@ class RunFinished(Message):
         self.error = error
 
 
-def render_run_result(record: RunRecord) -> Text:
+def render_run_result(record: RunRecord) -> Group:
     text = Text("RUN RESULTS\n", style="bold cyan", overflow="fold")
     text.append(
         f"{_display(record.target_id, 120)} · {_display(record.profile, 120)}\n", style="dim"
@@ -172,7 +173,7 @@ def render_run_result(record: RunRecord) -> Text:
         text.append(f"   Baseline: {_display(verdict.baseline.state)}\n")
         if verdict.baseline.reason:
             text.append(f"Baseline: {_display(verdict.baseline.reason)}\n", style="yellow")
-    text.append_text(render_modules(record.modules))
+    policy_notes = Text(overflow="fold")
     if verdict is not None:
         # Policy repeats these module errors in its incomplete reasons. Results retains
         # the full verdict; the launch summary shows each reason once.
@@ -183,10 +184,10 @@ def render_run_result(record: RunRecord) -> Text:
         }
         notes = [reason for reason in verdict.incomplete if reason not in shown]
         if notes:
-            text.append("\nOTHER POLICY NOTES\n", style="bold cyan")
+            policy_notes.append("\nOTHER POLICY NOTES\n", style="bold cyan")
             for note in notes:
-                text.append(f"  {_display(note)}\n", style="yellow")
-    return text
+                policy_notes.append(f"  {_display(note)}\n", style="yellow")
+    return Group(text, render_modules(record.modules), policy_notes)
 
 
 class RunShortcut(Button, can_focus=False):

@@ -13,6 +13,14 @@ SaraSec is a keyboard-first workbench. A screen should make it easy to tell what
 - Let findings and other primary lists use the available height. Keep long summaries in a bounded scroll area or a separate detail view. Keep the footer available while content scrolls.
 - Sanitize and redact stored text before display. Feed untrusted values to literal text widgets or Rich Text. Keep links inactive in report previews.
 
+## Shared table patterns
+
+Use `sarasec.tui.tables.report_table` for full-width report tables such as Plan, Compare, Finding Counts, and Module Results. Give each column a short label. Align counts to the right, use explicit status labels, and separate rows that contain several lines of detail. Let the viewport set the width so tables fill the available space.
+
+Use the same table padding and heading colors inside selectable rows. Targets, History, and Findings keep their list selection and shortcuts. The Modules grid keeps its row cursor, with fewer columns and wrapped details at narrower widths. Reserve room for the list scrollbar so column headings remain aligned.
+
+Stack paired fields or collapse secondary columns in compact layouts. Preserve the values and their labels. Test a resize from a wide layout into a compact one and back. Check selection and actions as well as the rendered rows.
+
 ## Keyboard and feedback
 
 - Up and Down move through list rows or form controls. On forms they follow the same order as Tab and Shift+Tab. Left and Right move the caret in a text field.

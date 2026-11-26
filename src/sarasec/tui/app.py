@@ -22,6 +22,7 @@ from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import ModulesScreen
 from sarasec.tui.plan import PlanScreen
 from sarasec.tui.run import RunScreen
+from sarasec.tui.tables import table_headings, table_row
 
 
 def safe_text(value: str) -> str:
@@ -113,7 +114,10 @@ class WorkbenchApp(App[None]):
     #content { height: 1fr; padding: 1 2; }
     .heading { text-style: bold; margin-bottom: 1; }
     #status { height: auto; margin-bottom: 1; }
-    #targets { height: 1fr; min-height: 3; border: solid $primary; }
+    #targets { height: 1fr; min-height: 3; scrollbar-size-vertical: 1; scrollbar-gutter: stable; }
+    #target-columns { height: auto; padding-right: 1; display: none; }
+    #targets ListItem { padding: 0; }
+    #targets ListItem Label { width: 1fr; }
     #profile-label { margin-top: 1; }
     #profile { width: 100%; max-width: 32; }
     #selection { height: auto; margin-top: 1; }
@@ -136,6 +140,10 @@ class WorkbenchApp(App[None]):
         with VerticalScroll(id="content"):
             yield Static("Targets", classes="heading")
             yield Static("Loading targets…", id="status", markup=False)
+            yield Static(
+                table_row((3, 5, 2), *table_headings("Target", "Repository", "Status")),
+                id="target-columns",
+            )
             yield ListView(id="targets")
             yield Label("Profile for plan and run", id="profile-label")
             yield Select(
@@ -168,10 +176,15 @@ class WorkbenchApp(App[None]):
             return
         self.query_one("#status", Static).update("Select a target. No scan will be started.")
         target_list = self.query_one("#targets", ListView)
+        self.query_one("#target-columns", Static).display = True
         for target in self.targets:
-            suffix = " [invalid]" if target.error else ""
-            label = f"{target.id} — {target.repository}{suffix}"
-            target_list.append(ListItem(Label(safe_text(label), markup=False)))
+            row = table_row(
+                (3, 5, 2),
+                Text(safe_text(target.id), style="bold"),
+                Text(safe_text(target.repository)),
+                Text("Invalid", style="red") if target.error else Text("Ready", style="green"),
+            )
+            target_list.append(ListItem(Label(row)))
         target_list.focus()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:

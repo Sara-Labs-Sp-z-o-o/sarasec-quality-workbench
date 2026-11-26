@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 
-from rich import box
 from rich.console import Group
-from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -17,6 +15,7 @@ from textual.widgets import Footer, Header, Static
 
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Plan, PlanStatus
+from sarasec.tui.tables import report_table
 
 
 def _safe(value: object) -> str:
@@ -49,7 +48,7 @@ def render_plan(
     overview.append("\nCHECKS\n", style="bold cyan")
     overview.append("  Planner decisions and adapter availability are separate.\n")
 
-    table = Table(box=box.HORIZONTALS, expand=True, show_lines=True, padding=(0, 1))
+    table = report_table()
     table.add_column("Check", style="bold", ratio=4, overflow="fold")
     if compact:
         table.add_column("Details", ratio=6, overflow="fold")

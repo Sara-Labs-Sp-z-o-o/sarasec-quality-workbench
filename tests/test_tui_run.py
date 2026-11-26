@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from tui_render_support import render_text
 
 from sarasec.baseline.load import BaselineError
 from sarasec.config.loader import load_manifest
@@ -235,9 +236,9 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
             await pilot.pause(0.1)
         assert screen.finished and not screen.running
         assert "incomplete" in str(screen.query_one("#run-status", Static).render())
-        details = str(screen.query_one("#run-result", Static).render())
+        details = render_text(screen.query_one("#run-result", Static).content)
         assert "quality.ruff" in details and "incomplete" in details
-        assert "COVERAGE" in details and "OTHER POLICY NOTES" in details
+        assert "Coverage" in details and "OTHER POLICY NOTES" in details
         assert "no adapter installed" in details
         assert "quality.ruff: incomplete" not in details
         await pilot.pause()
@@ -940,7 +941,7 @@ async def _exercise_registered_plugin(
         record = store.get_run(rows[0][0])
         assert record is not None and record.plan_digest == plan.digest
         assert len(record.modules) == 1 and record.modules[0].key == key
-        result_text = str(screen.query_one("#run-result", Static).render())
+        result_text = render_text(screen.query_one("#run-result", Static).content)
         assert key in result_text
         assert record.modules[0].plugin is not None
         if force_refusal:

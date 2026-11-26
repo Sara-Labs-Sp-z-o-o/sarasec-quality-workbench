@@ -9,6 +9,7 @@ import pytest
 from policy_support import finding, module, record
 from textual.containers import VerticalScroll
 from textual.widgets import ListView, Static
+from tui_render_support import render_text
 
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
@@ -58,7 +59,7 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         assert isinstance(app.screen, ResultsScreen)
         summary = str(app.screen.query_one("#results-summary", Static).render())
         assert "incomplete" in summary and "Policy: not evaluated" in summary
-        module_text = str(app.screen.query_one("#results-modules", Static).render())
+        module_text = render_text(app.screen.query_one("#results-modules", Static).content)
         assert "scanner unavailable" in module_text and "analyzed 5 files" in module_text
         listing = app.screen.query_one("#findings-list", ListView)
         assert app.focused is listing
@@ -104,9 +105,9 @@ async def test_untrusted_stored_text_is_safe_and_no_findings_is_not_a_pass(tmp_p
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("down", "enter", "h", "enter")
         assert isinstance(app.screen, ResultsScreen)
-        text = str(app.screen.query_one("#results-modules", Static).render())
+        text = render_text(app.screen.query_one("#results-modules", Static).content)
         assert "\x1b" not in text and "unsafe" in text and "bad�reason" in text
-        assert "COVERAGE" in text and "not reported" in text
+        assert "Coverage" in text and "not reported" in text
         assert "Check module statuses" in str(
             app.screen.query_one("#findings-heading", Static).render()
         )
@@ -187,12 +188,16 @@ def test_module_results_align_columns_and_keep_long_names() -> None:
     second = module(key="security.example", status=ModuleStatus.INCOMPLETE, analyzed=0)
     long_name = "org.example." + "long-name-" * 5
     third = module(key=long_name, status=ModuleStatus.ERROR, reason="unavailable")
-    lines = render_modules((first, second, third)).plain.splitlines()
-    one = next(line for line in lines if line.startswith("quality.example"))
-    two = next(line for line in lines if line.startswith("security.example"))
+    report = render_modules((first, second, third))
+    wide = render_text(report, width=100)
+    one = next(line for line in wide.splitlines() if "quality.example" in line)
+    two = next(line for line in wide.splitlines() if "security.example" in line)
     assert one.index("findings") == two.index("incomplete")
-    assert long_name in lines
-    assert "unavailable" in "\n".join(lines)
+    assert "Coverage and notes" in wide
+    narrow = render_text(report, width=36)
+    assert "Outcome" in narrow and "Coverage:" in narrow
+    assert "unavailable" in narrow
+    assert all(len(line) <= 36 for line in narrow.splitlines())
 
 
 async def test_findings_search_and_pagination(tmp_path: Path) -> None:
