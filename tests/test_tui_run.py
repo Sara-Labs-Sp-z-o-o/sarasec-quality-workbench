@@ -737,8 +737,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
             await pilot.pause(0.1)
         assert screen.ready
         assert screen.query_one("#run-shortcuts").region.height == 2
-        cancel_shortcut = screen.query_one("#run-key-cancel")
-        assert not cancel_shortcut.display
+        assert not screen.query("#run-key-cancel")
         screen.query_one(Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(30):
@@ -752,7 +751,8 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert monitor.display and "Running: quality.ruff" in str(monitor.render())
-        assert cancel_shortcut.display
+        await pilot.pause()
+        assert screen.query_one("#run-key-cancel").display
         assert "f" not in app.active_bindings
         await pilot.press("escape", "q")
         assert app.screen is screen and app.is_running
@@ -767,7 +767,8 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
-        assert not cancel_shortcut.display
+        await pilot.pause()
+        assert not screen.query("#run-key-cancel")
         assert screen.query_one("#run-key-results").display
         assert not monitor.display
         timeline = str(activity.render())

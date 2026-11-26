@@ -14,13 +14,14 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
+from textual.widgets import Header, Input, Label, ListItem, ListView, Static
 
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
 from sarasec.findings.redaction import redact
 from sarasec.tui.export import ExportScreen
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.tables import (
     COMPACT_TABLE_WIDTH,
     ResponsiveTable,
@@ -222,7 +223,7 @@ class HistoryScreen(Screen[None]):
                 id="history-columns",
             )
             yield ListView(id="history-list")
-        yield Footer()
+        yield ShortcutFooter()
 
     async def on_mount(self) -> None:
         await self._load_page(0)
@@ -504,7 +505,7 @@ class ComparisonScreen(Screen[None]):
                 yield Static(self._module_table(compact=True), id="compare-modules")
             else:
                 yield Static("Neither report contains check results.", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#comparison-content", VerticalScroll).focus()
@@ -647,7 +648,7 @@ class ComparisonChangesScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="comparison-changes"):
             yield Static(self._details(), id="compare-change-details")
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#comparison-changes", VerticalScroll).focus()
@@ -725,7 +726,7 @@ class FindingCountsScreen(Screen[None]):
                 id="counts-context",
             )
             yield Static(self._counts_table(compact=True), id="compare-finding-counts")
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#finding-counts-content", VerticalScroll).focus()
@@ -790,7 +791,7 @@ class ResultsScreen(Screen[None]):
                 )
                 yield Static("", id="findings-columns", markup=False)
                 yield ListView(id="findings-list")
-        yield Footer()
+        yield ShortcutFooter()
 
     def _compose_context(self) -> ComposeResult:
         verdict = self.record.verdict
@@ -1034,7 +1035,7 @@ class FindingScreen(Screen[None]):
             yield Static(
                 render_finding(self.module, self.finding), id="finding-detail", markup=False
             )
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#finding-content", VerticalScroll).focus()

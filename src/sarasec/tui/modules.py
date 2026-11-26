@@ -15,7 +15,7 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import ModalScreen, Screen
-from textual.widgets import DataTable, Footer, Header, Input, Static
+from textual.widgets import DataTable, Header, Input, Static
 
 from sarasec.config.schema import Manifest
 from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
@@ -23,6 +23,7 @@ from sarasec.core.planner import Context, PlanError, build_plan, effective_modul
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
 
 
@@ -223,7 +224,7 @@ class DiffScreen(ModalScreen[None]):
                 id="diff-text",
                 markup=False,
             )
-        yield Footer()
+        yield ShortcutFooter()
 
     def action_rollback(self) -> None:
         if not self.diff or self.rollback is None:
@@ -258,7 +259,7 @@ class DiscardScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         yield Static(f"{self.message} Y: confirm  |  N or Esc: keep editing", id="discard")
-        yield Footer()
+        yield ShortcutFooter()
 
     def action_confirm(self) -> None:
         self.dismiss(True)
@@ -351,7 +352,7 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
                 id="plugin-message",
                 markup=False,
             )
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -452,7 +453,7 @@ class ModulesScreen(Screen[None]):
                 id="module-status",
                 markup=False,
             )
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)

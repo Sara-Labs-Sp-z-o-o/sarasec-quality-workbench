@@ -11,10 +11,11 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.events import Resize
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Static
+from textual.widgets import Header, Static
 
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Plan, PlanStatus
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.tables import report_table
 
 
@@ -142,7 +143,7 @@ class PlanScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="plan-content"):
             yield Static(self.preview, id="plan-text", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#plan-content", VerticalScroll).focus()

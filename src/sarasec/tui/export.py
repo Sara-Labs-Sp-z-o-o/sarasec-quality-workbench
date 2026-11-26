@@ -14,12 +14,13 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Markdown, Select, Static
+from textual.widgets import Button, Header, Input, Label, Markdown, Select, Static
 
 from sarasec.core.text import safe_text
 from sarasec.findings.export import ExportError, ExportFormat, export
 from sarasec.findings.models import RunRecord
 from sarasec.findings.redaction import redact
+from sarasec.tui.footer import ShortcutFooter
 
 PREVIEW_LIMIT = 16_000
 
@@ -129,7 +130,7 @@ class ExportScreen(Screen[None]):
                 yield Button("Save report", id="export-save")
                 yield Button("Preview", id="export-preview")
             yield Static("", id="export-status", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -281,7 +282,7 @@ class ReportPreviewScreen(Screen[None]):
                     ),
                     id="report-preview-body",
                 )
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#report-preview-body", Static).display = not self.rendered

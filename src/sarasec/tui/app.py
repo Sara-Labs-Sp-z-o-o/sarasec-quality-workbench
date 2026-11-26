@@ -1,6 +1,7 @@
 """Keyboard-first interface backed by the shared target registry."""
 
 import sqlite3
+from functools import cached_property
 from pathlib import Path
 
 from rich.text import Text
@@ -8,7 +9,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Header, Label, ListItem, ListView, Select, Static
+from textual.widgets import Button, Header, Label, ListItem, ListView, Select, Static
 
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
@@ -16,10 +17,18 @@ from sarasec.core.planner import Context, Plan, PlanError, build_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
-from sarasec.tui.export import ExportScreen
-from sarasec.tui.findings import HistoryScreen
+from sarasec.tui.export import ExportScreen, ReportPreviewScreen
+from sarasec.tui.footer import ShortcutFooter, single_row_width
+from sarasec.tui.findings import (
+    ComparisonChangesScreen,
+    ComparisonScreen,
+    FindingCountsScreen,
+    FindingScreen,
+    HistoryScreen,
+    ResultsScreen,
+)
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
-from sarasec.tui.modules import ModulesScreen
+from sarasec.tui.modules import DiffScreen, DiscardScreen, ModulesScreen
 from sarasec.tui.plan import PlanScreen
 from sarasec.tui.run import RunScreen
 from sarasec.tui.tables import table_headings, table_row
@@ -124,6 +133,25 @@ class WorkbenchApp(App[None]):
     #run-target { margin-top: 1; }
     """
 
+    @cached_property
+    def footer_single_row_width(self) -> int:
+        screens = (
+            ComparisonChangesScreen,
+            ComparisonScreen,
+            DiffScreen,
+            DiscardScreen,
+            ExportScreen,
+            FindingCountsScreen,
+            FindingScreen,
+            HistoryScreen,
+            ModulesScreen,
+            PlanScreen,
+            ReportPreviewScreen,
+            ResultsScreen,
+            RunScreen,
+        )
+        return single_row_width(self, ((), *(screen.BINDINGS for screen in screens)))
+
     def __init__(self, target_source: TargetSource | None = None) -> None:
         super().__init__()
         self.target_source = target_source if target_source is not None else RegistryTargetSource()
@@ -159,7 +187,7 @@ class WorkbenchApp(App[None]):
                 markup=False,
             )
             yield Button("Run selected target", id="run-target", disabled=True)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         try:
