@@ -121,4 +121,7 @@ read-only `registryRead` capability. The same native boundary probe checks the
 token and repeats the filesystem and loopback tests with that capability.
 Native CI also holds a handle to a live detached descendant and checks that
 the job reaps it after normal exit, timeout, cancellation, and output overflow.
+The broker transport test passes requests over inherited standard streams. It
+checks that the host broker accepts only the granted synthetic endpoint while
+AppContainer still denies direct TCP access. [Win32 handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance)
 [Microsoft AppContainer API](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
