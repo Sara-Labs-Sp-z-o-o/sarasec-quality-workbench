@@ -56,3 +56,5 @@ def egress_is_confinable(monkeypatch: pytest.MonkeyPatch) -> None:
     from sarasec.core import planner
 
     monkeypatch.setattr(planner, "egress_support", lambda: None)
+
+# Temporary shared-fixture change to exercise the full CI fallback.
