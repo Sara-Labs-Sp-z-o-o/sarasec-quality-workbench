@@ -50,8 +50,7 @@ async def test_capture_footer(tmp_path: Path, capsys: pytest.CaptureFixture[str]
     html.write_text(
         '<meta charset="utf-8">'
         "<style>body{margin:8px;background:#1c1c1c;color:#ddd;font:15px sans-serif}"
-        "p{margin:5px 0 2px}svg{display:block;width:1238px;height:66px}</style>"
-        + panels,
+        "p{margin:5px 0 2px}svg{display:block;width:1238px;height:66px}</style>" + panels,
         encoding="utf-8",
     )
     screenshot = tmp_path / "footer.png"
