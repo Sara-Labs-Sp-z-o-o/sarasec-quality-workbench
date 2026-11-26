@@ -7,6 +7,7 @@ The TruffleHog secret scan and Trivy configuration scan also run offline.
 The `assist.llm_review` check reads saved Ollama advice receipts as advisory
 findings inside AppContainer.
 The `security.dependencies` check reads saved OSV-Scanner reports offline.
+The advisory `signals.posthog` check reads saved, sanitized snapshots offline.
 Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
 Ruff needs `ruff.exe` on the trusted search path. The secret scan needs
 `trufflehog.exe` (3.x) on that path and disables credential verification and
