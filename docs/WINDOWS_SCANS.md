@@ -41,8 +41,26 @@ dependency types make the check incomplete. The check also reports incomplete
 when the runner detects import suppression in configuration or in files
 selected or followed by mypy, or when it cannot verify which files mypy analyzed.
 
-Run other checks, including checks with explicit network grants, in an
-Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.
+## Scoped service health checks
+
+The first-party `org.sarasec.security/service_health` check can use an explicit
+network grant on Windows. It makes one `GET /health` request to the HTTP(S)
+origin of a service you operate and records its status as advisory evidence.
+The broker enforces the manifest's allowed host, environment, and budgets. A
+successful check records one completed health request. The AppContainer makes
+the request through inherited pipes while the host handles upstream HTTPS
+verification. The plugin stays off until selected in a profile with a grant.
+Use the CLI to run it from a local, manual, or scheduled context.
+
+Add the check to a profile by its full ID. Set `plugin_checks` mode to
+`advisory`, `settings.base_url` to the origin, and `settings.environment` to
+the matching declared environment. Set `execution.network` to `allowed` and
+include that environment and the endpoint's host and port in `network_tests`.
+The CLI plan shows the exact request and the grant before the check runs.
+
+Other network checks and third-party plugins require a supported POSIX sandbox.
+On Windows you can use an Ubuntu 24.04 Linux VM with unprivileged user namespaces
+and bubblewrap available.
 
 Install Git and bubblewrap using the distribution's packages. Install Python
 3.12 or newer and uv as described in the [project quick start](../README.md#getting-started).
@@ -94,8 +112,7 @@ See Microsoft's [WSL installation guide](https://learn.microsoft.com/en-us/windo
 and [per-distro configuration reference](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
 
 Native Windows execution is tracked in [issue #39](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/39).
-This issue also tracks scoped Windows network grants and broader plugin and
-scanner support.
+The supported checks and prerequisites above define the native Windows scope.
 
 The workbench resolves the input path used as a checkout or plugin package root.
 An NTFS junction supplied as the root selects its destination directory for

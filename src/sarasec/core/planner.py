@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from sarasec.bundle import BundleError
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest
-from sarasec.core.executor import egress_support
+from sarasec.core.executor import IS_WINDOWS, egress_support
 from sarasec.core.modules import (
     INTEGRATION_DEFAULTS,
     MODULES_BY_KEY,
@@ -24,6 +25,7 @@ from sarasec.findings.models import PluginProvenance
 from sarasec.plugins.compat import HOST_API
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.network_preview import network_preview
+from sarasec.plugins.windows import windows_bundle_supported
 
 if TYPE_CHECKING:
     from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
@@ -193,7 +195,13 @@ def _plugin_entry(
             return entry(
                 PlanStatus.BLOCKED_NETWORK, f"plugin requests network access; {grant}", ref
             )
-        problem = egress_support()
+        try:
+            windows_broker = IS_WINDOWS and windows_bundle_supported(
+                registered, plugin.digest, network=True
+            )
+        except BundleError as exc:
+            raise PlanError(str(exc)) from exc
+        problem = None if windows_broker else egress_support()
         if problem is not None:
             # Fail closed: without a sandbox that can restrict destinations the grant would
             # not be enforced, so the check does not run.
