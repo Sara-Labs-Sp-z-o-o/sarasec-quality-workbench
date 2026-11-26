@@ -37,6 +37,7 @@ from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
 from sarasec.policy.engine import evaluate
 from sarasec.tui.findings import ResultsScreen, render_modules, status_style
+from sarasec.tui.tables import report_table
 
 
 def _display(value: object, limit: int = 1000) -> str:
@@ -664,13 +665,21 @@ class RunScreen(Screen[None]):
             text.append("Finalizing policy and saving the report…\n", style="dim")
         else:
             text.append("Waiting for the next check…\n", style="dim")
-        if self.recent_results:
-            text.append("\nRECENT OUTCOMES\n", style="bold cyan")
-            for module in reversed(self.recent_results):
-                text.append(f"{_display(module.key, 200)}  ")
-                text.append(module.status.value, style=status_style(module.status.value))
-                text.append("\n")
-        self.query_one("#run-progress", Static).update(text)
+        progress = self.query_one("#run-progress", Static)
+        if not self.recent_results:
+            progress.update(text)
+            return
+
+        text.append("\nRECENT OUTCOMES\n", style="bold cyan")
+        table = report_table(separate_rows=False)
+        table.add_column("Check", ratio=3, overflow="fold")
+        table.add_column("Status", ratio=2, overflow="fold")
+        for module in reversed(self.recent_results):
+            table.add_row(
+                Text(_display(module.key, 200), style="bold"),
+                Text(module.status.value, style=status_style(module.status.value)),
+            )
+        progress.update(Group(text, table))
 
     def _finish(self, record: RunRecord | None, error: str | None) -> None:
         self.running = False

@@ -15,7 +15,7 @@ SaraSec is a keyboard-first workbench. A screen should make it easy to tell what
 
 ## Shared table patterns
 
-Use `sarasec.tui.tables.report_table` for full-width report tables such as Plan, Compare, Finding Counts, and Module Results. Give each column a short label. Align counts to the right, use explicit status labels, and separate rows that contain several lines of detail. Let the viewport set the width so tables fill the available space.
+Use `sarasec.tui.tables.report_table` for full-width report tables such as Plan, Compare, Finding Counts, live run outcomes, and Module Results. Give each column a short label. Align counts to the right, use explicit status labels, and separate rows that contain several lines of detail. Let the viewport set the width so tables fill the available space.
 
 Use the same table padding and heading colors inside selectable rows. Targets, History, and Findings keep their list selection and shortcuts. The Modules grid keeps its row cursor, with fewer columns and wrapped details at narrower widths. Reserve room for the list scrollbar so column headings remain aligned.
 
