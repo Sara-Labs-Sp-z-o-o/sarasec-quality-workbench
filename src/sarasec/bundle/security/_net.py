@@ -68,6 +68,7 @@ _HOP_BY_HOP = frozenset(
         "upgrade",
         "host",
         "content-length",
+        ENVIRONMENT_HEADER.lower(),
     }
 )
 _PATH = re.compile(r"/[^\s#]*")

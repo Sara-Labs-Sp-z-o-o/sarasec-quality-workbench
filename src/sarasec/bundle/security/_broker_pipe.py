@@ -79,16 +79,22 @@ class PipeClient:
 def _open_pipes(read: str, write: str) -> PipeClient:
     if sys.platform != "win32":
         raise OSError("broker handles require Windows")
+    import _winapi
     import msvcrt
 
     read_handle, write_handle = int(read), int(write)
     if min(read_handle, write_handle) <= 0 or read_handle == write_handle:
         raise ValueError("invalid broker handles")
-    for handle in (read_handle, write_handle):
-        os.set_handle_inheritable(handle, False)
+    unclaimed = {read_handle, write_handle}
+
+    def close_unclaimed() -> None:
+        for handle in unclaimed:
+            with suppress(OSError, OverflowError):
+                _winapi.CloseHandle(handle)
 
     def stream(handle: int, flags: int, mode: str) -> IO[bytes]:
-        fd = msvcrt.open_osfhandle(handle, flags | os.O_BINARY)
+        fd = msvcrt.open_osfhandle(handle, flags | os.O_BINARY | os.O_NOINHERIT)
+        unclaimed.remove(handle)  # The CRT now owns the handle.
         try:
             return os.fdopen(fd, mode)
         except BaseException:
@@ -96,6 +102,9 @@ def _open_pipes(read: str, write: str) -> PipeClient:
             raise
 
     with ExitStack() as cleanup:
+        cleanup.callback(close_unclaimed)
+        for handle in (read_handle, write_handle):
+            os.set_handle_inheritable(handle, False)
         responses = cleanup.enter_context(stream(read_handle, os.O_RDONLY, "rb"))
         requests = cleanup.enter_context(stream(write_handle, os.O_WRONLY, "wb"))
         cleanup.pop_all()
