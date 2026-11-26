@@ -38,6 +38,7 @@ import base64
 import contextlib
 import errno
 import hmac
+import http.client
 import io
 import ipaddress
 import os
@@ -50,7 +51,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Protocol, cast
 from urllib.parse import urlsplit
 
 from sarasec.core.egress_tls import EgressTLS
@@ -154,6 +155,28 @@ class _PipeExchange:
 
     def settimeout(self, seconds: float, /) -> None:
         pass  # Both sides of this exchange are already in memory.
+
+
+class _ResponseBytes(io.BytesIO):
+    def makefile(self, mode: str) -> io.BytesIO:
+        return self
+
+
+def _complete_pipe_response(data: bytes, method: str) -> bool:
+    source = _ResponseBytes(data)
+    # HTTPResponse only uses makefile on the supplied connection.
+    with http.client.HTTPResponse(cast(socket.socket, source), method=method) as response:
+        try:
+            response.begin()
+            end = source.tell()
+            if not data[:end].endswith(b"\r\n\r\n"):
+                return False
+            if response.chunked and not data.endswith(b"\r\n\r\n"):
+                return False
+            response.read()  # Checks declared lengths and chunk boundaries on bounded data.
+        except (OSError, http.client.HTTPException, ValueError):
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -516,6 +539,10 @@ class EgressBroker:
                 self._outside += 1
         self._note(f"{code}: {detail}")
 
+    def lose_pipe_response(self) -> None:
+        """The pipe closed before the client could receive the response."""
+        self._cut("broker pipe response could not be delivered")
+
     def _refuse(self, client: _Client, refusal: Refusal) -> None:
         self.reject(refusal.code, refusal.detail)
         status = {"busy": 503, "bad_request": 400}.get(refusal.code, 403)
@@ -584,7 +611,11 @@ class EgressBroker:
         length = _body_length(request)
         if len(request.leftover) > length:
             raise Refusal("protocol", "only one request is allowed in a pipe frame")
-        body = self._read_body(client, request.leftover, length)
+        try:
+            body = self._read_body(client, request.leftover, length)
+        except Refusal as refusal:
+            self._cut(refusal.detail)
+            raise
         if client.recv(1):
             raise Refusal("protocol", "only one request is allowed in a pipe frame")
         with self._upstream(target, environments) as upstream, contextlib.ExitStack() as stack:
@@ -596,14 +627,19 @@ class EgressBroker:
                 self._cut("time budget reached before sending a pipe request")
                 raise Refusal("budget", "time budget reached before sending a pipe request")
             try:
-                self._forward(upstream, client, target, request, body)
+                received_all = self._forward(upstream, client, target, request, body)
             except OSError as exc:
                 self._cut("pipe exchange failed; response or request cut short")
-                if not client.response.tell():
-                    raise UpstreamError("upstream pipe exchange failed") from exc
-            if not client.response.tell():
-                self._cut("upstream returned no HTTP response")
-                raise UpstreamError("upstream returned no HTTP response")
+                client.response.truncate(0)
+                client.response.seek(0)
+                raise UpstreamError("upstream pipe exchange failed") from exc
+            if received_all and _complete_pipe_response(client.response.getvalue(), request.method):
+                return
+            if received_all:
+                self._cut("upstream closed before sending a complete HTTP response")
+            client.response.truncate(0)
+            client.response.seek(0)
+            raise UpstreamError("upstream pipe response was cut short")
 
     def _authorize(
         self, request: _Request, *, pipe: bool = False
@@ -645,10 +681,10 @@ class EgressBroker:
         target: _Target,
         request: _Request,
         body: bytes,
-    ) -> None:
+    ) -> bool:
         upstream.sendall(_forward_head(request, target, len(body)) + body)
         self._count(len(body), 0)
-        self._relay_response(upstream, client)
+        return self._relay_response(upstream, client)
 
     def _environments(self, request: _Request) -> tuple[str, ...]:
         claimed = request.header(ENVIRONMENT_HEADER)
@@ -723,7 +759,7 @@ class EgressBroker:
             body += data
         return body
 
-    def _relay_response(self, upstream: socket.socket, client: _Client) -> None:
+    def _relay_response(self, upstream: socket.socket, client: _Client) -> bool:
         total = 0
         with selectors.DefaultSelector() as selector:
             selector.register(upstream, selectors.EVENT_READ)
@@ -732,18 +768,19 @@ class EgressBroker:
                 wait = min(IDLE_TIMEOUT_S, max(0.01, self._deadline - self._clock()))
                 if not pending and not selector.select(wait):
                     self._cut("upstream went silent; response cut short")
-                    return
+                    return False
                 data = upstream.recv(_CHUNK)
                 if not data:
-                    return
+                    return True
                 total += len(data)
                 if total > MAX_DOWNLOAD_BYTES:
                     self._cut(f"response over {MAX_DOWNLOAD_BYTES} bytes cut short")
-                    return
+                    return False
                 self._count(0, len(data))
                 client.settimeout(HEAD_TIMEOUT_S)
                 client.sendall(data)
         self._cut("time budget reached during a response; response cut short")
+        return False
 
     @contextlib.contextmanager
     def _tls_socket(

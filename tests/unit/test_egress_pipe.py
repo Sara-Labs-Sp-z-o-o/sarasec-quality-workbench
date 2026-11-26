@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import io
+import socket
 import ssl
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from api_support import serve
@@ -94,3 +96,55 @@ def test_pipe_rejects_multiple_requests_connect_and_upgrades() -> None:
             assert status(broker.exchange_pipe(message, context)) == 403
         assert not api.seen and broker.report().requests == 0
         assert broker.report().outside == 3
+
+
+def test_pipe_reports_an_expired_grant_during_a_large_upload() -> None:
+    with serve() as api:
+        now = 0.0
+        broker = EgressBroker(grant(api.authority), clock=lambda: now)
+        now = 600.0
+        body = b"x" * 70000
+        head = f"POST http://{api.authority}/health HTTP/1.1\r\nContent-Length: {len(body)}\r\n\r\n"
+        reply = broker.exchange_pipe(head.encode() + body, ssl.create_default_context())
+        assert status(reply) == 403 and broker.report().truncated == 1
+        assert not api.seen
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"",
+        b"HTTP/1.1 200 OK\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nx",
+    ],
+)
+def test_pipe_replaces_an_incomplete_upstream_response(response: bytes) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor() as pool:
+        listener.settimeout(8)
+        authority = f"127.0.0.1:{listener.getsockname()[1]}"
+
+        def respond() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.settimeout(5)
+                assert connection.recv(1024)
+                connection.sendall(response)
+
+        worker = pool.submit(respond)
+        broker = EgressBroker(grant(authority))
+        reply = broker.exchange_pipe(request(authority), ssl.create_default_context())
+        worker.result(timeout=10)
+        assert status(reply) == 502
+        assert broker.report().requests == 1 and broker.report().truncated == 1
+
+
+def test_broken_response_pipe_is_reported_as_lost_data() -> None:
+    with serve() as api:
+        broker = EgressBroker(grant(api.authority))
+        output = io.BytesIO()
+        output.close()
+        pipes = BrokerPipes(io.BytesIO(frame(request(api.authority))), output)
+        assert not relay_pipe_request(pipes, broker, ssl.create_default_context())
+        assert broker.report().requests == 1 and broker.report().truncated == 1
+        assert broker.report().outside == 0

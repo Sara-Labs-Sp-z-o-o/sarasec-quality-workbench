@@ -50,11 +50,15 @@ def relay_pipe_request(
         if len(request) != length:
             broker.reject("protocol", "broker pipe request ended inside a frame")
             return False
-        response = broker.exchange_pipe(request, upstream_tls)
+    except (OSError, ValueError):
+        broker.reject("protocol", "broker pipe request could not be read")
+        return False
+    response = broker.exchange_pipe(request, upstream_tls)
+    try:
         _write(pipes.responses, len(response).to_bytes(_LENGTH_BYTES, "big"))
         _write(pipes.responses, response)
         pipes.responses.flush()
-    except OSError:
-        broker.reject("protocol", "broker pipe I/O failed")
+    except (OSError, ValueError):
+        broker.lose_pipe_response()
         return False
     return True
