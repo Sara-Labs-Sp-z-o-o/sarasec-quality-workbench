@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import importlib
 import json
 import os
@@ -149,66 +148,31 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
 
 
 def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -> None:
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    package = tmp_path / "package"
-    package.mkdir()
-    script = Path("broker_probe.py")
-    (package / script).write_text(
-        r"""
-import base64
-import os
-import socket
-import sys
-
-allowed = os.environ["PROBE_ALLOWED"]
-denied = os.environ["PROBE_DENIED"]
-for authority, expected in ((allowed, b"200"), (denied, b"403")):
-    request = f"GET http://{authority}/health HTTP/1.1\r\nHost: {authority}\r\n\r\n"
-    print(base64.b64encode(request.encode("ascii")).decode("ascii"), flush=True)
-    assert sys.stdin.buffer.readline(8).strip() == expected
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
-    connection.settimeout(3)
-    port = int(allowed.rsplit(":", 1)[1])
-    try:
-        connection.connect(("127.0.0.1", port))
-    except OSError as error:
-        assert error.winerror == 10013, error
-    else:
-        raise AssertionError("direct TCP was allowed")
-""",
-        encoding="utf-8",
-    )
+    probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
+    if not probe_source:
+        pytest.skip("compile the Win32 probe and set SARASEC_WINDOWS_PROBE")
 
     with (
         serve() as allowed,
         serve() as denied,
         disposable_profile() as profile,
+        _registry_read_capability() as (_, capability),
         ThreadPoolExecutor(max_workers=1) as worker,
         ExitStack() as stack,
     ):
         broker = EgressBroker(grant(allowed.authority))
         stack.callback(broker.close)
-        staged, argv = winstage.stage_bundle_check(
-            checkout,
-            WindowsBundleCheck(package, script, "broker_probe"),
-            None,
-            tmp_path / "inputs",
-            profile,
-            lambda: None,
-        )
+        staged = tmp_path / "inputs"
+        staged.mkdir()
+        seal_inputs(staged, profile)
+        executable = Path(shutil.copy2(probe_source, staged / "probe.exe"))
+        argv = [str(executable), "--broker", allowed.authority, denied.authority, capability]
         env = executor.build_env(
-            executor.CommandSpec((sys.executable,), checkout),
+            executor.CommandSpec(tuple(argv), staged),
             executor.CommandPolicy(frozenset()),
             profile.workspace,
         )
-        env.update(
-            LOCALAPPDATA=os.environ["LOCALAPPDATA"],
-            PATH=str(Path(argv[0]).parent),
-            PROBE_ALLOWED=allowed.authority,
-            PROBE_DENIED=denied.authority,
-        )
+        env.update(LOCALAPPDATA=os.environ["LOCALAPPDATA"], PATH=str(staged))
         job = JobObject()
         stack.callback(job.close)
         process = job.start(
@@ -226,9 +190,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
         def exchange() -> list[int]:
             replies = []
             for _ in range(2):
-                line = process.stdout.readline(513)
-                assert line.endswith(b"\n") and len(line) <= 512
-                reply = status(talk(broker, base64.b64decode(line.strip(), validate=True)))
+                request = b"".join(process.stdout.readline(513) for _ in range(3))
+                assert request.endswith(b"\r\n\r\n") and len(request) <= 512
+                reply = status(talk(broker, request))
                 stdin.write(f"{reply}\n".encode("ascii"))
                 replies.append(reply)
             return replies
