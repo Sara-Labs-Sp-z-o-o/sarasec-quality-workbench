@@ -38,6 +38,7 @@ import base64
 import contextlib
 import errno
 import hmac
+import io
 import ipaddress
 import os
 import re
@@ -49,6 +50,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
+from typing import Protocol
 from urllib.parse import urlsplit
 
 from sarasec.core.egress_tls import EgressTLS
@@ -63,6 +65,7 @@ ENVIRONMENTS = ("isolated_test", "staging")
 MAX_HEAD_BYTES = 16 * 1024
 MAX_UPLOAD_BYTES = 1024 * 1024
 MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
+MAX_PIPE_REQUEST_BYTES = MAX_HEAD_BYTES + 4 + MAX_UPLOAD_BYTES
 HEAD_TIMEOUT_S = 10.0
 CONNECT_TIMEOUT_S = 10.0
 IDLE_TIMEOUT_S = 30.0
@@ -128,6 +131,29 @@ class Unauthorized(Exception):
 
 class _Idle(Exception):
     """A connection that closed before sending anything; there is nothing to answer or count."""
+
+
+class _Client(Protocol):
+    def recv(self, size: int, /) -> bytes: ...
+    def sendall(self, data: bytes, /) -> None: ...
+    def settimeout(self, seconds: float, /) -> None: ...
+
+
+class _PipeExchange:
+    """An already bounded HTTP exchange received on a private pipe."""
+
+    def __init__(self, request: bytes) -> None:
+        self.request = io.BytesIO(request)
+        self.response = io.BytesIO()
+
+    def recv(self, size: int, /) -> bytes:
+        return self.request.read(size)
+
+    def sendall(self, data: bytes, /) -> None:
+        self.response.write(data)
+
+    def settimeout(self, seconds: float, /) -> None:
+        pass  # Both sides of this exchange are already in memory.
 
 
 @dataclass(frozen=True)
@@ -239,7 +265,7 @@ class _Request:
         return values[0] if values else None
 
 
-def _read_request(client: socket.socket, timeout: float = HEAD_TIMEOUT_S) -> _Request:
+def _read_request(client: _Client, timeout: float = HEAD_TIMEOUT_S) -> _Request:
     buffer = b""
     deadline = time.monotonic() + timeout
     while b"\r\n\r\n" not in buffer:
@@ -287,15 +313,20 @@ class _Target:
     port: int
     tunnel: bool
     origin: str  # request target for the upstream; empty for a tunnel
+    secure: bool = False  # direct upstream TLS for an inherited pipe request
 
 
-def _parse_target(request: _Request) -> _Target:
+def _parse_target(request: _Request, *, pipe: bool = False) -> _Target:
+    if pipe and (request.method.upper() == "CONNECT" or request.header("upgrade") is not None):
+        raise Refusal("protocol", "pipe requests do not support tunnels or upgrades")
     if request.method == "CONNECT":
         match = _AUTHORITY.fullmatch(request.target)
         if match is None or not 0 < int(match.group(2)) < 65536:
             raise Refusal("bad_request", "CONNECT needs a host:port target")
         return _Target(match.group(1).lower(), int(match.group(2)), True, "")
-    if not request.target.lower().startswith("http://"):
+    url = request.target.lower()
+    secure = pipe and url.startswith("https://")
+    if not secure and not url.startswith("http://"):
         raise Refusal(
             "bad_request", "send plain HTTP as an absolute http:// URL and use CONNECT for TLS"
         )
@@ -310,11 +341,13 @@ def _parse_target(request: _Request) -> _Target:
     if port == 0:
         raise Refusal("bad_request", "target names port 0")
     origin = (parts.path or "/") + (f"?{parts.query}" if "?" in request.target else "")
-    return _Target(host.lower(), 80 if port is None else port, False, origin)
+    default_port = 443 if secure else 80
+    return _Target(host.lower(), default_port if port is None else port, False, origin, secure)
 
 
 def _forward_head(request: _Request, target: _Target, length: int) -> bytes:
-    authority = target.host if target.port == 80 else f"{target.host}:{target.port}"
+    default_port = 443 if target.secure else 80
+    authority = target.host if target.port == default_port else f"{target.host}:{target.port}"
     lines = [f"{request.method} {target.origin} HTTP/1.1", f"Host: {authority}"]
     for name, value in request.headers:
         if name in _HOP_BY_HOP or name in ("content-length", "transfer-encoding"):
@@ -443,8 +476,23 @@ class EgressBroker:
         except UpstreamError:
             return  # the run has ended; _track closed the connection
         try:
+            self._handle(client, lambda: self._serve(client))
+        finally:
+            self._untrack(client)
+            client.close()
+
+    def exchange_pipe(self, request: bytes, upstream_tls: ssl.SSLContext) -> bytes:
+        """Handle one complete HTTP request from a private inherited pipe."""
+        if not upstream_tls.check_hostname or upstream_tls.verify_mode != ssl.CERT_REQUIRED:
+            raise ValueError("the broker pipe requires verified upstream TLS")
+        client = _PipeExchange(request)
+        self._handle(client, lambda: self._serve_pipe(client, len(request), upstream_tls))
+        return client.response.getvalue()
+
+    def _handle(self, client: _Client, exchange: Callable[[], None]) -> None:
+        try:
             try:
-                self._serve(client)
+                exchange()
             except _Idle:
                 pass
             except Unauthorized:
@@ -459,9 +507,6 @@ class EgressBroker:
             self._cut(f"internal error: {type(exc).__name__}")
             with contextlib.suppress(OSError):
                 self._reply(client, 502, "upstream: internal error", marker="unreachable")
-        finally:
-            self._untrack(client)
-            client.close()
 
     def reject(self, code: str, detail: str) -> None:
         """Count a connection that was dropped before it could be served."""
@@ -471,7 +516,7 @@ class EgressBroker:
                 self._outside += 1
         self._note(f"{code}: {detail}")
 
-    def _refuse(self, client: socket.socket, refusal: Refusal) -> None:
+    def _refuse(self, client: _Client, refusal: Refusal) -> None:
         self.reject(refusal.code, refusal.detail)
         status = {"busy": 503, "bad_request": 400}.get(refusal.code, 403)
         self._reply(client, status, f"{refusal.code}: {refusal.detail}", marker="refused")
@@ -500,7 +545,7 @@ class EgressBroker:
 
     def _reply(
         self,
-        client: socket.socket,
+        client: _Client,
         status: int,
         reason: str,
         *,
@@ -522,14 +567,58 @@ class EgressBroker:
 
     def _serve(self, client: socket.socket) -> None:
         request = _read_request(client)
+        target, environments = self._authorize(request)
+        length = 0 if target.tunnel else _body_length(request)
+        with self._upstream(target, environments) as upstream:
+            if target.tunnel:
+                self._https(client, upstream, target, request)
+            else:
+                body = self._read_body(client, request.leftover, length)
+                self._forward(upstream, client, target, request, body)
+
+    def _serve_pipe(self, client: _PipeExchange, size: int, upstream_tls: ssl.SSLContext) -> None:
+        if not 0 < size <= MAX_PIPE_REQUEST_BYTES:
+            raise Refusal("limit", "invalid pipe request size")
+        request = _read_request(client)
+        target, environments = self._authorize(request, pipe=True)
+        length = _body_length(request)
+        if len(request.leftover) > length:
+            raise Refusal("protocol", "only one request is allowed in a pipe frame")
+        body = self._read_body(client, request.leftover, length)
+        if client.recv(1):
+            raise Refusal("protocol", "only one request is allowed in a pipe frame")
+        with self._upstream(target, environments) as upstream, contextlib.ExitStack() as stack:
+            if target.secure:
+                upstream = stack.enter_context(
+                    self._verified_upstream(upstream, upstream_tls, target)
+                )
+            if self._run_over():
+                self._cut("time budget reached before sending a pipe request")
+                raise Refusal("budget", "time budget reached before sending a pipe request")
+            try:
+                self._forward(upstream, client, target, request, body)
+            except OSError as exc:
+                self._cut("pipe exchange failed; response or request cut short")
+                if not client.response.tell():
+                    raise UpstreamError("upstream pipe exchange failed") from exc
+            if not client.response.tell():
+                self._cut("upstream returned no HTTP response")
+                raise UpstreamError("upstream returned no HTTP response")
+
+    def _authorize(
+        self, request: _Request, *, pipe: bool = False
+    ) -> tuple[_Target, tuple[str, ...]]:
         self._authenticate(request)
-        target = _parse_target(request)
+        target = _parse_target(request, pipe=pipe)
         environments = self._environments(request)
         if not is_listed(target.host, target.port, self.grant.hosts):
             raise Refusal("not_listed", f"{target.host}:{target.port} is not in allowed_hosts")
         if target.tunnel and (self.tls is None or target.host not in self.tls.contexts):
             raise Refusal("protocol", "HTTPS requires host TLS inspection")
-        length = 0 if target.tunnel else _body_length(request)
+        return target, environments
+
+    @contextlib.contextmanager
+    def _upstream(self, target: _Target, environments: tuple[str, ...]) -> Iterator[socket.socket]:
         self._admit()
         if not self._gate.acquire(timeout=HEAD_TIMEOUT_S):
             raise Refusal("busy", "too many concurrent connections")
@@ -542,18 +631,24 @@ class EgressBroker:
                 raise
             self._track_upstream(upstream)
             try:
-                if target.tunnel:
-                    self._https(client, upstream, target, request)
-                else:
-                    body = self._read_body(client, request.leftover, length)
-                    upstream.sendall(_forward_head(request, target, length) + body)
-                    self._count(len(body), 0)
-                    self._relay_response(upstream, client)
+                yield upstream
             finally:
                 self._untrack(upstream)
                 upstream.close()
         finally:
             self._gate.release()
+
+    def _forward(
+        self,
+        upstream: socket.socket,
+        client: _Client,
+        target: _Target,
+        request: _Request,
+        body: bytes,
+    ) -> None:
+        upstream.sendall(_forward_head(request, target, len(body)) + body)
+        self._count(len(body), 0)
+        self._relay_response(upstream, client)
 
     def _environments(self, request: _Request) -> tuple[str, ...]:
         claimed = request.header(ENVIRONMENT_HEADER)
@@ -613,7 +708,7 @@ class EgressBroker:
             raise
         return sock
 
-    def _read_body(self, client: socket.socket, leftover: bytes, length: int) -> bytes:
+    def _read_body(self, client: _Client, leftover: bytes, length: int) -> bytes:
         body = leftover[:length]
         while len(body) < length:
             if self._run_over():
@@ -628,7 +723,7 @@ class EgressBroker:
             body += data
         return body
 
-    def _relay_response(self, upstream: socket.socket, client: socket.socket) -> None:
+    def _relay_response(self, upstream: socket.socket, client: _Client) -> None:
         total = 0
         with selectors.DefaultSelector() as selector:
             selector.register(upstream, selectors.EVENT_READ)
@@ -688,6 +783,19 @@ class EgressBroker:
             self._untrack(secured)
             secured.close()
 
+    @contextlib.contextmanager
+    def _verified_upstream(
+        self, upstream: socket.socket, context: ssl.SSLContext, target: _Target
+    ) -> Iterator[ssl.SSLSocket]:
+        with contextlib.ExitStack() as stack:
+            try:
+                remote = stack.enter_context(self._tls_socket(upstream, context, target.host))
+            except OSError as exc:
+                if not is_listed(target.host, target.port, self.grant.unreachable_hosts):
+                    self._lost_target("upstream TLS verification or handshake failed")
+                raise UpstreamError("upstream TLS verification or handshake failed") from exc
+            yield remote
+
     def _https(
         self, client: socket.socket, upstream: socket.socket, target: _Target, outer: _Request
     ) -> None:
@@ -696,14 +804,9 @@ class EgressBroker:
         if outer.leftover:
             raise Refusal("protocol", "send TLS only after the CONNECT response")
         with contextlib.ExitStack() as stack:
-            try:
-                remote = stack.enter_context(
-                    self._tls_socket(upstream, self.tls.upstream, target.host)
-                )
-            except OSError as exc:
-                if not is_listed(target.host, target.port, self.grant.unreachable_hosts):
-                    self._lost_target("upstream TLS verification or handshake failed")
-                raise UpstreamError("upstream TLS verification or handshake failed") from exc
+            remote = stack.enter_context(
+                self._verified_upstream(upstream, self.tls.upstream, target)
+            )
             client.settimeout(HEAD_TIMEOUT_S)
             client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             try:
@@ -724,9 +827,7 @@ class EgressBroker:
                 body = self._read_body(local, request.leftover, length)
                 if self._run_over():
                     raise Refusal("budget", "time budget reached before HTTPS request")
-                remote.sendall(_forward_head(request, origin, length) + body)
-                self._count(len(body), 0)
-                self._relay_response(remote, local)
+                self._forward(remote, local, origin, request, body)
             except _Idle:
                 self._cut("HTTPS closed before sending a request")
             except Refusal as refusal:
