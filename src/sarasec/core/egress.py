@@ -168,13 +168,18 @@ def _complete_pipe_response(data: bytes, method: str) -> bool:
     with http.client.HTTPResponse(cast(socket.socket, source), method=method) as response:
         try:
             response.begin()
+            if 100 <= response.status < 200:
+                return False  # The pipe must return one complete final response.
             end = source.tell()
             if not data[:end].endswith(b"\r\n\r\n"):
                 return False
+            encodings = response.headers.get_all("Transfer-Encoding", [])
+            if encodings and [value.strip().lower() for value in encodings] != ["chunked"]:
+                return False  # HTTPResponse only checks chunk boundaries for plain chunked framing.
             if response.chunked and not data.endswith(b"\r\n\r\n"):
                 return False
             response.read()  # Checks declared lengths and chunk boundaries on bounded data.
-        except (OSError, http.client.HTTPException, ValueError):
+        except (OSError, http.client.HTTPException, ValueError, OverflowError):
             return False
     return True
 

@@ -117,6 +117,9 @@ def test_pipe_reports_an_expired_grant_during_a_large_upload() -> None:
         b"HTTP/1.1 200 OK\r\n",
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx",
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nx",
+        b"HTTP/1.1 103 Early Hints\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nx",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 123456789012345678901234567890\r\n\r\n",
     ],
 )
 def test_pipe_replaces_an_incomplete_upstream_response(response: bytes) -> None:
