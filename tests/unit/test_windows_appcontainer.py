@@ -28,6 +28,7 @@ from sarasec.bundle import BUNDLE_DIR
 from sarasec.core import executor, winjob, winstage
 from sarasec.core.egress import EgressBroker
 from sarasec.core.egress_pipe import PipeEgressServer, relay_pipe_request
+from sarasec.core.planner import Context
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
 from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject, WindowsProcess
 from sarasec.core.winstage import WindowsBundleCheck, seal_inputs
@@ -434,8 +435,9 @@ def test_appcontainer_refuses_a_bundled_check_outside_the_windows_allowlist(tmp_
         run_key(
             tmp_path,
             checkout,
-            "quality.test_integrity",
+            "quality.mutation_smoke",
             sandbox=True,
+            context=Context.MANUAL,
             search_path=str(tmp_path / "tools"),
         )
     )

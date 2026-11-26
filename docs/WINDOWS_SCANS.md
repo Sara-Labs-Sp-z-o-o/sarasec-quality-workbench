@@ -1,9 +1,9 @@
 # Scanning from a Windows workstation
 
 Native Windows supports the default bundle's offline Ruff, mypy, complexity,
-duplication, and architecture checks. It also supports the TypeScript, ESLint,
-JUnit, and coverage report readers. The TruffleHog secret scan and Trivy
-configuration scan also run offline.
+duplication, architecture, and test integrity checks. It also supports the
+TypeScript, ESLint, JUnit, coverage, and performance-budget report readers.
+The TruffleHog secret scan and Trivy configuration scan also run offline.
 The `assist.llm_review` check reads saved Ollama advice receipts as advisory
 findings inside AppContainer.
 Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).

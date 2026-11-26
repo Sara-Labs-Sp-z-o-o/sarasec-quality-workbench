@@ -63,7 +63,9 @@ _WINDOWS_BUNDLE_CHECKS = {
             "duplication",
             "eslint",
             "mypy",
+            "performance_budget",
             "ruff",
+            "test_integrity",
             "tests",
             "typescript",
         }
