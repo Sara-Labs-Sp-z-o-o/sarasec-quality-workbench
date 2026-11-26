@@ -34,6 +34,7 @@ from sarasec.core.egress import (
     EgressReport,
     EgressServer,
 )
+from sarasec.core.egress_pipe import PipeEgressServer
 from sarasec.core.egress_tls import CA_VARIABLES, EgressTLS
 from sarasec.core.netgrant import NetworkGrant
 from sarasec.core.winappcontainer import AppContainer, disposable_profile
@@ -598,13 +599,18 @@ def run_command(
             raise ExecError("workspace must be outside the target checkout")
         pass_fds: tuple[int, ...] = ()
         server: EgressServer | None = None
+        pipe_server: PipeEgressServer | None = None
         ports: tuple[int, ...] | None = None
         extra_env: dict[str, str] = {}
-        if spec.egress is not None:
-            if not policy.sandbox:
-                raise ExecError(
-                    "network access is granted only to commands that run in the sandbox"
-                )
+        if spec.egress is not None and not policy.sandbox:
+            raise ExecError("network access is granted only to commands that run in the sandbox")
+        if spec.egress is not None and bundle is not None:
+            try:
+                pipe_server = PipeEgressServer(spec.egress)
+            except (OSError, ValueError) as exc:
+                raise ExecError(f"cannot prepare the Windows egress broker: {exc}") from exc
+            stack.callback(pipe_server.close)
+        elif spec.egress is not None:
             problem = egress_support()
             if problem is not None:
                 raise ExecError(f"cannot confine network access ({problem}); refusing to run it")
@@ -698,7 +704,7 @@ def run_command(
         job: JobObject | None = None
         try:
             if sys.platform == "win32":
-                job = JobObject()
+                job = JobObject(pipe_server)
                 stack.callback(job.close)
                 proc = job.start(
                     argv,
@@ -766,6 +772,7 @@ def run_command(
             t.start()
 
         status = ExecStatus.COMPLETED
+        pipe_report = None
         deadline = start + spec.timeout_s
         try:
             while not watch.exited():
@@ -795,6 +802,8 @@ def run_command(
                 _kill_stragglers(watch)
             with contextlib.suppress(Exception):
                 proc.wait(timeout=KILL_GRACE_S)
+            if pipe_server is not None:
+                pipe_report = pipe_server.close()
             for t in threads:
                 t.join(timeout=KILL_GRACE_S)
             for stream in (proc.stdout, proc.stderr):
@@ -812,7 +821,7 @@ def run_command(
             time.monotonic() - start,
             truncated,
             watch.failed,
-            server.close() if server is not None else None,
+            server.close() if server is not None else pipe_report,
         )
 
 
