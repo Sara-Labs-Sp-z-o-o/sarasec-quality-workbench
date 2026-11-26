@@ -8,6 +8,8 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 
 > **Status: early development.** The CLI and terminal interface can register targets, preview plans and start local runs. First-party quality and security bundles, baseline comparison, policy evaluation and a GitHub Actions example are available. Coverage is limited and depends on configuration, tools and inputs; SaraSec is not a complete security solution.
 
+![SaraSec terminal dashboard with the demo-app target selected and the standard profile ready for plan preview or a run](docs/assets/screenshots/01-targets.png)
+
 ## What works today
 
 - Validate a target manifest and register it locally.
@@ -41,6 +43,8 @@ In the TUI, select the target with the arrow keys and Enter. Press `R` or choose
 For TUI runs, the head revision is declared metadata. The report also records the observed Git HEAD and whether Git reported tracked or untracked changes before and after the run. Ignored files are not included, and these observations cannot prove that the tree stayed unchanged during a run. A newly recorded baseline with a dirty or unverifiable checkout cannot be used for revision-based comparison. Older reports do not contain these observations.
 
 For a visual walkthrough with an isolated, synthetic finding and no scanner execution, run `uv run python examples/demo_tui_findings.py`. Select the demo target, press `H`, then Enter to open the saved synthetic run. Press `E` on Results or Finding Detail to export the whole run as Markdown, an agent brief, a JSON record, SARIF or a CI summary. In Export, use Up/Down or Tab to move between controls. Enter opens the format menu, advances from the destination field, or activates the focused button. Choose **Preview** to read the selected format before saving. Escape returns to the export form with your selections intact. Choose a new file or an existing folder for the suggested filename. Export refuses a symbolic link or junction entered as the destination and uses normal filesystem resolution for parent folders. Ctrl+Q waits for an active export operation to finish before quitting. The brief contains blocking findings and incomplete checks from the stored verdict. Older runs without a verdict can export the full JSON record. Add `--history-pages` to seed enough synthetic runs to try history pagination.
+
+To try the History comparison, run `uv run --locked python examples/demo_tui_findings.py --compare`. Open History with `H`, move to the earlier run, press `B` to set it as the reference, then select the other run and press `C`. Press `D` for recorded scanner and configuration changes, or `F` for the breakdown of stored findings by severity and recorded baseline relation. Press `R` for the reference results or Enter for the selected results. The comparison shows what each report recorded. Differences in counts do not classify findings or change either verdict.
 
 To register the optional first-party bundles, run:
 

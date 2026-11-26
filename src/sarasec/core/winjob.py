@@ -12,6 +12,7 @@ from typing import IO, Protocol
 class WindowsProcess(Protocol):
     pid: int
     returncode: int | None
+    stdin: IO[bytes] | None
     stdout: IO[bytes]
     stderr: IO[bytes]
 
@@ -204,6 +205,7 @@ if sys.platform == "win32":
             self,
             argv: Sequence[str],
             info: _ProcessInformation,
+            stdin: IO[bytes] | None,
             stdout: IO[bytes],
             stderr: IO[bytes],
         ) -> None:
@@ -211,6 +213,7 @@ if sys.platform == "win32":
             self._handle = info.hProcess
             self.pid: int = info.dwProcessId
             self.returncode: int | None = None
+            self.stdin = stdin
             self.stdout = stdout
             self.stderr = stderr
 
@@ -235,16 +238,21 @@ if sys.platform == "win32":
                 self.returncode = code.value
             return self.returncode
 
-    def _pipe(parent: ExitStack, child: ExitStack) -> tuple[IO[bytes], int]:
+    def _pipe(
+        parent: ExitStack, child: ExitStack, *, to_child: bool = False
+    ) -> tuple[IO[bytes], int]:
         read_fd, write_fd = os.pipe()
-        child.callback(os.close, write_fd)
+        parent_fd, child_fd = (write_fd, read_fd) if to_child else (read_fd, write_fd)
+        child.callback(os.close, child_fd)
         try:
-            stream = os.fdopen(read_fd, "rb")
+            stream = (
+                os.fdopen(parent_fd, "wb", buffering=0) if to_child else os.fdopen(parent_fd, "rb")
+            )
         except BaseException:
-            os.close(read_fd)
+            os.close(parent_fd)
             raise
         parent.enter_context(stream)
-        return stream, msvcrt.get_osfhandle(write_fd)
+        return stream, msvcrt.get_osfhandle(child_fd)
 
     def _compare_environment_names(left: str, right: str) -> int:
         result = int(_k32.CompareStringOrdinal(left, -1, right, -1, True))
@@ -296,6 +304,7 @@ if sys.platform == "win32":
             *,
             appcontainer_sid: int | None = None,
             _registry_read: bool = False,
+            pipe_stdin: bool = False,
         ) -> WindowsProcess:
             if self._handle is None:
                 raise OSError("Windows job is closed")
@@ -307,8 +316,12 @@ if sys.platform == "win32":
                 )
                 stdout, write_out = _pipe(stack, child)
                 stderr, write_err = _pipe(stack, child)
-                stdin = child.enter_context(open(os.devnull, "rb"))
-                read_in = msvcrt.get_osfhandle(stdin.fileno())
+                stdin = None
+                if pipe_stdin:
+                    stdin, read_in = _pipe(stack, child, to_child=True)
+                else:
+                    null_input = child.enter_context(open(os.devnull, "rb"))
+                    read_in = msvcrt.get_osfhandle(null_input.fileno())
                 handles = (wintypes.HANDLE * 3)(read_in, write_out, write_err)
                 jobs = (wintypes.HANDLE * 1)(self._handle)
                 # An LPAC opts out of broad All Application Packages rights.
@@ -415,7 +428,7 @@ if sys.platform == "win32":
                     ),
                     "CreateProcessW in Windows job",
                 )
-                return _Process(argv, info, stdout, stderr)
+                return _Process(argv, info, stdin, stdout, stderr)
 
         def close(self) -> None:
             if self._handle is not None:
@@ -436,6 +449,7 @@ else:
             *,
             appcontainer_sid: int | None = None,
             _registry_read: bool = False,
+            pipe_stdin: bool = False,
         ) -> WindowsProcess:
             raise NotImplementedError
 
