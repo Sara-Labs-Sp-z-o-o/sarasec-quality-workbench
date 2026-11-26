@@ -437,10 +437,7 @@ class ModulesScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="modules-content"):
-            help_text = (
-                "Session preview only — no changes saved; CI policy unaffected. "
-                "Enter: plugin details/settings; no scans can be launched."
-            )
+            help_text = "Session preview only · Changes are unsaved and CI policy is unaffected."
             if self.invalid_plugins:
                 invalid = "; ".join(self.invalid_plugins)
                 safe = "".join(c if c.isprintable() else "�" for c in invalid)

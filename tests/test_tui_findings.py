@@ -422,14 +422,14 @@ async def click_footer_key(
     pilot: Any, screen: Any, key: str, action_finished: Callable[[], bool]
 ) -> None:
     """Click the key after the recomposed footer has a mouse target."""
-    from textual.widgets._footer import FooterKey
+    from sarasec.tui.footer import ShortcutKey
 
     for _ in range(100):
         # A replacement key can handle the event even when Pilot reports a miss.
         if action_finished():
             return
-        for widget in screen.query(FooterKey):
-            if widget.key == key and widget.region.area and await pilot.click(widget):
+        for widget in screen.query(ShortcutKey):
+            if widget.active.binding.key == key and widget.region.area and await pilot.click(widget):
                 return
         await pilot.pause(0.05)
     raise AssertionError(f"the footer never accepted a click on {key}")
