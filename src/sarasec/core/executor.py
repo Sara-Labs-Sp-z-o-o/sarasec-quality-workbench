@@ -288,8 +288,7 @@ def sandbox_wrapper(
 
     macOS uses sandbox-exec. Linux uses bubblewrap with a read-only view of the whole
     filesystem, a writable private workspace and an empty network namespace, which has its own
-    loopback. Windows has no supported mechanism yet, so confined execution is refused there
-    instead of silently unenforced.
+    loopback. The Windows AppContainer launcher is handled separately in run_command.
     """
     ws = str(workspace.resolve())
     if sys.platform == "darwin" and Path(_DARWIN_SANDBOX).exists():

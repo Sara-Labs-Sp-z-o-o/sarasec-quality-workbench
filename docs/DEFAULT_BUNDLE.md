@@ -7,7 +7,7 @@ Each check takes over an existing built-in module key through a registered alias
 | Check | Alias | Evidence | Coverage reported |
 |---|---|---|---|
 | `org.sarasec.quality/ruff` | `quality.ruff` | Runs Ruff from the host `PATH` with the target's own configuration | Files Ruff would check (`--show-files`) |
-| `org.sarasec.quality/mypy` | `quality.mypy` | Runs mypy from the host `PATH` with the target's own configuration | Source files mypy reports as checked |
+| `org.sarasec.quality/mypy` | `quality.mypy` | Runs mypy with the target's own configuration | Source files mypy reports as checked |
 | `org.sarasec.quality/typescript` | `quality.typescript` | Ingests `tsc --noEmit --pretty false --listFiles` output | Project source files in the listing |
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
 | `org.sarasec.quality/tests` | `quality.tests` | Ingests JUnit XML (pytest `--junitxml`, Vitest, Playwright and others) | Tests that actually ran |
@@ -150,7 +150,7 @@ A budget is `<metric> <= <number>` or `<metric> >= <number>`. The metric is a Li
 
 ## Producing the inputs
 
-Ruff and mypy (quality) and TruffleHog, Semgrep and Trivy (security) must be on the `PATH` of the process running `sarasec`. Their results depend on the environment they run in: mypy sees only the packages installed next to it, so imports from the target's own dependencies are reported (`import-not-found`) rather than hidden unless they are installed there.
+On macOS and Linux, put Ruff, mypy, TruffleHog, Semgrep and Trivy on the `PATH` of the process running `sarasec`. Mypy resolves imports against its installed environment. On Windows, put the supported scanner executables on the trusted search path and install mypy in SaraSec's Python environment. Windows stages mypy and resolves imports from the checkout and its staged type information. See the [Windows guide](WINDOWS_SCANS.md) for the exact prerequisites.
 
 The report-based checks read files the target's own CI already produced. Run the commands from the repository root so that relative paths match the checkout:
 
@@ -315,7 +315,7 @@ Every module result records the plugin ID, version, package digest, check ID, ef
 
 ## Safety and data flow
 
-Checks run through the host's bounded runner: the target checkout is the working directory and is not writable, the network is denied (except for the two dynamic checks, and only to the destinations of the grant described in [Dynamic API checks](#dynamic-api-checks), through the host's broker), the environment is scrubbed and time and output limits apply. They are written against the standard library only, so the bundle adds no dependencies; Schemathesis is a tool on the host `PATH` like the others. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
+The host's bounded runner uses the read-only target checkout as its working directory on POSIX and a read-only staged copy on Windows. Checks run offline by default. On supported platforms, explicit [network grants](#dynamic-api-checks) allow access only through the host's broker. The runner scrubs the environment and enforces time and output limits. They are written against the standard library only, so the bundle adds no dependencies; Schemathesis is a tool on the host `PATH` like the others. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
 
 The [plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11) describes the sandbox limits. On POSIX, the sandbox restricts writes and network access while retaining the host user's read access. On Windows, supported checks run against a read-only staged checkout in AppContainer. See the [Windows guide](WINDOWS_SCANS.md) for the supported checks and prerequisites.
 
@@ -325,7 +325,7 @@ The [plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11)
 - Paths in reports from another machine are mapped onto the checkout by stripping the checkout prefix or by the longest matching suffix that is a real file. A path that cannot be placed is not invented: coverage still counts it, and other findings point at the report instead.
 - Coverage is line coverage. Branch coverage and changed-line coverage are not evaluated. Findings are compared with a baseline by the policy, but coverage is not gated on its change. Coverage never shows that tests are meaningful.
 - Flaky detection recognizes duplicate results within one report and the retry markers some runners write. It cannot see retries a runner does not report.
-- Ruff's and mypy's version constraints are not enforced by the host, and mypy runs in the host's Python environment.
+- The host does not enforce Ruff's or mypy's version constraints. Windows mypy uses its staged environment, so unresolved dependency types can make the check incomplete.
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.
 - The structure checks read source text and syntax only. They do not resolve package aliases, dynamic imports or generated code, cannot see behaviour, and Python is the only language measured for complexity and mutation. Heuristics (no assertion, equivalent mutants, near-copies with renamed identifiers) are reported with their confidence, or not at all, rather than as certainties.
 - Performance budgets are as old and as noisy as the reports. A single Lighthouse run is a weak sample (below `min_samples` the result is incomplete and its findings are low confidence), a median is only as good as the number of runs, and a budget calibrated on one machine class says nothing about another. Lighthouse and pytest-benchmark are the only accepted formats, and changes between two runs are judged through the baseline, not by comparing the reports to each other.
