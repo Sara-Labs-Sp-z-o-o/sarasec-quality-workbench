@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -21,10 +22,11 @@ from typing import IO
 import pytest
 from api_support import serve
 from bundle_support import module_of, run_key
-from test_egress import grant, status, talk
+from test_egress import grant
 
 from sarasec.core import executor, winstage
 from sarasec.core.egress import EgressBroker
+from sarasec.core.egress_pipe import relay_pipe_request
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
 from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject
 from sarasec.core.winstage import WindowsBundleCheck, seal_inputs
@@ -149,7 +151,7 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
     assert outside.read_bytes() == b"host"
 
 
-def _read_bridge_request(stream: IO[bytes], expected: bytes) -> bytes:
+def _wait_for_broker_bytes(stream: IO[bytes], count: int) -> None:
     if sys.platform != "win32":
         raise OSError("requires Windows named pipe inspection")
     import ctypes
@@ -172,10 +174,8 @@ def _read_bridge_request(stream: IO[bytes], expected: bytes) -> bytes:
     while time.monotonic() < deadline:
         if not peek(handle, None, 0, None, ctypes.byref(available), None):
             raise ctypes.WinError(ctypes.get_last_error())
-        if available.value >= len(expected):
-            request = stream.read(len(expected))
-            assert request == expected
-            return request
+        if available.value >= count:
+            return
         time.sleep(0.01)
     pytest.fail("timed out waiting for the broker pipe request")
 
@@ -222,13 +222,12 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
         assert pipes is not None
 
         try:
-            for api, expected in ((allowed, 200), (denied, 403)):
+            tls = ssl.create_default_context()
+            for api in (allowed, denied):
                 head = f"GET http://{api.authority}/health HTTP/1.1\r\n"
                 host = f"Host: {api.authority}\r\n\r\n"
-                request = _read_bridge_request(pipes.requests, (head + host).encode())
-                reply = status(talk(broker, request))
-                assert reply == expected
-                pipes.responses.write(str(reply).encode("ascii"))
+                _wait_for_broker_bytes(pipes.requests, 4 + len((head + host).encode()))
+                assert relay_pipe_request(pipes, broker, tls)
             code = process.wait(timeout=15)
         finally:
             job.close()

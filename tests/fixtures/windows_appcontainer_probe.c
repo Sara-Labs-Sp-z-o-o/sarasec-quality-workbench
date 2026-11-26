@@ -125,18 +125,38 @@ static HANDLE broker_handle(const wchar_t *key)
     return (HANDLE)(uintptr_t)handle;
 }
 
+static int read_pipe(HANDLE pipe, void *buffer, DWORD size)
+{
+    DWORD offset = 0, read;
+    while (offset < size) {
+        CHECK(ReadFile(pipe, (char *)buffer + offset, size - offset, &read, NULL));
+        CHECK(read > 0);
+        offset += read;
+    }
+    return 0;
+}
+
 static int broker_request(HANDLE requests, HANDLE responses, const wchar_t *authority,
                           const char *expected)
 {
-    char request[384], reply[4] = {0};
-    DWORD written, read;
+    char request[384], reply[2048];
+    unsigned char frame[4] = {0};
+    DWORD written, size;
     int length = snprintf(request, sizeof(request), "GET http://%ls/health HTTP/1.1\r\n"
                           "Host: %ls\r\n\r\n", authority, authority);
     CHECK(length > 0 && (size_t)length < sizeof(request));
+    frame[2] = (unsigned char)((unsigned int)length >> 8);
+    frame[3] = (unsigned char)length;
+    CHECK(WriteFile(requests, frame, (DWORD)sizeof(frame), &written, NULL));
+    CHECK(written == sizeof(frame));
     CHECK(WriteFile(requests, request, (DWORD)length, &written, NULL));
     CHECK(written == (DWORD)length);
-    CHECK(ReadFile(responses, reply, 3, &read, NULL));
-    CHECK(read == 3 && strcmp(reply, expected) == 0);
+    CHECK(read_pipe(responses, frame, (DWORD)sizeof(frame)) == 0);
+    size = ((DWORD)frame[0] << 24) | ((DWORD)frame[1] << 16) | ((DWORD)frame[2] << 8) | frame[3];
+    CHECK(size >= 12 && size <= sizeof(reply));
+    CHECK(read_pipe(responses, reply, size) == 0);
+    CHECK(memcmp(reply, "HTTP/1.", 7) == 0 && reply[8] == ' ');
+    CHECK(memcmp(reply + 9, expected, 3) == 0);
     return 0;
 }
 
