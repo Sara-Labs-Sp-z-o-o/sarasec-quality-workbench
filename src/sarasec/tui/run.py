@@ -16,11 +16,11 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
+from textual.widgets import Button, Header, Input, Label, Select, Static
 
 from sarasec.baseline.load import BaselineError, check_target, checkout_unusable_reason, verified
 from sarasec.config.schema import Manifest
@@ -35,7 +35,7 @@ from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
 from sarasec.policy.engine import evaluate
-from sarasec.tui.findings import ResultsScreen, status_style
+from sarasec.tui.findings import ResultsScreen, render_modules, status_style
 
 
 def _display(value: object, limit: int = 1000) -> str:
@@ -160,6 +160,45 @@ class RunFinished(Message):
         self.error = error
 
 
+def render_run_result(record: RunRecord) -> Text:
+    text = Text("RUN RESULTS\n", style="bold cyan", overflow="fold")
+    text.append(
+        f"{_display(record.target_id, 120)} · {_display(record.profile, 120)}\n", style="dim"
+    )
+    verdict = record.verdict
+    if verdict is not None:
+        text.append("Policy  ", style="bold")
+        text.append(verdict.status.value, style=status_style(verdict.status.value))
+        text.append(f"   Baseline: {_display(verdict.baseline.state)}\n")
+        if verdict.baseline.reason:
+            text.append(f"Baseline: {_display(verdict.baseline.reason)}\n", style="yellow")
+    text.append_text(render_modules(record.modules))
+    if verdict is not None:
+        # Policy repeats these module errors in its incomplete reasons. Results retains
+        # the full verdict; the launch summary shows each reason once.
+        shown = {
+            f"{module.key}: {module.status.value} ({module.reason})"
+            for module in record.modules
+            if module.reason
+        }
+        notes = [reason for reason in verdict.incomplete if reason not in shown]
+        if notes:
+            text.append("\nOTHER POLICY NOTES\n", style="bold cyan")
+            for note in notes:
+                text.append(f"  {_display(note)}\n", style="yellow")
+    return text
+
+
+class RunShortcut(Button, can_focus=False):
+    """Clickable footer hint kept out of the form focus order."""
+
+    def __init__(self, keys: str, label: str, action: str, *, id: str) -> None:
+        text = Text(keys, style="bold cyan")
+        text.append(f" {label}")
+        super().__init__(text, id=id)
+        self.action_name = action
+
+
 class RunScreen(Screen[None]):
     """Collect run settings and execute off the terminal event loop."""
 
@@ -185,6 +224,15 @@ class RunScreen(Screen[None]):
     #run-repo, #run-head, #run-base { height: 3; }
     #run-baseline { width: 100%; }
     #run-start { height: 3; margin-top: 1; }
+    #run-shortcuts { height: 2; background: $footer-background; }
+    .run-shortcut-row { height: 1; }
+    #run-shortcuts RunShortcut {
+        height: 1; min-height: 1; width: auto; min-width: 0;
+        border: none; padding: 0 1; margin: 0;
+        background: $footer-background; color: $footer-foreground;
+    }
+    #run-shortcuts RunShortcut:hover { text-style: underline; }
+    #run-key-start, #run-key-cancel, #run-key-results, #run-key-activity { display: none; }
     """
 
     def __init__(
@@ -282,13 +330,22 @@ class RunScreen(Screen[None]):
                 yield Static("", id="run-progress", markup=False)
                 yield Static("", id="run-activity", markup=False)
                 yield Static("", id="run-result", markup=False)
-            yield Button("Start run  ·  Ctrl+Enter", id="run-start", disabled=True)
+            yield Button("Start run", id="run-start", disabled=True)
             yield Static(
                 "Ready · Review the checkout, then start the run.",
                 id="run-status",
                 markup=False,
             )
-        yield Footer()
+        with Vertical(id="run-shortcuts"):
+            with Horizontal(classes="run-shortcut-row"):
+                yield RunShortcut("Esc", "Back", "back", id="run-key-back")
+                yield RunShortcut("^Enter", "Start", "start_run", id="run-key-start")
+                yield RunShortcut("^X", "Cancel", "cancel_run", id="run-key-cancel")
+                yield RunShortcut("F", "Results", "results", id="run-key-results")
+            with Horizontal(classes="run-shortcut-row"):
+                yield RunShortcut("L", "Activity", "toggle_activity", id="run-key-activity")
+                yield RunShortcut("?", "Help", "app.help", id="run-key-help")
+                yield RunShortcut("^Q", "Quit", "app.quit", id="run-key-quit")
 
     def on_mount(self) -> None:
         self.query_one("#run-repo", Input).focus()
@@ -326,7 +383,7 @@ class RunScreen(Screen[None]):
         except NoMatches:
             return  # the screen is closing: its form is already gone, so there is nothing to fill
         self.ready = True
-        self.refresh_bindings()
+        self._refresh_run_shortcuts()
 
     def _read_baselines(self) -> tuple[list[tuple[str, str]], dict[str, RunRecord], str]:
         choices: list[tuple[str, str]] = [("No baseline · evaluate without comparison", "")]
@@ -418,13 +475,17 @@ class RunScreen(Screen[None]):
         self.query_one("#run-baseline-info", Static).update(info + self.baseline_warning)
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "run-start":
+        if isinstance(event.button, RunShortcut):
+            event.stop()
+            await self.app.run_action(event.button.action_name, self)
+        elif event.button.id == "run-start":
             await self.action_start_run()
 
     async def action_start_run(self) -> None:
         if not self.ready or self.running or self.preparing or self.finished:
             return
         self.preparing = True
+        self._refresh_run_shortcuts()
         self._set_setup_disabled(True)
         self.query_one("#run-status", Static).update("Preparing checkout and baseline details…")
         try:
@@ -466,7 +527,7 @@ class RunScreen(Screen[None]):
         except (OSError, RuntimeError, ValueError, StoreError, BaselineError, sqlite3.Error) as exc:
             self.preparing = False
             self._set_setup_disabled(False)
-            self.refresh_bindings()
+            self._refresh_run_shortcuts()
             self.query_one("#run-status", Static).update(
                 f"Cannot start: {safe_text(redact(str(exc), 300))}"
             )
@@ -474,7 +535,7 @@ class RunScreen(Screen[None]):
             return
         self.preparing = False
         self.running = True
-        self.refresh_bindings()
+        self._refresh_run_shortcuts()
         self.query_one("#run-status", Static).update("Running… Ctrl+X requests cancellation.")
         for control in self.query(".run-section, #run-details, #run-start"):
             control.display = False
@@ -616,39 +677,27 @@ class RunScreen(Screen[None]):
         self._sync_run_view()
         self._set_setup_disabled(True)
         if error is not None:
-            self.refresh_bindings()
+            self._refresh_run_shortcuts()
             self._log_activity(f"Run failed: {safe_text(error)}", style="bold red")
             self.query_one("#run-status", Static).update(f"Run failed: {safe_text(error)}")
             return
         assert record is not None
         self.record = record
         self._log_activity(f"Run {record.status.value} · report saved", style="bold")
-        self.refresh_bindings()
+        self._refresh_run_shortcuts()
         verdict = record.verdict
         policy = f"Policy {verdict.status.value}" if verdict else "Policy not evaluated"
         self.query_one("#run-status", Static).update(
             f"Run {safe_text(record.status.value)} · {safe_text(policy)} · "
             f"stored as {safe_text(record.run_id)}"
         )
-        lines = ["", "MODULE RESULTS"]
-        for module in record.modules:
-            note = f" — {_display(module.note)}" if module.note else ""
-            lines.append(
-                f"{_display(module.key, 300)}: {_display(module.status.value, 100)}"
-                f" · {len(module.findings)} finding(s){note}"
-            )
-        if verdict is not None:
-            lines.append("")
-            lines.append(
-                f"POLICY: {safe_text(verdict.status.value)} · "
-                f"Baseline: {safe_text(verdict.baseline.state)}"
-            )
-            if verdict.baseline.reason:
-                lines.append(f"Baseline detail: {_display(verdict.baseline.reason)}")
-            for reason in verdict.incomplete:
-                lines.append(f"Incomplete: {_display(reason)}")
-        lines.append("\nF: inspect results and findings · Esc: return to the plan.")
-        self.query_one("#run-result", Static).update("\n".join(lines))
+        self.query_one("#run-result", Static).update(render_run_result(record))
+
+    def _refresh_run_shortcuts(self) -> None:
+        for button in self.query(RunShortcut):
+            if "." not in button.action_name:
+                button.display = self.check_action(button.action_name, ()) is True
+        self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         focused_id = self.focused.id if self.focused is not None else None
@@ -668,6 +717,8 @@ class RunScreen(Screen[None]):
             return focused_id in {"run-base", "run-head", "run-start"}
         if action == "back":
             return not expanded
+        if action == "cancel_run":
+            return self.running and not self.cancel_event.is_set()
         if action == "toggle_activity":
             return self.running or self.finished
         if action == "results":
@@ -709,6 +760,7 @@ class RunScreen(Screen[None]):
         if self.running and not self.cancel_event.is_set():
             self.cancel_event.set()
             self._log_activity("Cancellation requested", style="yellow")
+            self._refresh_run_shortcuts()
             self._render_progress()
             self.query_one("#run-status", Static).update(
                 "Cancellation requested; waiting for cleanup…"

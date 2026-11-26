@@ -17,7 +17,7 @@ SaraSec is a keyboard-first workbench. A screen should make it easy to tell what
 
 - Up and Down move through list rows or form controls. On forms they follow the same order as Tab and Shift+Tab. Left and Right move the caret in a text field.
 - Enter opens a row, opens a closed dropdown, advances from a text field, or activates the focused button. An open dropdown uses arrows for options and Enter to confirm. Escape closes it first, then backs out of the screen.
-- Put screen actions in the Footer. Use Help for grouped shortcuts. Preserve focus and selection when returning from a report, preview, or detail view.
+- Put screen actions in the footer. Show actions for the current state and group across two rows when one row crowds them. Use Help for shortcuts outside the current view. Preserve focus and selection when returning from a report, preview, or detail view.
 - Show clear empty, busy, and error states. Keep unavailable and incomplete states visibly distinct from passed. Surface why an action is unavailable when the operator can fix it.
 
 ## Review a screen change

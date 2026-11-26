@@ -236,8 +236,10 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         assert screen.finished and not screen.running
         assert "incomplete" in str(screen.query_one("#run-status", Static).render())
         details = str(screen.query_one("#run-result", Static).render())
-        assert "quality.ruff: incomplete" in details
+        assert "quality.ruff" in details and "incomplete" in details
+        assert "COVERAGE" in details and "OTHER POLICY NOTES" in details
         assert "no adapter installed" in details
+        assert "quality.ruff: incomplete" not in details
         await pilot.pause()
         assert "incomplete" in app.export_screenshot()
         assert "Policy incomplete" in str(screen.query_one("#run-status", Static).render())
@@ -733,6 +735,9 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert screen.ready
+        assert screen.query_one("#run-shortcuts").region.height == 2
+        cancel_shortcut = screen.query_one("#run-key-cancel")
+        assert not cancel_shortcut.display
         screen.query_one(Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(30):
@@ -746,11 +751,12 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert monitor.display and "Running: quality.ruff" in str(monitor.render())
+        assert cancel_shortcut.display
         assert "f" not in app.active_bindings
         await pilot.press("escape", "q")
         assert app.screen is screen and app.is_running
         assert "active" in str(screen.query_one("#run-status", Static).render())
-        await pilot.press("l")
+        await pilot.click("#run-key-activity")
         activity = screen.query_one("#run-activity", Static)
         assert activity.display and "Started: quality.ruff" in str(activity.render())
         assert not monitor.display
@@ -760,6 +766,8 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
+        assert not cancel_shortcut.display
+        assert screen.query_one("#run-key-results").display
         assert not monitor.display
         timeline = str(activity.render())
         assert "Cancellation requested" in timeline and "Run cancelled · report saved" in timeline
