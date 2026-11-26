@@ -186,3 +186,7 @@ async def test_comparison_refuses_stale_or_mismatched_report(
         await pilot.press("c")
         assert app.screen_stack[-1] is history
         assert message in str(history.query_one("#history-status", Static).render())
+
+
+def test_intentional_ci_probe_failure() -> None:
+    raise AssertionError("Intentional failure to verify the targeted CI gate")
