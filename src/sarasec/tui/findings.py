@@ -881,11 +881,13 @@ class ResultsScreen(Screen[None]):
             widths = finding_column_widths(self.findings)
             columns.update(
                 ResponsiveTable(
-                    lambda compact: Text("Finding", style="bold cyan")
-                    if compact
-                    else finding_table(
-                        widths,
-                        *table_headings("Severity", "Baseline", "Rule", "Location", "Message"),
+                    lambda compact: (
+                        Text("Finding", style="bold cyan")
+                        if compact
+                        else finding_table(
+                            widths,
+                            *table_headings("Severity", "Baseline", "Rule", "Location", "Message"),
+                        )
                     ),
                 )
             )
