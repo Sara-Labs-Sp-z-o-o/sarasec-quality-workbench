@@ -111,6 +111,8 @@ _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _TARGET = re.compile(r"[\x21-\x7e]+")
 _AUTHORITY = re.compile(r"([A-Za-z0-9.-]{1,253}):(\d{1,5})")
 _LENGTH = re.compile(r"\d{1,12}")
+_PIPE_STATUS = re.compile(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: [^\r\n]*)?\r\n")
+_CHUNKED_OWS = re.compile(rb"^(transfer-encoding:[ \t]*chunked)[ \t]+(?=\r?$)", re.I | re.M)
 
 
 class Refusal(Exception):
@@ -165,28 +167,33 @@ class _ResponseBytes(io.BytesIO):
 def _final_pipe_response(data: bytes, method: str) -> bytes | None:
     offset = 0
     for _ in range(16):  # Bound the number of intermediate replies we parse.
-        source = _ResponseBytes(data)
-        source.seek(offset)
-        # HTTPResponse only uses makefile on the supplied connection.
-        with http.client.HTTPResponse(cast(socket.socket, source), method=method) as response:
-            try:
-                response.begin()
-                end = source.tell()
-                if data[end - 4 : end] != b"\r\n\r\n" or response.status == 101:
-                    return None
-                if 100 <= response.status < 200:
-                    offset = end
-                    continue
-                encodings = response.headers.get_all("Transfer-Encoding", [])
-                if encodings and (len(encodings) != 1 or not response.chunked):
-                    return None  # Only framing actually understood by HTTPResponse is accepted.
-                if response.chunked and not data.endswith(b"\r\n\r\n"):
-                    return None
-                response.read()  # Checks declared lengths and chunk boundaries on bounded data.
-                return data[offset:]
-            except (OSError, http.client.HTTPException, ValueError, OverflowError):
+        status = _PIPE_STATUS.match(data, offset)
+        end = data.find(b"\r\n\r\n", offset)
+        if status is None or end < 0 or status[1] == b"101":
+            return None
+        if status[1] >= b"200":
+            break
+        offset = end + 4
+    else:
+        return None
+
+    # Normalize permitted trailing whitespace that HTTPResponse treats as part of the token.
+    header = _CHUNKED_OWS.sub(rb"\1", data[offset:end])
+    final = header + data[end:]
+    source = _ResponseBytes(final)
+    # HTTPResponse only uses makefile on the supplied connection.
+    with http.client.HTTPResponse(cast(socket.socket, source), method=method) as response:
+        try:
+            response.begin()
+            encodings = response.headers.get_all("Transfer-Encoding", [])
+            if encodings and (len(encodings) != 1 or not response.chunked):
+                return None  # Only framing actually understood by HTTPResponse is accepted.
+            if response.chunked and not final.endswith(b"\r\n\r\n"):
                 return None
-    return None
+            response.read()  # Checks declared lengths and chunk boundaries on bounded data.
+        except (OSError, http.client.HTTPException, ValueError, OverflowError):
+            return None
+    return final
 
 
 @dataclass(frozen=True)
