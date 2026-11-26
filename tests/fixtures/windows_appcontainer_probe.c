@@ -164,6 +164,15 @@ int wmain(int argc, const wchar_t *argv[])
     wchar_t appdata[32768];
     char byte;
 
+    if (argc == 2 && wcscmp(argv[1], L"--no-broker") == 0) {
+        CHECK(GetEnvironmentVariableW(L"SARASEC_BROKER_READ_HANDLE", NULL, 0) == 0);
+        CHECK(GetLastError() == ERROR_ENVVAR_NOT_FOUND);
+        CHECK(GetEnvironmentVariableW(L"SARASEC_BROKER_WRITE_HANDLE", NULL, 0) == 0);
+        CHECK(GetLastError() == ERROR_ENVVAR_NOT_FOUND);
+        CHECK(ReadFile(GetStdHandle(STD_INPUT_HANDLE), &byte, 1, &length, NULL));
+        CHECK(length == 0);
+        return 0;
+    }
     if (argc == 2) {
         return check_network(argv[1], FALSE);
     }

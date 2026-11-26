@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import IO
 
 import pytest
 from api_support import serve
@@ -64,6 +65,7 @@ def _run(
         job = JobObject()
         stack.callback(job.close)
         child = job.start(argv, cwd, env, stack, appcontainer_sid=sid, _registry_read=registry_read)
+        assert child.broker is None
         try:
             result = child.wait(timeout=15)
         finally:
@@ -147,6 +149,37 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
     assert outside.read_bytes() == b"host"
 
 
+def _read_bridge_request(stream: IO[bytes], expected: bytes) -> bytes:
+    if sys.platform != "win32":
+        raise OSError("requires Windows named pipe inspection")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+    peek.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+    ]
+    peek.restype = wintypes.BOOL
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    available = wintypes.DWORD()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if not peek(handle, None, 0, None, ctypes.byref(available), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if available.value >= len(expected):
+            request = stream.read(len(expected))
+            assert request == expected
+            return request
+        time.sleep(0.01)
+    pytest.fail("timed out waiting for the broker pipe request")
+
+
 def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -> None:
     probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
     if not probe_source:
@@ -157,7 +190,6 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
         serve() as denied,
         disposable_profile() as profile,
         _registry_read_capability() as (_, capability),
-        ThreadPoolExecutor(max_workers=1) as worker,
         ExitStack() as stack,
     ):
         broker = EgressBroker(grant(allowed.authority))
@@ -189,27 +221,39 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
         pipes = process.broker
         assert pipes is not None
 
-        def exchange() -> list[int]:
-            replies = []
-            for _ in range(2):
-                request = b"".join(pipes.requests.readline(513) for _ in range(3))
-                assert request.endswith(b"\r\n\r\n") and len(request) <= 512
-                reply = status(talk(broker, request))
-                pipes.responses.write(str(reply).encode("ascii"))
-                replies.append(reply)
-            return replies
-
-        relay = worker.submit(exchange)
         try:
-            code = process.wait(timeout=20)
+            for api, expected in ((allowed, 200), (denied, 403)):
+                head = f"GET http://{api.authority}/health HTTP/1.1\r\n"
+                host = f"Host: {api.authority}\r\n\r\n"
+                request = _read_bridge_request(pipes.requests, (head + host).encode())
+                reply = status(talk(broker, request))
+                assert reply == expected
+                pipes.responses.write(str(reply).encode("ascii"))
+            code = process.wait(timeout=15)
         finally:
             job.close()
         assert code == 0, process.stderr.read(8192)
-        assert relay.result(timeout=10) == [200, 403]
         assert process.stdout.read(64).strip() == b"broker probe complete"
         assert allowed.seen == [("GET", "/health", None)]
         assert not denied.seen
         assert broker.report().requests == 1 and broker.report().outside == 1
+
+
+def test_appcontainer_has_no_broker_handles_by_default(tmp_path: Path) -> None:
+    probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
+    if not probe_source:
+        pytest.skip("compile the Win32 probe and set SARASEC_WINDOWS_PROBE")
+    with disposable_profile() as profile:
+        seal_inputs(tmp_path, profile)
+        executable = Path(shutil.copy2(probe_source, tmp_path / "probe.exe"))
+        status, _, stderr = _run(
+            profile.sid,
+            [str(executable), "--no-broker"],
+            tmp_path,
+            profile.workspace,
+            {BROKER_READ_HANDLE.lower(): "invalid", BROKER_WRITE_HANDLE.lower(): "invalid"},
+        )
+        assert status == 0, stderr
 
 
 def test_broker_pipes_require_an_appcontainer(tmp_path: Path) -> None:
