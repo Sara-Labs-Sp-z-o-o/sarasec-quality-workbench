@@ -265,14 +265,16 @@ def refusal_in(address: str, environments: Iterable[str]) -> str | None:
     return reasons[0] if reasons else "fits no allowed environment"
 
 
-def is_listed(host: str, port: int, hosts: Iterable[str]) -> bool:
-    """Whether the grant names this host and port. An entry without a port means 80 and 443."""
+def is_listed(
+    host: str, port: int, hosts: Iterable[str], *, default_ports: tuple[int, ...] = _DEFAULT_PORTS
+) -> bool:
+    """Whether the grant names this host and port, using the transport's default ports."""
     for entry in hosts:
         name, sep, wanted = entry.lower().partition(":")
         if name != host:
             continue
         if not sep:
-            if port in _DEFAULT_PORTS:
+            if port in default_ports:
                 return True
             continue
         if wanted.isdigit() and int(wanted) == port:

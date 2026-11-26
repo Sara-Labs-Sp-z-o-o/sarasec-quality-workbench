@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from sarasec.bundle import BundleError
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest
+from sarasec.core.egress import is_listed
 from sarasec.core.executor import IS_WINDOWS, egress_support
 from sarasec.core.modules import (
     INTEGRATION_DEFAULTS,
@@ -204,16 +205,16 @@ def _plugin_entry(
             raise PlanError(str(exc)) from exc
         if windows_broker:
             # The network preview has already validated the URL and settings.
-            origin = urlsplit(config.values["base_url"])
-            if origin.path.rstrip("/"):
+            base_url = config.values["base_url"]
+            origin = urlsplit(base_url)
+            if origin.path.rstrip("/") or "?" in base_url or "#" in base_url:
                 return entry(
                     PlanStatus.NOT_CONFIGURED, "service health requires an origin-root URL", ref
                 )
             default_port = 443 if origin.scheme == "https" else 80
             port = origin.port or default_port
-            hosts = {host.lower() for host in grant.hosts}
-            listed = f"{origin.hostname}:{port}" in hosts or (
-                port == default_port and origin.hostname in hosts
+            listed = origin.hostname is not None and is_listed(
+                origin.hostname, port, grant.hosts, default_ports=(default_port,)
             )
             if not listed or config.values["environment"] not in grant.environments:
                 return entry(
