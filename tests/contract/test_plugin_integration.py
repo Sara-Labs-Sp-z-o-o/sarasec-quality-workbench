@@ -34,7 +34,7 @@ from sarasec.plugins.registry import load_registry
 from sarasec.tui import run as tui_run
 
 pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="plugin checks run only where a sandbox exists"
+    sys.platform == "win32", reason="requires POSIX tool fixtures and sandbox"
 )
 
 runner = CliRunner()
