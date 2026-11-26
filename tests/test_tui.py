@@ -295,6 +295,7 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
 
         await pilot.press("p")
         plan = app.screen.query_one(ShortcutFooter)
+        await pilot.pause()
         assert plan is not targets and plan.region.height == 2
 
         await pilot.resize_terminal(240, 24)

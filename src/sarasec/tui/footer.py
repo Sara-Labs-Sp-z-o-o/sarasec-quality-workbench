@@ -78,7 +78,14 @@ class ShortcutFooter(Footer):
         super().__init__(id=id, show_command_palette=include_app_navigation)
         self.include_app_navigation = include_app_navigation
 
+    def _set_rows(self, available: int, total: int = 0) -> bool:
+        widest = max(total, getattr(self.app, "footer_single_row_width", 0))
+        two_rows = available < widest
+        self.styles.height = 2 if two_rows else 1
+        return two_rows
+
     def on_mount(self) -> None:
+        self._set_rows(self.screen.size.width or self.app.size.width)
         self.bindings_changed(self.screen)
 
     def on_resize(self, event: Resize) -> None:
@@ -108,9 +115,7 @@ class ShortcutFooter(Footer):
         widths = [cell_len(label.plain) + 2 for _, label in entries]
         total = sum(widths)
         available = self.size.width or self.screen.size.width
-        widest = max(total, getattr(app, "footer_single_row_width", 0))
-        two_rows = available < widest
-        self.styles.height = 2 if two_rows else 1
+        two_rows = self._set_rows(available, total)
         split = len(entries)
         if two_rows and len(entries) > 1:
             split = min(
