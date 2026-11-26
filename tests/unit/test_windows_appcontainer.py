@@ -25,7 +25,7 @@ from test_egress import grant, status, talk
 from sarasec.core import executor, winstage
 from sarasec.core.egress import EgressBroker
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
-from sarasec.core.winjob import JobObject
+from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject
 from sarasec.core.winstage import WindowsBundleCheck, seal_inputs
 from sarasec.findings.models import ModuleStatus
 
@@ -173,6 +173,8 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
             profile.workspace,
         )
         env.update(LOCALAPPDATA=os.environ["LOCALAPPDATA"], PATH=str(staged))
+        env[BROKER_READ_HANDLE.lower()] = "invalid"
+        env[BROKER_WRITE_HANDLE.lower()] = "invalid"
         job = JobObject()
         stack.callback(job.close)
         process = job.start(
@@ -182,18 +184,18 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
             stack,
             appcontainer_sid=profile.sid,
             _registry_read=True,
-            pipe_stdin=True,
+            broker_pipes=True,
         )
-        stdin = process.stdin
-        assert stdin is not None
+        pipes = process.broker
+        assert pipes is not None
 
         def exchange() -> list[int]:
             replies = []
             for _ in range(2):
-                request = b"".join(process.stdout.readline(513) for _ in range(3))
+                request = b"".join(pipes.requests.readline(513) for _ in range(3))
                 assert request.endswith(b"\r\n\r\n") and len(request) <= 512
                 reply = status(talk(broker, request))
-                stdin.write(f"{reply}\n".encode("ascii"))
+                pipes.responses.write(str(reply).encode("ascii"))
                 replies.append(reply)
             return replies
 
@@ -204,9 +206,18 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
             job.close()
         assert code == 0, process.stderr.read(8192)
         assert relay.result(timeout=10) == [200, 403]
+        assert process.stdout.read(64).strip() == b"broker probe complete"
         assert allowed.seen == [("GET", "/health", None)]
         assert not denied.seen
         assert broker.report().requests == 1 and broker.report().outside == 1
+
+
+def test_broker_pipes_require_an_appcontainer(tmp_path: Path) -> None:
+    with ExitStack() as stack:
+        job = JobObject()
+        stack.callback(job.close)
+        with pytest.raises(OSError, match="broker pipes require an AppContainer"):
+            job.start([sys.executable], tmp_path, {}, stack, broker_pipes=True)
 
 
 def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> None:

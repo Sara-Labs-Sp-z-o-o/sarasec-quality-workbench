@@ -2,8 +2,10 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <sddl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #define CHECK(condition) do { \
@@ -108,24 +110,51 @@ static int check_token(const wchar_t *capability)
     return 0;
 }
 
-static int broker_request(const wchar_t *authority, const wchar_t *expected)
+static HANDLE broker_handle(const wchar_t *key)
 {
-    wchar_t reply[8];
-    CHECK(wprintf(L"GET http://%ls/health HTTP/1.1\nHost: %ls\n\n", authority, authority) > 0);
-    CHECK(fflush(stdout) == 0);
-    CHECK(fgetws(reply, ARRAYSIZE(reply), stdin) != NULL);
-    CHECK(wcscmp(reply, expected) == 0);
+    wchar_t value[32], *end;
+    DWORD length = GetEnvironmentVariableW(key, value, ARRAYSIZE(value));
+    unsigned long long handle;
+    if (length == 0 || length >= ARRAYSIZE(value)) {
+        return NULL;
+    }
+    handle = _wcstoui64(value, &end, 10);
+    if (*end != L'\0' || handle == 0 || handle >= UINTPTR_MAX) {
+        return NULL;
+    }
+    return (HANDLE)(uintptr_t)handle;
+}
+
+static int broker_request(HANDLE requests, HANDLE responses, const wchar_t *authority,
+                          const char *expected)
+{
+    char request[384], reply[4] = {0};
+    DWORD written, read;
+    int length = snprintf(request, sizeof(request), "GET http://%ls/health HTTP/1.1\r\n"
+                          "Host: %ls\r\n\r\n", authority, authority);
+    CHECK(length > 0 && (size_t)length < sizeof(request));
+    CHECK(WriteFile(requests, request, (DWORD)length, &written, NULL));
+    CHECK(written == (DWORD)length);
+    CHECK(ReadFile(responses, reply, 3, &read, NULL));
+    CHECK(read == 3 && strcmp(reply, expected) == 0);
     return 0;
 }
 
 static int check_broker(const wchar_t *allowed, const wchar_t *denied, const wchar_t *capability)
 {
     const wchar_t *port = wcsrchr(allowed, L':');
+    HANDLE requests = broker_handle(L"SARASEC_BROKER_WRITE_HANDLE");
+    HANDLE responses = broker_handle(L"SARASEC_BROKER_READ_HANDLE");
     CHECK(port != NULL && port[1] != L'\0');
+    CHECK(requests != NULL && responses != NULL && requests != responses);
+    CHECK(requests != GetStdHandle(STD_OUTPUT_HANDLE) && requests != GetStdHandle(STD_ERROR_HANDLE));
+    CHECK(responses != GetStdHandle(STD_INPUT_HANDLE));
     CHECK(check_token(capability) == 0);
-    CHECK(broker_request(allowed, L"200\n") == 0);
-    CHECK(broker_request(denied, L"403\n") == 0);
-    return check_network(port + 1, TRUE);
+    CHECK(broker_request(requests, responses, allowed, "200") == 0);
+    CHECK(broker_request(requests, responses, denied, "403") == 0);
+    CHECK(check_network(port + 1, TRUE) == 0);
+    CHECK(puts("broker probe complete") >= 0);
+    return 0;
 }
 
 int wmain(int argc, const wchar_t *argv[])
