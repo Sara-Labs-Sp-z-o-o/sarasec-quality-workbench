@@ -73,6 +73,18 @@ def test_move_into_docs_preserves_the_old_path(merge_event: Path) -> None:
     assert LANES["select_lane"]() == ("full", "changed paths require the full suite")
 
 
+@pytest.mark.parametrize("readme", [None, b"\xff", b"# Workbench\n"])
+def test_docs_requires_a_readable_packaging_readme(merge_event: Path, readme: bytes | None) -> None:
+    path = merge_event.parent / "README.md"
+    if readme is None:
+        path.unlink()
+    else:
+        path.write_bytes(readme)
+    assert LANES["check_docs"](merge_event, os.environ["GITHUB_SHA"]) == int(
+        readme != b"# Workbench\n"
+    )
+
+
 @pytest.mark.parametrize("condition", ["event missing", "stale checkout", "git failure"])
 def test_unavailable_diff_selects_full(
     condition: str, merge_event: Path, monkeypatch: pytest.MonkeyPatch
@@ -104,18 +116,28 @@ def test_full_suite_defaults_and_overrides(
     assert LANES["select_lane"]()[0] == "full"
 
 
+FULL = (
+    "checks-linux-312",
+    "checks-linux-314",
+    "checks-windows-312",
+    "checks-windows-314",
+    "security-scanners",
+)
+TUI = ("tui-static", "tui-tests-linux", "tui-tests-windows")
+
+
 def results(*ran: str) -> dict[str, dict[str, str]]:
     return {
         job: {"result": "success" if job in ran else "skipped"}
-        for job in ("classify", "checks", "security-scanners", "tui-static", "tui-tests", "docs")
+        for job in ("classify", *FULL, *TUI, "docs")
     }
 
 
 @pytest.mark.parametrize(
     ("lane", "ran"),
     [
-        ("full", ("checks", "security-scanners")),
-        ("tui", ("tui-static", "tui-tests")),
+        ("full", FULL),
+        ("tui", TUI),
         ("docs", ("docs",)),
     ],
 )
@@ -125,17 +147,19 @@ def test_required_accepts_only_selected_jobs(lane: str, ran: tuple[str, ...]) ->
 
 @pytest.mark.parametrize("outcome", ["failure", "cancelled", "skipped", "missing"])
 def test_required_rejects_incomplete_jobs(outcome: str) -> None:
-    needs = results("classify", "tui-static", "tui-tests")
+    needs = results("classify", *TUI)
     if outcome == "missing":
-        del needs["tui-tests"]
+        del needs["tui-tests-windows"]
     else:
-        needs["tui-tests"]["result"] = outcome
+        needs["tui-tests-windows"]["result"] = outcome
     assert LANES["verify_required"](needs, "tui") == [
-        f"tui-tests: expected success, got {None if outcome == 'missing' else outcome!r}"
+        f"tui-tests-windows: expected success, got {None if outcome == 'missing' else outcome!r}"
     ]
 
 
 def test_required_rejects_an_unexpected_job_or_unknown_lane() -> None:
-    needs = results("classify", "docs", "tui-tests")
-    assert LANES["verify_required"](needs, "docs") == ["tui-tests: expected skipped, got 'success'"]
+    needs = results("classify", "docs", "tui-tests-linux")
+    assert LANES["verify_required"](needs, "docs") == [
+        "tui-tests-linux: expected skipped, got 'success'"
+    ]
     assert LANES["verify_required"](needs, "") == ["Unknown CI lane: ''"]

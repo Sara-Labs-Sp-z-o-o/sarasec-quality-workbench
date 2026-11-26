@@ -17,8 +17,14 @@ TUI_PATHS = {
 }
 DOC_PATHS = {"CONTRIBUTING.md", "README.md", "specifications/external/frontend.md"}
 LANE_JOBS = {
-    "full": {"checks", "security-scanners"},
-    "tui": {"tui-static", "tui-tests"},
+    "full": {
+        "checks-linux-312",
+        "checks-linux-314",
+        "checks-windows-312",
+        "checks-windows-314",
+        "security-scanners",
+    },
+    "tui": {"tui-static", "tui-tests-linux", "tui-tests-windows"},
     "docs": {"docs"},
 }
 
@@ -88,6 +94,23 @@ def verify_required(needs: dict[str, dict[str, str]], lane: str) -> list[str]:
     return errors
 
 
+def check_docs(event: Path, commit: str) -> int:
+    base, _ = merge_diff(event, commit)
+    readme = Path("README.md")
+    try:
+        if readme.is_symlink() or not readme.is_file():
+            raise ValueError("expected a regular file")
+        readme.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        print(f"Invalid packaging README: {exc}", file=sys.stderr)
+        return 1
+    # Markdown uses trailing spaces for hard line breaks.
+    return subprocess.run(
+        ["git", "-c", "core.whitespace=-blank-at-eol", "diff", "--check", base, commit, "--"],
+        check=False,
+    ).returncode
+
+
 def main() -> int:
     match sys.argv[1:]:
         case ["classify"]:
@@ -99,12 +122,7 @@ def main() -> int:
                 summary.write(f"CI lane: **{lane}**. {reason}.\n")
             return 0
         case ["docs"]:
-            commit = os.environ["GITHUB_SHA"]
-            base, _ = merge_diff(Path(os.environ["GITHUB_EVENT_PATH"]), commit)
-            return subprocess.run(
-                ["git", "diff", "--check", "--no-renames", "--no-ext-diff", base, commit, "--"],
-                check=False,
-            ).returncode
+            return check_docs(Path(os.environ["GITHUB_EVENT_PATH"]), os.environ["GITHUB_SHA"])
         case ["required"]:
             errors = verify_required(json.loads(os.environ["CI_NEEDS"]), os.environ["CI_LANE"])
             for error in errors:
