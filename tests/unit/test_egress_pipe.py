@@ -111,15 +111,20 @@ def test_pipe_reports_an_expired_grant_during_a_large_upload() -> None:
 
 
 @pytest.mark.parametrize(
-    "response",
+    ("response", "expected"),
     [
-        b"",
-        b"HTTP/1.1 200 OK\r\n",
-        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx",
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nx",
+        (b"", 502),
+        (b"HTTP/1.1 200 OK\r\n", 502),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx", 502),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nx", 502),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked \r\n\r\n2\r\nx", 502),
+        (b"HTTP/1.1 103 Early Hints\r\n\r\n", 502),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nx", 502),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 123456789012345678901234567890\r\n\r\n", 502),
+        (b"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx", 200),
     ],
 )
-def test_pipe_replaces_an_incomplete_upstream_response(response: bytes) -> None:
+def test_pipe_returns_only_a_complete_final_response(response: bytes, expected: int) -> None:
     with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor() as pool:
         listener.settimeout(8)
         authority = f"127.0.0.1:{listener.getsockname()[1]}"
@@ -135,8 +140,8 @@ def test_pipe_replaces_an_incomplete_upstream_response(response: bytes) -> None:
         broker = EgressBroker(grant(authority))
         reply = broker.exchange_pipe(request(authority), ssl.create_default_context())
         worker.result(timeout=10)
-        assert status(reply) == 502
-        assert broker.report().requests == 1 and broker.report().truncated == 1
+        assert status(reply) == expected
+        assert broker.report().requests == 1 and broker.report().truncated == int(expected == 502)
 
 
 def test_broken_response_pipe_is_reported_as_lost_data() -> None:
