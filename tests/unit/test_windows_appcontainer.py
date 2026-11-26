@@ -24,11 +24,11 @@ from api_support import serve
 from bundle_support import module_of, run_key
 from test_egress import grant
 
-from sarasec.core import executor, winstage
+from sarasec.core import executor, winjob, winstage
 from sarasec.core.egress import EgressBroker
-from sarasec.core.egress_pipe import relay_pipe_request
+from sarasec.core.egress_pipe import PipeEgressServer, relay_pipe_request
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
-from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject
+from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject, WindowsProcess
 from sarasec.core.winstage import WindowsBundleCheck, seal_inputs
 from sarasec.findings.models import ModuleStatus
 
@@ -261,6 +261,125 @@ def test_broker_pipes_require_an_appcontainer(tmp_path: Path) -> None:
         stack.callback(job.close)
         with pytest.raises(OSError, match="broker pipes require an AppContainer"):
             job.start([sys.executable], tmp_path, {}, stack, broker_pipes=True)
+
+
+_BROKER_CLIENT = """\
+import json
+import msvcrt
+import os
+
+def pipe(variable, mode):
+    handle = int(os.environ[variable])
+    os.set_handle_inheritable(handle, False)
+    flags = os.O_BINARY | (os.O_RDONLY if mode == "rb" else os.O_WRONLY)
+    return os.fdopen(msvcrt.open_osfhandle(handle, flags), mode)
+
+with pipe("SARASEC_BROKER_READ_HANDLE", "rb") as incoming:
+    with pipe("SARASEC_BROKER_WRITE_HANDLE", "wb") as outgoing:
+        statuses = []
+        for authority in os.environ["SARASEC_TEST_AUTHORITIES"].split(","):
+            request = f"GET http://{authority}/health HTTP/1.1\\r\\nHost: {authority}\\r\\n\\r\\n"
+            data = request.encode("ascii")
+            outgoing.write(len(data).to_bytes(4, "big") + data)
+            outgoing.flush()
+            length = int.from_bytes(incoming.read(4), "big")
+            reply = incoming.read(length)
+            statuses.append(int(reply.split(b" ", 2)[1]))
+        print(json.dumps(statuses))
+"""
+
+
+def _broker_spec(root: Path, authority: str, *others: str) -> executor.CommandSpec:
+    package = root / "package"
+    package.mkdir()
+    script = package / "client.py"
+    script.write_text(_BROKER_CLIENT, encoding="ascii")
+    checkout = root / "checkout"
+    checkout.mkdir()
+    return executor.CommandSpec(
+        (sys.executable, str(script)),
+        checkout,
+        timeout_s=45,
+        egress=grant(authority),
+        extra_env={"SARASEC_TEST_AUTHORITIES": ",".join((authority, *others))},
+        windows_bundle_check=WindowsBundleCheck(package, Path("client.py"), "broker_probe"),
+    )
+
+
+def test_windows_executor_relays_scoped_requests_and_reports_refusals(tmp_path: Path) -> None:
+    with serve() as allowed, serve() as denied:
+        result = executor.run_command(
+            _broker_spec(tmp_path, allowed.authority, denied.authority),
+            executor.CommandPolicy(frozenset()),
+        )
+        assert result.status is executor.ExecStatus.COMPLETED
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout) == [200, 403]
+        assert result.egress is not None and result.egress.requests == 1
+        assert result.egress.outside == 1 and result.egress.gaps()
+        assert allowed.seen == [("GET", "/health", None)] and not denied.seen
+
+
+def test_windows_executor_does_not_launch_after_broker_startup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broker_failed(*_args: object) -> None:
+        raise OSError("fixture could not start the broker")
+
+    def must_not_launch(*_args: object) -> int:
+        pytest.fail("the staged child reached CreateProcessW after broker startup failed")
+
+    monkeypatch.setattr(PipeEgressServer, "start", broker_failed)
+    monkeypatch.setattr(vars(winjob)["_k32"], "CreateProcessW", must_not_launch)
+    result = executor.run_command(
+        _broker_spec(tmp_path, "127.0.0.1:1"), executor.CommandPolicy(frozenset())
+    )
+    assert result.status is executor.ExecStatus.FAILED_TO_START
+    assert result.detail == "fixture could not start the broker"
+
+
+def test_cancelled_windows_executor_revokes_an_open_broker_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor() as worker:
+        listener.settimeout(35)
+        authority = f"127.0.0.1:{listener.getsockname()[1]}"
+        cancel = threading.Event()
+        upstream_closed = threading.Event()
+        closed_before_wait: list[bool] = []
+        process_class = vars(winjob)["_Process"]
+        wait = process_class.wait
+
+        def observe_wait(process: WindowsProcess, timeout: float | None = None) -> int:
+            if timeout and cancel.is_set():
+                closed_before_wait.append(upstream_closed.wait(3))
+            return int(wait(process, timeout))
+
+        monkeypatch.setattr(process_class, "wait", observe_wait)
+
+        def monitor() -> None:
+            connection, _ = listener.accept()
+            with connection, connection.makefile("rb") as stream:
+                connection.settimeout(10)
+                assert stream.readline(100) == b"GET /health HTTP/1.1\r\n"
+                while (line := stream.readline(100)) not in (b"\r\n", b""):
+                    assert line
+                assert line == b"\r\n"
+                cancel.set()
+                assert stream.read(1) == b""
+                upstream_closed.set()
+
+        upstream = worker.submit(monitor)
+        try:
+            result = executor.run_command(
+                _broker_spec(tmp_path, authority), executor.CommandPolicy(frozenset()), cancel
+            )
+        finally:
+            cancel.set()
+        upstream.result(timeout=12)
+        assert closed_before_wait == [True]
+        assert result.status is executor.ExecStatus.CANCELLED
+        assert result.egress is not None and result.egress.requests == 1
 
 
 def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> None:

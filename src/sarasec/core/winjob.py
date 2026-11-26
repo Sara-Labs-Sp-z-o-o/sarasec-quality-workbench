@@ -21,6 +21,11 @@ class BrokerPipes:
     responses: IO[bytes]
 
 
+class WindowsBroker(Protocol):
+    def start(self, pipes: BrokerPipes) -> None: ...
+    def revoke(self) -> None: ...
+
+
 class WindowsProcess(Protocol):
     pid: int
     returncode: int | None
@@ -287,7 +292,8 @@ if sys.platform == "win32":
     class JobObject:
         """An unnamed, non-inherited job with KILL_ON_JOB_CLOSE."""
 
-        def __init__(self) -> None:
+        def __init__(self, broker: WindowsBroker | None = None) -> None:
+            self._broker = broker
             handle = _k32.CreateJobObjectW(None, None)
             _check(bool(handle), "CreateJobObjectW")
             self._handle: int | None = int(handle)
@@ -322,6 +328,7 @@ if sys.platform == "win32":
                 raise OSError("Windows job is closed")
             if _registry_read and appcontainer_sid is None:
                 raise OSError("Windows registryRead SID requires an AppContainer")
+            broker_pipes = broker_pipes or self._broker is not None
             if broker_pipes and appcontainer_sid is None:
                 raise OSError("Windows broker pipes require an AppContainer")
             with ExitStack() as child:
@@ -422,6 +429,9 @@ if sys.platform == "win32":
                 )
                 if appcontainer_sid is not None:
                     flags |= subprocess.CREATE_NO_WINDOW
+                if self._broker is not None:
+                    assert broker is not None
+                    self._broker.start(broker)
                 # Expose inheritable ends only for the actual creation call.
                 for handle in inherited:
                     os.set_handle_inheritable(handle, True)
@@ -458,11 +468,16 @@ if sys.platform == "win32":
             if self._handle is not None:
                 _k32.CloseHandle(self._handle)
                 self._handle = None
+                if self._broker is not None:
+                    self._broker.revoke()
 
 else:
 
     class JobObject:
         """Importable stub on POSIX."""
+
+        def __init__(self, broker: WindowsBroker | None = None) -> None:
+            pass
 
         def start(
             self,
