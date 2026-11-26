@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -16,17 +17,19 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import IO
 
 import pytest
 from api_support import serve
 from bundle_support import module_of, run_key
-from test_egress import grant, status, talk
+from test_egress import grant
 
-from sarasec.core import executor, winstage
+from sarasec.core import executor, winjob, winstage
 from sarasec.core.egress import EgressBroker
+from sarasec.core.egress_pipe import PipeEgressServer, relay_pipe_request
 from sarasec.core.planner import Context
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
-from sarasec.core.winjob import JobObject
+from sarasec.core.winjob import BROKER_READ_HANDLE, BROKER_WRITE_HANDLE, JobObject, WindowsProcess
 from sarasec.core.winstage import WindowsBundleCheck, seal_inputs
 from sarasec.findings.models import ModuleStatus
 
@@ -65,6 +68,7 @@ def _run(
         job = JobObject()
         stack.callback(job.close)
         child = job.start(argv, cwd, env, stack, appcontainer_sid=sid, _registry_read=registry_read)
+        assert child.broker is None
         try:
             result = child.wait(timeout=15)
         finally:
@@ -148,6 +152,35 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
     assert outside.read_bytes() == b"host"
 
 
+def _wait_for_broker_bytes(stream: IO[bytes], count: int) -> None:
+    if sys.platform != "win32":
+        raise OSError("requires Windows named pipe inspection")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+    peek.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+    ]
+    peek.restype = wintypes.BOOL
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    available = wintypes.DWORD()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if not peek(handle, None, 0, None, ctypes.byref(available), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if available.value >= count:
+            return
+        time.sleep(0.01)
+    pytest.fail("timed out waiting for the broker pipe request")
+
+
 def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -> None:
     probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
     if not probe_source:
@@ -158,7 +191,6 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
         serve() as denied,
         disposable_profile() as profile,
         _registry_read_capability() as (_, capability),
-        ThreadPoolExecutor(max_workers=1) as worker,
         ExitStack() as stack,
     ):
         broker = EgressBroker(grant(allowed.authority))
@@ -174,6 +206,8 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
             profile.workspace,
         )
         env.update(LOCALAPPDATA=os.environ["LOCALAPPDATA"], PATH=str(staged))
+        env[BROKER_READ_HANDLE.lower()] = "invalid"
+        env[BROKER_WRITE_HANDLE.lower()] = "invalid"
         job = JobObject()
         stack.callback(job.close)
         process = job.start(
@@ -183,31 +217,170 @@ def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -
             stack,
             appcontainer_sid=profile.sid,
             _registry_read=True,
-            pipe_stdin=True,
+            broker_pipes=True,
         )
-        stdin = process.stdin
-        assert stdin is not None
+        pipes = process.broker
+        assert pipes is not None
 
-        def exchange() -> list[int]:
-            replies = []
-            for _ in range(2):
-                request = b"".join(process.stdout.readline(513) for _ in range(3))
-                assert request.endswith(b"\r\n\r\n") and len(request) <= 512
-                reply = status(talk(broker, request))
-                stdin.write(f"{reply}\n".encode("ascii"))
-                replies.append(reply)
-            return replies
-
-        relay = worker.submit(exchange)
         try:
-            code = process.wait(timeout=20)
+            tls = ssl.create_default_context()
+            for api in (allowed, denied):
+                head = f"GET http://{api.authority}/health HTTP/1.1\r\n"
+                host = f"Host: {api.authority}\r\n\r\n"
+                _wait_for_broker_bytes(pipes.requests, 4 + len((head + host).encode()))
+                assert relay_pipe_request(pipes, broker, tls)
+            code = process.wait(timeout=15)
         finally:
             job.close()
         assert code == 0, process.stderr.read(8192)
-        assert relay.result(timeout=10) == [200, 403]
+        assert process.stdout.read(64).strip() == b"broker probe complete"
         assert allowed.seen == [("GET", "/health", None)]
         assert not denied.seen
         assert broker.report().requests == 1 and broker.report().outside == 1
+
+
+def test_appcontainer_has_no_broker_handles_by_default(tmp_path: Path) -> None:
+    probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
+    if not probe_source:
+        pytest.skip("compile the Win32 probe and set SARASEC_WINDOWS_PROBE")
+    with disposable_profile() as profile:
+        seal_inputs(tmp_path, profile)
+        executable = Path(shutil.copy2(probe_source, tmp_path / "probe.exe"))
+        status, _, stderr = _run(
+            profile.sid,
+            [str(executable), "--no-broker"],
+            tmp_path,
+            profile.workspace,
+            {BROKER_READ_HANDLE.lower(): "invalid", BROKER_WRITE_HANDLE.lower(): "invalid"},
+        )
+        assert status == 0, stderr
+
+
+def test_broker_pipes_require_an_appcontainer(tmp_path: Path) -> None:
+    with ExitStack() as stack:
+        job = JobObject()
+        stack.callback(job.close)
+        with pytest.raises(OSError, match="broker pipes require an AppContainer"):
+            job.start([sys.executable], tmp_path, {}, stack, broker_pipes=True)
+
+
+_BROKER_CLIENT = """\
+import json
+import msvcrt
+import os
+
+def pipe(variable, mode):
+    handle = int(os.environ[variable])
+    os.set_handle_inheritable(handle, False)
+    flags = os.O_BINARY | (os.O_RDONLY if mode == "rb" else os.O_WRONLY)
+    return os.fdopen(msvcrt.open_osfhandle(handle, flags), mode)
+
+with pipe("SARASEC_BROKER_READ_HANDLE", "rb") as incoming:
+    with pipe("SARASEC_BROKER_WRITE_HANDLE", "wb") as outgoing:
+        statuses = []
+        for authority in os.environ["SARASEC_TEST_AUTHORITIES"].split(","):
+            request = f"GET http://{authority}/health HTTP/1.1\\r\\nHost: {authority}\\r\\n\\r\\n"
+            data = request.encode("ascii")
+            outgoing.write(len(data).to_bytes(4, "big") + data)
+            outgoing.flush()
+            length = int.from_bytes(incoming.read(4), "big")
+            reply = incoming.read(length)
+            statuses.append(int(reply.split(b" ", 2)[1]))
+        print(json.dumps(statuses))
+"""
+
+
+def _broker_spec(root: Path, authority: str, *others: str) -> executor.CommandSpec:
+    package = root / "package"
+    package.mkdir()
+    script = package / "client.py"
+    script.write_text(_BROKER_CLIENT, encoding="ascii")
+    checkout = root / "checkout"
+    checkout.mkdir()
+    return executor.CommandSpec(
+        (sys.executable, str(script)),
+        checkout,
+        timeout_s=45,
+        egress=grant(authority),
+        extra_env={"SARASEC_TEST_AUTHORITIES": ",".join((authority, *others))},
+        windows_bundle_check=WindowsBundleCheck(package, Path("client.py"), "broker_probe"),
+    )
+
+
+def test_windows_executor_relays_scoped_requests_and_reports_refusals(tmp_path: Path) -> None:
+    with serve() as allowed, serve() as denied:
+        result = executor.run_command(
+            _broker_spec(tmp_path, allowed.authority, denied.authority),
+            executor.CommandPolicy(frozenset()),
+        )
+        assert result.status is executor.ExecStatus.COMPLETED
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout) == [200, 403]
+        assert result.egress is not None and result.egress.requests == 1
+        assert result.egress.outside == 1 and result.egress.gaps()
+        assert allowed.seen == [("GET", "/health", None)] and not denied.seen
+
+
+def test_windows_executor_does_not_launch_after_broker_startup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broker_failed(*_args: object) -> None:
+        raise OSError("fixture could not start the broker")
+
+    def must_not_launch(*_args: object) -> int:
+        pytest.fail("the staged child reached CreateProcessW after broker startup failed")
+
+    monkeypatch.setattr(PipeEgressServer, "start", broker_failed)
+    monkeypatch.setattr(vars(winjob)["_k32"], "CreateProcessW", must_not_launch)
+    result = executor.run_command(
+        _broker_spec(tmp_path, "127.0.0.1:1"), executor.CommandPolicy(frozenset())
+    )
+    assert result.status is executor.ExecStatus.FAILED_TO_START
+    assert result.detail == "fixture could not start the broker"
+
+
+def test_cancelled_windows_executor_revokes_an_open_broker_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor() as worker:
+        listener.settimeout(35)
+        authority = f"127.0.0.1:{listener.getsockname()[1]}"
+        cancel = threading.Event()
+        upstream_closed = threading.Event()
+        closed_before_wait: list[bool] = []
+        process_class = vars(winjob)["_Process"]
+        wait = process_class.wait
+
+        def observe_wait(process: WindowsProcess, timeout: float | None = None) -> int:
+            if timeout and cancel.is_set():
+                closed_before_wait.append(upstream_closed.wait(3))
+            return int(wait(process, timeout))
+
+        monkeypatch.setattr(process_class, "wait", observe_wait)
+
+        def monitor() -> None:
+            connection, _ = listener.accept()
+            with connection, connection.makefile("rb") as stream:
+                connection.settimeout(10)
+                assert stream.readline(100) == b"GET /health HTTP/1.1\r\n"
+                while (line := stream.readline(100)) not in (b"\r\n", b""):
+                    assert line
+                assert line == b"\r\n"
+                cancel.set()
+                assert stream.read(1) == b""
+                upstream_closed.set()
+
+        upstream = worker.submit(monitor)
+        try:
+            result = executor.run_command(
+                _broker_spec(tmp_path, authority), executor.CommandPolicy(frozenset()), cancel
+            )
+        finally:
+            cancel.set()
+        upstream.result(timeout=12)
+        assert closed_before_wait == [True]
+        assert result.status is executor.ExecStatus.CANCELLED
+        assert result.egress is not None and result.egress.requests == 1
 
 
 def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> None:

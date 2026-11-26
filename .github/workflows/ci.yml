@@ -2,26 +2,48 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  checks:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        # The minimum supported version (requires-python) and a current one.
-        python-version: ["3.12", "3.14"]
-    runs-on: ${{ matrix.os }}
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select CI lane
+        id: lane
+        env:
+          TARGETED_PILOT: ${{ contains(github.event.pull_request.labels.*.name, 'ci:targeted') }}
+          FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: python3 .github/scripts/ci_lanes.py classify
+
+  checks-linux-312:
+    name: checks (ubuntu-latest, 3.12)
+    needs: classify
+    if: &full-lane ${{ !cancelled() && needs.classify.outputs.lane != 'tui' && needs.classify.outputs.lane != 'docs' }}
+    runs-on: ubuntu-latest
+    env:
+      CI_PYTHON_VERSION: "3.12"
+    steps: &full-check-steps
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ env.CI_PYTHON_VERSION }}
       - name: Install bubblewrap (Linux sandbox)
         if: runner.os == 'Linux'
         run: |
@@ -108,7 +130,7 @@ jobs:
           } finally {
             Pop-Location
           }
-          uv run pytest -q tests/unit/test_windows_appcontainer.py `
+          uv run pytest -q --durations=10 tests/unit/test_windows_appcontainer.py `
             tests/unit/test_bundle_cli.py::test_cli_run_reads_reports_inside_the_sandbox `
             tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
             tests/unit/test_bundle_cli.py::test_cli_run_checks_test_integrity_and_budgets_inside_the_sandbox `
@@ -118,10 +140,40 @@ jobs:
             tests/unit/test_bundle_containers_iac.py::test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw `
             tests/unit/test_bundle_containers_iac.py::test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see `
             tests/unit/test_advice.py::test_offline_advice_cannot_change_a_deterministic_gate
-      - run: uv run pytest --ignore=tests/unit/test_windows_appcontainer.py
+      - run: uv run pytest --durations=10 --ignore=tests/unit/test_windows_appcontainer.py
+
+  # Independently gate each runner and Python version, including cancelled jobs.
+  checks-linux-314:
+    name: checks (ubuntu-latest, 3.14)
+    needs: classify
+    if: *full-lane
+    runs-on: ubuntu-latest
+    env:
+      CI_PYTHON_VERSION: "3.14"
+    steps: *full-check-steps
+
+  checks-windows-312:
+    name: checks (windows-latest, 3.12)
+    needs: classify
+    if: *full-lane
+    runs-on: windows-latest
+    env:
+      CI_PYTHON_VERSION: "3.12"
+    steps: *full-check-steps
+
+  checks-windows-314:
+    name: checks (windows-latest, 3.14)
+    needs: classify
+    if: *full-lane
+    runs-on: windows-latest
+    env:
+      CI_PYTHON_VERSION: "3.14"
+    steps: *full-check-steps
 
   security-scanners:
     name: real security scanners (Linux)
+    needs: classify
+    if: *full-lane
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -146,4 +198,85 @@ jobs:
         env:
           SEMGREP_SEND_METRICS: "off"
           SEMGREP_ENABLE_VERSION_CHECK: "0"
-        run: uv run pytest --require-security-scanners -m security_integration
+        run: uv run pytest --durations=10 --require-security-scanners -m security_integration
+
+  tui-static:
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'tui' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  tui-tests-linux:
+    name: tui-tests (ubuntu-latest)
+    needs: classify
+    if: &tui-lane ${{ needs.classify.outputs.lane == 'tui' }}
+    runs-on: ubuntu-latest
+    steps: &tui-test-steps
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Run TUI and CLI smoke tests
+        run: >-
+          uv run pytest --durations=10
+          tests/test_tui.py tests/test_tui_compare.py tests/test_tui_findings.py
+          tests/test_tui_plan.py tests/test_tui_plugins.py tests/test_tui_run.py
+          tests/unit/test_cli.py::test_version tests/unit/test_cli.py::test_register_list_plan_roundtrip
+
+  tui-tests-windows:
+    name: tui-tests (windows-latest)
+    needs: classify
+    if: *tui-lane
+    runs-on: windows-latest
+    steps: *tui-test-steps
+
+  docs:
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'docs' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check documentation diff for whitespace errors and conflict markers
+        run: python3 .github/scripts/ci_lanes.py docs
+
+  required:
+    name: required
+    needs:
+      - classify
+      - checks-linux-312
+      - checks-linux-314
+      - checks-windows-312
+      - checks-windows-314
+      - security-scanners
+      - tui-static
+      - tui-tests-linux
+      - tui-tests-windows
+      - docs
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the selected lane completed
+        env:
+          CI_LANE: ${{ needs.classify.outputs.lane }}
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci_lanes.py required

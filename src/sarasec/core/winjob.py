@@ -5,16 +5,33 @@ from __future__ import annotations
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Protocol
+
+BROKER_READ_HANDLE = "SARASEC_BROKER_READ_HANDLE"
+BROKER_WRITE_HANDLE = "SARASEC_BROKER_WRITE_HANDLE"
+
+
+@dataclass(frozen=True)
+class BrokerPipes:
+    """Host endpoints for the child broker's requests and responses."""
+
+    requests: IO[bytes]
+    responses: IO[bytes]
+
+
+class WindowsBroker(Protocol):
+    def start(self, pipes: BrokerPipes) -> None: ...
+    def revoke(self) -> None: ...
 
 
 class WindowsProcess(Protocol):
     pid: int
     returncode: int | None
-    stdin: IO[bytes] | None
     stdout: IO[bytes]
     stderr: IO[bytes]
+    broker: BrokerPipes | None
 
     def poll(self) -> int | None: ...
     def wait(self, timeout: float | None = None) -> int: ...
@@ -205,17 +222,17 @@ if sys.platform == "win32":
             self,
             argv: Sequence[str],
             info: _ProcessInformation,
-            stdin: IO[bytes] | None,
             stdout: IO[bytes],
             stderr: IO[bytes],
+            broker: BrokerPipes | None,
         ) -> None:
             self._argv = argv
             self._handle = info.hProcess
             self.pid: int = info.dwProcessId
             self.returncode: int | None = None
-            self.stdin = stdin
             self.stdout = stdout
             self.stderr = stderr
+            self.broker = broker
 
         def poll(self) -> int | None:
             try:
@@ -275,7 +292,8 @@ if sys.platform == "win32":
     class JobObject:
         """An unnamed, non-inherited job with KILL_ON_JOB_CLOSE."""
 
-        def __init__(self) -> None:
+        def __init__(self, broker: WindowsBroker | None = None) -> None:
+            self._broker = broker
             handle = _k32.CreateJobObjectW(None, None)
             _check(bool(handle), "CreateJobObjectW")
             self._handle: int | None = int(handle)
@@ -304,25 +322,38 @@ if sys.platform == "win32":
             *,
             appcontainer_sid: int | None = None,
             _registry_read: bool = False,
-            pipe_stdin: bool = False,
+            broker_pipes: bool = False,
         ) -> WindowsProcess:
             if self._handle is None:
                 raise OSError("Windows job is closed")
             if _registry_read and appcontainer_sid is None:
                 raise OSError("Windows registryRead SID requires an AppContainer")
+            broker_pipes = broker_pipes or self._broker is not None
+            if broker_pipes and appcontainer_sid is None:
+                raise OSError("Windows broker pipes require an AppContainer")
             with ExitStack() as child:
                 registry_read_sid = (
                     child.enter_context(_registry_read_capability())[0] if _registry_read else None
                 )
                 stdout, write_out = _pipe(stack, child)
                 stderr, write_err = _pipe(stack, child)
-                stdin = None
-                if pipe_stdin:
-                    stdin, read_in = _pipe(stack, child, to_child=True)
-                else:
-                    null_input = child.enter_context(open(os.devnull, "rb"))
-                    read_in = msvcrt.get_osfhandle(null_input.fileno())
-                handles = (wintypes.HANDLE * 3)(read_in, write_out, write_err)
+                null_input = child.enter_context(open(os.devnull, "rb"))
+                read_in = msvcrt.get_osfhandle(null_input.fileno())
+                inherited = [read_in, write_out, write_err]
+                child_env = {
+                    key: value
+                    for key, value in env.items()
+                    if key.upper() not in (BROKER_READ_HANDLE, BROKER_WRITE_HANDLE)
+                }
+                broker = None
+                if broker_pipes:
+                    requests, write_request = _pipe(stack, child)
+                    responses, read_response = _pipe(stack, child, to_child=True)
+                    broker = BrokerPipes(requests, responses)
+                    child_env[BROKER_READ_HANDLE] = str(read_response)
+                    child_env[BROKER_WRITE_HANDLE] = str(write_request)
+                    inherited.extend((read_response, write_request))
+                handles = (wintypes.HANDLE * len(inherited))(*inherited)
                 jobs = (wintypes.HANDLE * 1)(self._handle)
                 # An LPAC opts out of broad All Application Packages rights.
                 count = 2 if appcontainer_sid is None else 4
@@ -384,7 +415,7 @@ if sys.platform == "win32":
                 startup.StartupInfo.hStdError = write_err
                 startup.lpAttributeList = ctypes.cast(attributes, wintypes.LPVOID)
                 command = ctypes.create_unicode_buffer(subprocess.list2cmdline(argv))
-                environment = ctypes.create_unicode_buffer(_environment_block(env))
+                environment = ctypes.create_unicode_buffer(_environment_block(child_env))
                 info = _ProcessInformation()
                 child.callback(_close_thread, info)
                 stack.callback(_close_process, info)
@@ -398,8 +429,11 @@ if sys.platform == "win32":
                 )
                 if appcontainer_sid is not None:
                     flags |= subprocess.CREATE_NO_WINDOW
+                if self._broker is not None:
+                    assert broker is not None
+                    self._broker.start(broker)
                 # Expose inheritable ends only for the actual creation call.
-                for handle in (read_in, write_out, write_err):
+                for handle in inherited:
                     os.set_handle_inheritable(handle, True)
                 _check(
                     _k32.UpdateProcThreadAttribute(
@@ -411,7 +445,7 @@ if sys.platform == "win32":
                         None,
                         None,
                     ),
-                    "set standard handle list",
+                    "set inherited handle list",
                 )
                 _check(
                     _k32.CreateProcessW(
@@ -428,17 +462,22 @@ if sys.platform == "win32":
                     ),
                     "CreateProcessW in Windows job",
                 )
-                return _Process(argv, info, stdin, stdout, stderr)
+                return _Process(argv, info, stdout, stderr, broker)
 
         def close(self) -> None:
             if self._handle is not None:
                 _k32.CloseHandle(self._handle)
                 self._handle = None
+                if self._broker is not None:
+                    self._broker.revoke()
 
 else:
 
     class JobObject:
         """Importable stub on POSIX."""
+
+        def __init__(self, broker: WindowsBroker | None = None) -> None:
+            pass
 
         def start(
             self,
@@ -449,7 +488,7 @@ else:
             *,
             appcontainer_sid: int | None = None,
             _registry_read: bool = False,
-            pipe_stdin: bool = False,
+            broker_pipes: bool = False,
         ) -> WindowsProcess:
             raise NotImplementedError
 
