@@ -18,9 +18,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from api_support import serve
 from bundle_support import module_of, run_key
+from test_egress import grant, status, talk
 
 from sarasec.core import executor, winstage
+from sarasec.core.egress import EgressBroker
 from sarasec.core.planner import Context
 from sarasec.core.winappcontainer import AppContainer, _registry_read_capability, disposable_profile
 from sarasec.core.winjob import JobObject
@@ -143,6 +146,68 @@ def test_appcontainer_enforces_read_only_inputs_and_offline_execution(
     assert target.read_bytes() == b"import os\n"
     assert not (checkout / "created").exists()
     assert outside.read_bytes() == b"host"
+
+
+def test_appcontainer_can_use_a_broker_pipe_with_no_direct_tcp(tmp_path: Path) -> None:
+    probe_source = os.environ.get("SARASEC_WINDOWS_PROBE")
+    if not probe_source:
+        pytest.skip("compile the Win32 probe and set SARASEC_WINDOWS_PROBE")
+
+    with (
+        serve() as allowed,
+        serve() as denied,
+        disposable_profile() as profile,
+        _registry_read_capability() as (_, capability),
+        ThreadPoolExecutor(max_workers=1) as worker,
+        ExitStack() as stack,
+    ):
+        broker = EgressBroker(grant(allowed.authority))
+        stack.callback(broker.close)
+        staged = tmp_path / "inputs"
+        staged.mkdir()
+        seal_inputs(staged, profile)
+        executable = Path(shutil.copy2(probe_source, staged / "probe.exe"))
+        argv = [str(executable), "--broker", allowed.authority, denied.authority, capability]
+        env = executor.build_env(
+            executor.CommandSpec(tuple(argv), staged),
+            executor.CommandPolicy(frozenset()),
+            profile.workspace,
+        )
+        env.update(LOCALAPPDATA=os.environ["LOCALAPPDATA"], PATH=str(staged))
+        job = JobObject()
+        stack.callback(job.close)
+        process = job.start(
+            argv,
+            staged,
+            env,
+            stack,
+            appcontainer_sid=profile.sid,
+            _registry_read=True,
+            pipe_stdin=True,
+        )
+        stdin = process.stdin
+        assert stdin is not None
+
+        def exchange() -> list[int]:
+            replies = []
+            for _ in range(2):
+                request = b"".join(process.stdout.readline(513) for _ in range(3))
+                assert request.endswith(b"\r\n\r\n") and len(request) <= 512
+                reply = status(talk(broker, request))
+                stdin.write(f"{reply}\n".encode("ascii"))
+                replies.append(reply)
+            return replies
+
+        relay = worker.submit(exchange)
+        try:
+            code = process.wait(timeout=20)
+        finally:
+            job.close()
+        assert code == 0, process.stderr.read(8192)
+        assert relay.result(timeout=10) == [200, 403]
+        assert allowed.seen == [("GET", "/health", None)]
+        assert not denied.seen
+        assert broker.report().requests == 1 and broker.report().outside == 1
 
 
 def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> None:

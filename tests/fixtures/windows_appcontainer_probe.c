@@ -108,6 +108,26 @@ static int check_token(const wchar_t *capability)
     return 0;
 }
 
+static int broker_request(const wchar_t *authority, const wchar_t *expected)
+{
+    wchar_t reply[8];
+    CHECK(wprintf(L"GET http://%ls/health HTTP/1.1\nHost: %ls\n\n", authority, authority) > 0);
+    CHECK(fflush(stdout) == 0);
+    CHECK(fgetws(reply, ARRAYSIZE(reply), stdin) != NULL);
+    CHECK(wcscmp(reply, expected) == 0);
+    return 0;
+}
+
+static int check_broker(const wchar_t *allowed, const wchar_t *denied, const wchar_t *capability)
+{
+    const wchar_t *port = wcsrchr(allowed, L':');
+    CHECK(port != NULL && port[1] != L'\0');
+    CHECK(check_token(capability) == 0);
+    CHECK(broker_request(allowed, L"200\n") == 0);
+    CHECK(broker_request(denied, L"403\n") == 0);
+    return check_network(port + 1, TRUE);
+}
+
 int wmain(int argc, const wchar_t *argv[])
 {
     HANDLE file;
@@ -117,6 +137,9 @@ int wmain(int argc, const wchar_t *argv[])
 
     if (argc == 2) {
         return check_network(argv[1], FALSE);
+    }
+    if (argc == 5 && wcscmp(argv[1], L"--broker") == 0) {
+        return check_broker(argv[2], argv[3], argv[4]);
     }
     CHECK(argc == 8 || argc == 9);
     if (check_token(argv[8]) != 0) {

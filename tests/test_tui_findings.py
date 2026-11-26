@@ -515,6 +515,7 @@ async def test_export_from_results_saves_stored_verdict_without_overwriting(tmp_
 
 async def test_export_legacy_run_offers_only_json(tmp_path: Path) -> None:
     from textual.widgets import Select
+    from textual.widgets._select import InvalidSelectValueError
 
     from sarasec.findings.export import ExportFormat
     from sarasec.tui.export import ExportScreen
@@ -524,7 +525,12 @@ async def test_export_legacy_run_offers_only_json(tmp_path: Path) -> None:
         await app.push_screen(ResultsScreen(record(target="demo-app")))
         await pilot.press("e")
         assert isinstance(app.screen, ExportScreen)
-        assert app.screen.query_one("#export-format", Select).value == ExportFormat.JSON
+        selector = app.screen.query_one("#export-format", Select)
+        await until(pilot, lambda: selector.value is not Select.BLANK, "the export format selector")
+        assert selector.value == ExportFormat.JSON
+        for unavailable in set(ExportFormat) - {ExportFormat.JSON}:
+            with pytest.raises(InvalidSelectValueError):
+                selector.value = unavailable
 
 
 async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path) -> None:
