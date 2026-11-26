@@ -35,6 +35,9 @@ def test_stalled_dns_times_out_without_starting_more_lookups(
         raise socket.gaierror("fixture")
 
     monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    # Keep OS trust-store loading out of the deliberately short DNS deadline.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    monkeypatch.setattr(ssl, "create_default_context", lambda: context)
     monkeypatch.setattr(client, "TIMEOUT_S", 0.25)
     destination = client.endpoint("https://coordinator.example", allow_loopback_http=False)
     started = time.monotonic()
