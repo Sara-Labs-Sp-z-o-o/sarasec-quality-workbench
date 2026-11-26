@@ -24,6 +24,7 @@ from api_support import serve
 from bundle_support import module_of, run_key
 from test_egress import grant
 
+from sarasec.bundle import BUNDLE_DIR
 from sarasec.core import executor, winjob, winstage
 from sarasec.core.egress import EgressBroker
 from sarasec.core.egress_pipe import PipeEgressServer, relay_pipe_request
@@ -266,43 +267,52 @@ def test_broker_pipes_require_an_appcontainer(tmp_path: Path) -> None:
 
 _BROKER_CLIENT = """\
 import json
-import msvcrt
 import os
+from _broker_pipe import inherited_client
 
-def pipe(variable, mode):
-    handle = int(os.environ[variable])
-    os.set_handle_inheritable(handle, False)
-    flags = os.O_BINARY | (os.O_RDONLY if mode == "rb" else os.O_WRONLY)
-    return os.fdopen(msvcrt.open_osfhandle(handle, flags), mode)
+client = inherited_client()
+assert client is not None and inherited_client() is client
+statuses = []
+for authority in os.environ["SARASEC_TEST_AUTHORITIES"].split(","):
+    with client.exchange("GET", f"http://{authority}/health", {}) as reply:
+        statuses.append(reply.status)
+print(json.dumps(statuses))
+"""
 
-with pipe("SARASEC_BROKER_READ_HANDLE", "rb") as incoming:
-    with pipe("SARASEC_BROKER_WRITE_HANDLE", "wb") as outgoing:
-        statuses = []
-        for authority in os.environ["SARASEC_TEST_AUTHORITIES"].split(","):
-            request = f"GET http://{authority}/health HTTP/1.1\\r\\nHost: {authority}\\r\\n\\r\\n"
-            data = request.encode("ascii")
-            outgoing.write(len(data).to_bytes(4, "big") + data)
-            outgoing.flush()
-            length = int.from_bytes(incoming.read(4), "big")
-            reply = incoming.read(length)
-            statuses.append(int(reply.split(b" ", 2)[1]))
-        print(json.dumps(statuses))
+_BUNDLED_GUARD_CLIENT = """\
+import json
+import os
+import _net
+
+authority = os.environ["SARASEC_TEST_AUTHORITIES"]
+guard = _net.Guard(_net.load_grant(), _net.parse_endpoint(f"http://{authority}"),
+                   "isolated_test", ("GET",))
+reply = guard.exchange("GET", "/health", {})
+print(json.dumps([reply.status, json.loads(reply.body)]))
 """
 
 
-def _broker_spec(root: Path, authority: str, *others: str) -> executor.CommandSpec:
+def _broker_spec(
+    root: Path, authority: str, *others: str, code: str = _BROKER_CLIENT
+) -> executor.CommandSpec:
     package = root / "package"
     package.mkdir()
     script = package / "client.py"
-    script.write_text(_BROKER_CLIENT, encoding="ascii")
+    script.write_text(code, encoding="ascii")
+    for helper in ("_broker_pipe.py", "_bundle.py", "_net.py"):
+        shutil.copy2(BUNDLE_DIR / "security" / helper, package / helper)
     checkout = root / "checkout"
     checkout.mkdir()
+    network_grant = grant(authority)
     return executor.CommandSpec(
         (sys.executable, str(script)),
         checkout,
         timeout_s=45,
-        egress=grant(authority),
-        extra_env={"SARASEC_TEST_AUTHORITIES": ",".join((authority, *others))},
+        egress=network_grant,
+        extra_env={
+            "SARASEC_TEST_AUTHORITIES": ",".join((authority, *others)),
+            "SARASEC_NETWORK_GRANT": network_grant.to_json(),
+        },
         windows_bundle_check=WindowsBundleCheck(package, Path("client.py"), "broker_probe"),
     )
 
@@ -319,6 +329,20 @@ def test_windows_executor_relays_scoped_requests_and_reports_refusals(tmp_path: 
         assert result.egress is not None and result.egress.requests == 1
         assert result.egress.outside == 1 and result.egress.gaps()
         assert allowed.seen == [("GET", "/health", None)] and not denied.seen
+
+
+def test_bundled_http_guard_uses_the_windows_broker(tmp_path: Path) -> None:
+    with serve() as api:
+        result = executor.run_command(
+            _broker_spec(tmp_path, api.authority, code=_BUNDLED_GUARD_CLIENT),
+            executor.CommandPolicy(frozenset()),
+        )
+        assert result.status is executor.ExecStatus.COMPLETED
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout) == [200, {"status": "ok"}]
+        assert result.egress is not None and result.egress.requests == 1
+        assert result.egress.gaps() is None
+        assert api.seen == [("GET", "/health", None)]
 
 
 def test_windows_executor_does_not_launch_after_broker_startup_failure(
