@@ -162,26 +162,31 @@ class _ResponseBytes(io.BytesIO):
         return self
 
 
-def _complete_pipe_response(data: bytes, method: str) -> bool:
-    source = _ResponseBytes(data)
-    # HTTPResponse only uses makefile on the supplied connection.
-    with http.client.HTTPResponse(cast(socket.socket, source), method=method) as response:
-        try:
-            response.begin()
-            if 100 <= response.status < 200:
-                return False  # The pipe must return one complete final response.
-            end = source.tell()
-            if not data[:end].endswith(b"\r\n\r\n"):
-                return False
-            encodings = response.headers.get_all("Transfer-Encoding", [])
-            if encodings and [value.strip().lower() for value in encodings] != ["chunked"]:
-                return False  # HTTPResponse only checks chunk boundaries for plain chunked framing.
-            if response.chunked and not data.endswith(b"\r\n\r\n"):
-                return False
-            response.read()  # Checks declared lengths and chunk boundaries on bounded data.
-        except (OSError, http.client.HTTPException, ValueError, OverflowError):
-            return False
-    return True
+def _final_pipe_response(data: bytes, method: str) -> bytes | None:
+    offset = 0
+    for _ in range(16):  # Bound the number of intermediate replies we parse.
+        source = _ResponseBytes(data)
+        source.seek(offset)
+        # HTTPResponse only uses makefile on the supplied connection.
+        with http.client.HTTPResponse(cast(socket.socket, source), method=method) as response:
+            try:
+                response.begin()
+                end = source.tell()
+                if data[end - 4 : end] != b"\r\n\r\n" or response.status == 101:
+                    return None
+                if 100 <= response.status < 200:
+                    offset = end
+                    continue
+                encodings = response.headers.get_all("Transfer-Encoding", [])
+                if encodings and (len(encodings) != 1 or not response.chunked):
+                    return None  # Only framing actually understood by HTTPResponse is accepted.
+                if response.chunked and not data.endswith(b"\r\n\r\n"):
+                    return None
+                response.read()  # Checks declared lengths and chunk boundaries on bounded data.
+                return data[offset:]
+            except (OSError, http.client.HTTPException, ValueError, OverflowError):
+                return None
+    return None
 
 
 @dataclass(frozen=True)
@@ -638,9 +643,11 @@ class EgressBroker:
                 client.response.truncate(0)
                 client.response.seek(0)
                 raise UpstreamError("upstream pipe exchange failed") from exc
-            if received_all and _complete_pipe_response(client.response.getvalue(), request.method):
-                return
             if received_all:
+                final = _final_pipe_response(client.response.getvalue(), request.method)
+                if final is not None:
+                    client.response = io.BytesIO(final)
+                    return
                 self._cut("upstream closed before sending a complete HTTP response")
             client.response.truncate(0)
             client.response.seek(0)
