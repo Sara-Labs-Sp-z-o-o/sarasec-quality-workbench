@@ -7,6 +7,7 @@ from textual.app import ComposeResult
 from textual.geometry import Offset
 from textual.screen import Screen
 from textual.widgets import Input, ListItem, Select, Static
+from tui_render_support import quit_with_ctrl_q
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
@@ -53,8 +54,7 @@ async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
         assert isinstance(app.screen, HelpScreen)
         await pilot.press("escape")
         assert not isinstance(app.screen, HelpScreen)
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        await quit_with_ctrl_q(app)
 
 
 @pytest.mark.parametrize("screen", ["help", "history"])
@@ -64,8 +64,7 @@ async def test_ctrl_q_quits_from_other_screens(tmp_path: Path, screen: str) -> N
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("down", "enter")
         await pilot.press("question_mark" if screen == "help" else "h")
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        await quit_with_ctrl_q(app)
 
 
 async def test_ctrl_q_quits_with_text_input_focused(tmp_path: Path) -> None:
@@ -80,8 +79,7 @@ async def test_ctrl_q_quits_with_text_input_focused(tmp_path: Path) -> None:
         field.focus()
         await pilot.press("q")
         assert field.value == "q"
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        await quit_with_ctrl_q(app)
 
 
 async def test_selection_reaches_profile_in_short_terminal(tmp_path: Path) -> None:

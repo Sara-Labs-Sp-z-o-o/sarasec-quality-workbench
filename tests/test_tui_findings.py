@@ -9,7 +9,7 @@ import pytest
 from policy_support import finding, module, record
 from textual.containers import VerticalScroll
 from textual.widgets import ListView, Static
-from tui_render_support import render_text
+from tui_render_support import quit_with_ctrl_q, render_text
 
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
@@ -861,8 +861,7 @@ async def test_ctrl_q_quits_from_export_views(tmp_path: Path, phase: str) -> Non
             else:
                 await pilot.press("down")
                 assert app.focused is not None and app.focused.id == "export-path"
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        await quit_with_ctrl_q(app)
 
 
 async def test_help_scrolls_in_a_short_terminal(tmp_path: Path) -> None:
