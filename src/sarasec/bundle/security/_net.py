@@ -68,7 +68,6 @@ _HOP_BY_HOP = frozenset(
         "upgrade",
         "host",
         "content-length",
-        ENVIRONMENT_HEADER.lower(),
     }
 )
 _PATH = re.compile(r"/[^\s#]*")
@@ -279,7 +278,11 @@ class Guard:
             raise Refused(f"request body exceeds {MAX_REQUEST_BODY} bytes")
         self.admit()
         with self._gate:
-            sent = {k: v for k, v in headers.items() if k.lower() not in _HOP_BY_HOP}
+            sent = {
+                name: value
+                for name, value in headers.items()
+                if name.lower() not in _HOP_BY_HOP and name.lower() != ENVIRONMENT_HEADER.lower()
+            }
             for name in [k for k, v in sent.items() if _CONTROL.search(k) or _CONTROL.search(v)]:
                 del sent[name]  # the host refuses these; Schemathesis probes with a NUL byte
                 self.dropped_headers += 1
