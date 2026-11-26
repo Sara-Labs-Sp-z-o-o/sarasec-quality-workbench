@@ -21,7 +21,13 @@ from sarasec.plugins.registry import PluginRegistry
 CHECK = "org.sarasec.security/service_health"
 
 
-def health_manifest(authority: str, *, network: str = "allowed") -> Manifest:
+def health_manifest(
+    authority: str,
+    *,
+    network: str = "allowed",
+    base_url: str | None = None,
+    environment: str = "isolated_test",
+) -> Manifest:
     return Manifest.model_validate(
         {
             "schema_version": 1,
@@ -39,7 +45,13 @@ def health_manifest(authority: str, *, network: str = "allowed") -> Manifest:
             },
             "profiles": {"health": [CHECK]},
             "plugin_checks": {
-                CHECK: {"mode": "advisory", "settings": {"base_url": f"http://{authority}"}}
+                CHECK: {
+                    "mode": "advisory",
+                    "settings": {
+                        "base_url": base_url or f"http://{authority}",
+                        "environment": environment,
+                    },
+                }
             },
         }
     )
@@ -77,6 +89,35 @@ def test_windows_plan_requires_a_release_digest_and_explicit_grant(
     )
     unpinned = build_plan(manifest, "0" * 64, "health", Context.LOCAL, modified).entries[0]
     assert unpinned.status is PlanStatus.BLOCKED_NETWORK
+
+
+@pytest.mark.parametrize(
+    ("authority", "url", "environment", "expected"),
+    [
+        (
+            "127.0.0.1:1234",
+            "http://127.0.0.1:1234/path",
+            "isolated_test",
+            PlanStatus.NOT_CONFIGURED,
+        ),
+        ("127.0.0.1:1234", "http://127.0.0.1:1235", "isolated_test", PlanStatus.BLOCKED_NETWORK),
+        ("127.0.0.1:1234", "http://127.0.0.1:1234", "staging", PlanStatus.BLOCKED_NETWORK),
+        ("127.0.0.1", "http://127.0.0.1:443", "isolated_test", PlanStatus.BLOCKED_NETWORK),
+        ("127.0.0.1", "https://127.0.0.1", "isolated_test", PlanStatus.PLANNED),
+    ],
+)
+def test_service_health_plan_validates_the_exact_scope(
+    authority: str,
+    url: str,
+    environment: str,
+    expected: PlanStatus,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_windows_planner(monkeypatch)
+    manifest = health_manifest(authority, base_url=url, environment=environment)
+    plan = build_plan(manifest, "0" * 64, "health", Context.LOCAL, registry_with_bundle(tmp_path))
+    assert plan.entries[0].status is expected
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native Windows AppContainer")

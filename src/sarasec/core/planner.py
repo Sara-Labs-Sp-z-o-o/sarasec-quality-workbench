@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from sarasec.bundle import BundleError
 from sarasec.config.loader import canonical_json, sha256_hex
@@ -201,6 +202,25 @@ def _plugin_entry(
             )
         except BundleError as exc:
             raise PlanError(str(exc)) from exc
+        if windows_broker:
+            # The network preview has already validated the URL and settings.
+            origin = urlsplit(config.values["base_url"])
+            if origin.path.rstrip("/"):
+                return entry(
+                    PlanStatus.NOT_CONFIGURED, "service health requires an origin-root URL", ref
+                )
+            default_port = 443 if origin.scheme == "https" else 80
+            port = origin.port or default_port
+            hosts = {host.lower() for host in grant.hosts}
+            listed = f"{origin.hostname}:{port}" in hosts or (
+                port == default_port and origin.hostname in hosts
+            )
+            if not listed or config.values["environment"] not in grant.environments:
+                return entry(
+                    PlanStatus.BLOCKED_NETWORK,
+                    "service health endpoint or environment is outside the network grant",
+                    ref,
+                )
         problem = None if windows_broker else egress_support()
         if problem is not None:
             # Fail closed: without a sandbox that can restrict destinations the grant would
