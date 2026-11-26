@@ -784,6 +784,57 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         assert store.get_run(screen.record.run_id) == screen.record
 
 
+async def test_progress_burst_preserves_every_activity_event_before_finish(tmp_path: Path) -> None:
+    from time import monotonic
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunFinished, RunScreen
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    registry = PluginRegistry()
+    record = run_local_plan(plan, loaded.manifest, registry, store, tmp_path, threading.Event())
+    assert len(record.modules) > 1
+
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, registry, store)
+        await app.push_screen(screen)
+        screen.running = True
+        screen.run_started_at = monotonic()
+
+        def publish() -> None:
+            for module in record.modules:
+                screen._post_progress(module.key, None)
+                screen._post_progress(module.key, module)
+            screen.post_message(RunFinished(record, None))
+
+        # Queue the entire burst from another thread before letting Textual drain it.
+        publisher = threading.Thread(target=publish)
+        publisher.start()
+        publisher.join(timeout=5)
+        assert not publisher.is_alive()
+        assert screen.processed == 0 and not screen.finished
+
+        for _ in range(50):
+            if screen.finished:
+                break
+            await pilot.pause(0.1)
+        assert screen.finished and screen.record == record
+        assert screen.processed == len(record.modules)
+        assert screen.current_check is None
+        assert tuple(screen.recent_results) == record.modules[-5:]
+
+        activity = [line.plain.split("  ", 1)[1] for line in screen.activity]
+        assert len(activity) == 2 * len(record.modules) + 1
+        for index, module in enumerate(record.modules):
+            assert activity[2 * index] == f"Started: {module.key}"
+            assert activity[2 * index + 1].startswith(f"{module.key} · {module.status.value}")
+        assert activity[-1] == f"Run {record.status.value} · report saved"
+
+
 def test_network_enabled_plan_is_refused_before_running(tmp_path: Path) -> None:
     from dataclasses import replace
 
