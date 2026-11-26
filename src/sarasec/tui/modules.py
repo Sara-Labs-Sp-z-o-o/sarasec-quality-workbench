@@ -482,6 +482,7 @@ class ModulesScreen(Screen[None]):
         self._table_width = screen_width
         compact = screen_width < COMPACT_TABLE_WIDTH
         available = max(36, screen_width) - (8 if compact else 14)
+        widths: tuple[int, ...]
         if compact:
             name_width = available * 2 // 5
             headings = table_headings("Module", "Details")

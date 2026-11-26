@@ -279,6 +279,11 @@ def test_the_markdown_report_and_sarif_carry_the_coverage_caveat() -> None:
 
 
 def test_the_results_screen_lists_the_coverage_caveat_of_a_passing_module() -> None:
+    from rich.console import Console
+
     from sarasec.tui.findings import render_modules
 
-    assert CAVEAT in render_modules((passed_with_caveat(),)).plain
+    console = Console(width=240)
+    with console.capture() as output:
+        console.print(render_modules((passed_with_caveat(),)))
+    assert CAVEAT in output.get()
