@@ -72,3 +72,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development, testing, review conventi
 ## License
 
 [PolyForm Noncommercial License 1.0.0](LICENSE). The license permits noncommercial use under its terms; uses outside its permitted purposes require a separate license. It is a source-available license, not an open-source license. Third-party dependencies have their own licenses.
+
+Targeted CI documentation probe.  
+This text stays on the temporary benchmark branch.
