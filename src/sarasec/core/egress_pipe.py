@@ -7,9 +7,11 @@ Each frame holds one HTTP/1.x message, including its body, preceded by an unsign
 from __future__ import annotations
 
 import ssl
+import threading
 from typing import IO
 
-from sarasec.core.egress import MAX_PIPE_REQUEST_BYTES, EgressBroker
+from sarasec.core.egress import CLOSE_GRACE_S, MAX_PIPE_REQUEST_BYTES, EgressBroker, EgressReport
+from sarasec.core.netgrant import NetworkGrant
 from sarasec.core.winjob import BrokerPipes
 
 _LENGTH_BYTES = 4
@@ -62,3 +64,31 @@ def relay_pipe_request(
         broker.lose_pipe_response()
         return False
     return True
+
+
+class PipeEgressServer:
+    """One executor run's broker. Close the child job before stopping its relay."""
+
+    def __init__(self, grant: NetworkGrant) -> None:
+        self._broker = EgressBroker(grant)
+        self._tls = ssl.create_default_context()
+        self._thread: threading.Thread | None = None
+        self._report: EgressReport | None = None
+
+    def start(self, pipes: BrokerPipes) -> None:
+        def serve() -> None:
+            # Closing the response end signals EOF on invalid framing or transport failure.
+            with pipes.requests, pipes.responses:
+                while relay_pipe_request(pipes, self._broker, self._tls):
+                    pass
+
+        self._thread = threading.Thread(target=serve, daemon=True)
+        self._thread.start()
+
+    def close(self) -> EgressReport:
+        if self._report is None:
+            self._broker.close()
+            if self._thread is not None and self._thread.ident is not None:
+                self._thread.join(timeout=CLOSE_GRACE_S)
+            self._report = self._broker.report()
+        return self._report
