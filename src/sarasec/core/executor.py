@@ -340,7 +340,7 @@ def egress_support(platform: str | None = None) -> str | None:
             return "bubblewrap (bwrap) is not installed; install it to confine network access"
     elif platform == "win32":
         return (
-            "native Windows has no supported network sandbox; run this check on macOS or "
+            "this check has no supported native Windows broker path; run it on macOS or "
             "in a Linux environment with a working bubblewrap sandbox"
         )
     else:

@@ -9,10 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
+from sarasec.bundle import BundleError
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest
-from sarasec.core.executor import egress_support
+from sarasec.core.egress import is_listed
+from sarasec.core.executor import IS_WINDOWS, egress_support
 from sarasec.core.modules import (
     INTEGRATION_DEFAULTS,
     MODULES_BY_KEY,
@@ -24,6 +27,7 @@ from sarasec.findings.models import PluginProvenance
 from sarasec.plugins.compat import HOST_API
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.network_preview import network_preview
+from sarasec.plugins.windows import windows_bundle_supported
 
 if TYPE_CHECKING:
     from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
@@ -193,7 +197,32 @@ def _plugin_entry(
             return entry(
                 PlanStatus.BLOCKED_NETWORK, f"plugin requests network access; {grant}", ref
             )
-        problem = egress_support()
+        try:
+            windows_broker = IS_WINDOWS and windows_bundle_supported(
+                registered, plugin.digest, network=True
+            )
+        except BundleError as exc:
+            raise PlanError(str(exc)) from exc
+        if windows_broker:
+            # The network preview has already validated the URL and settings.
+            base_url = config.values["base_url"]
+            origin = urlsplit(base_url)
+            if origin.path.rstrip("/") or "?" in base_url or "#" in base_url:
+                return entry(
+                    PlanStatus.NOT_CONFIGURED, "service health requires an origin-root URL", ref
+                )
+            default_port = 443 if origin.scheme == "https" else 80
+            port = origin.port or default_port
+            listed = origin.hostname is not None and is_listed(
+                origin.hostname, port, grant.hosts, default_ports=(default_port,)
+            )
+            if not listed or config.values["environment"] not in grant.environments:
+                return entry(
+                    PlanStatus.BLOCKED_NETWORK,
+                    "service health endpoint or environment is outside the network grant",
+                    ref,
+                )
+        problem = None if windows_broker else egress_support()
         if problem is not None:
             # Fail closed: without a sandbox that can restrict destinations the grant would
             # not be enforced, so the check does not run.
