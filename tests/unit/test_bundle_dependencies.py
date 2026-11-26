@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import pytest
 from _bundle import Artifact, CheckError
 from bundle_support import SECURITY_ID, module_of, run_key
 
+from sarasec.core.executor import sandbox_available
 from sarasec.findings.models import ModuleStatus, RunStatus
 
 POSIX = pytest.mark.skipif(
@@ -176,6 +178,38 @@ def test_report_findings_coverage_and_provenance(tmp_path: Path, repo: Path) -> 
     assert module.plugin and module.plugin.plugin_id == SECURITY_ID
     assert record.scanner_versions["osv-reports"].startswith("sha256:")
     assert record.status is RunStatus.PASSED
+
+
+@pytest.mark.skipif(
+    not (
+        os.environ.get("SARASEC_WINDOWS_PROBE") if sys.platform == "win32" else sandbox_available()
+    ),
+    reason="requires a working OS sandbox or the Windows CI fixture",
+)
+def test_sandboxed_dependency_reader_maps_the_original_lockfile(tmp_path: Path, repo: Path) -> None:
+    # The longest-suffix fallback would choose this nested lockfile in staging.
+    nested = repo / repo.name / "uv.lock"
+    nested.parent.mkdir()
+    nested.write_text("")
+    write(
+        repo,
+        report(
+            package("libfoo", "1.0.0", [vuln("OSV-SYNTHETIC-1")]),
+            package("clean", "1"),
+            source=str(repo / "uv.lock"),
+        ),
+    )
+    before = (repo / "reports" / "osv.json").read_bytes()
+
+    record = run_key(tmp_path, repo, "security.dependencies", CONFIG, sandbox=True)
+    module = module_of(record)
+
+    assert module.status is ModuleStatus.FINDINGS, module.reason
+    assert [(f.rule_id, f.path) for f in module.findings] == [("OSV-SYNTHETIC-1", "uv.lock")]
+    assert module.coverage and (module.coverage.analyzed, module.coverage.unit) == (2, "packages")
+    assert module.plugin and module.plugin.plugin_id == SECURITY_ID
+    assert record.scanner_versions["osv-reports"].startswith("sha256:")
+    assert (repo / "reports" / "osv.json").read_bytes() == before
 
 
 @POSIX

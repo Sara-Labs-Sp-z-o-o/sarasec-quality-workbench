@@ -70,7 +70,7 @@ _WINDOWS_BUNDLE_CHECKS = {
             "typescript",
         }
     ),
-    "security": frozenset({"containers_iac", "llm_review", "secrets"}),
+    "security": frozenset({"containers_iac", "dependencies", "llm_review", "secrets"}),
 }
 
 PROTOCOL_VERSION = 1
