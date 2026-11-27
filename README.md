@@ -8,7 +8,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 
 > **Status: early development.** The CLI and terminal interface can register targets, preview plans and start local runs. First-party quality and security bundles, baseline comparison, policy evaluation and a GitHub Actions example are available. Coverage is limited and depends on configuration, tools and inputs; SaraSec is not a complete security solution.
 
-![SaraSec terminal dashboard with the demo-app target selected and the standard profile ready for plan preview or a run](docs/assets/screenshots/01-targets.png)
+![Modules table showing off, audit and gate settings and their sources](docs/assets/screenshots/02-modules.png)
 
 ## What works today
 
@@ -56,6 +56,35 @@ uv run sarasec plugins bundle add
 ```
 
 Registering the bundle does not enable checks by itself. See the [bundle guide](docs/DEFAULT_BUNDLE.md) for prerequisites, configuration and result semantics. Targets are stored in a local SQLite database under your user data directory; set `SARASEC_HOME` to use another location.
+
+## Screenshots
+
+The screenshots show the synthetic demo target and a seeded example run.
+
+The **Modules** table above shows checks, modes and where their settings come from.
+
+**Targets** shows the selected demo repository and profile before planning a scan.
+
+![SaraSec terminal dashboard with the demo target and standard profile selected](docs/assets/screenshots/01-targets.png)
+
+**Plan** previews the checks and reports adapter availability before execution.
+
+![Scan plan showing network denied and the modes, decisions and adapter availability for the listed checks](docs/assets/screenshots/03-run.png)
+
+**Findings** shows severity and baseline relation alongside the recorded policy verdict.
+
+![Findings list showing high new, medium regressed, and low existing findings after a failed policy evaluation](docs/assets/screenshots/04-findings.png)
+
+**Finding detail** shows the location, evidence and remediation for a selected finding. Press `E` to export an agent brief from the stored run.
+
+![Synthetic finding detail with a file and line, evidence excerpt and remediation guidance](docs/assets/screenshots/05-finding-detail.png)
+
+Regenerate the four synthetic demo captures on macOS or Linux with `rsvg-convert` installed.
+
+```bash
+env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
+  --screenshots docs/assets/screenshots
+```
 
 ## Development
 
