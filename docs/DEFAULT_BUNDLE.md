@@ -470,6 +470,28 @@ The command makes one authenticated HTTPS GET to `/api/projects/17/signals/scout
 
 Free-text descriptions, arbitrary finding/source IDs, tags, replay data, event properties, URLs and extra upstream fields are discarded in memory. There is no raw-response cache or telemetry. A snapshot holds exactly: `schema_version: 1`, numeric `project_id`, `region`, UTC `fetched_at`, `window_start`, `window_end`, integer `limit` (1–200), boolean `capped`, and `signals`. Each signal holds only canonical UUID `id` and `run_id`, `severity` (`P0`–`P4` or `null` when unclassified), and `emitted_at`. Duplicate IDs, unknown severities and out-of-window timestamps fail the fetch. Titles and summaries in reports use fixed text instead of attempting to redact arbitrary customer text.
 
+### Fetch error tracking issues
+
+Use a separate project-restricted key with the `error_tracking:read` scope and set `SARASEC_POSTHOG_ERROR_KEY` through your secret manager. The command fetches one issue page with the same HTTPS, context and response limits as the scout fetch. [PostHog API scopes](https://posthog.com/docs/api/scopes) · [Issue endpoint implementation](https://github.com/PostHog/posthog/blob/a914f2b3203368ec1b586c65ae95d3bea4ac4fc2/products/error_tracking/backend/presentation/views/issues.py)
+
+```bash
+uv run sarasec signals posthog-errors --project-id 17 --region eu \
+  --max-issues 100 > posthog.json
+```
+
+The snapshot records project, region, fetch time, limit and whether the provider reported a next page. Each issue contributes its UUID, a recognized status or `unknown`, and its first-seen timestamp when available. The importer measures freshness from fetch time and reports the page as incomplete when the provider has more rows. The page represents the selected project at fetch time.
+
+### Fetch from a self-hosted PostHog instance
+
+For a self-hosted instance with the error tracking issue endpoint and read scope, set a dedicated project key in `SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY`. Supply the HTTPS origin with the instance's hostname and port. The client verifies TLS with the system trust store.
+
+```bash
+uv run sarasec signals posthog-errors --project-id 17 \
+  --self-hosted-origin https://posthog.example:8443 --max-issues 100 > posthog.json
+```
+
+For offline ingestion, set `region: self_hosted` and `origin: https://posthog.example:8443` in the PostHog check settings. The importer binds the snapshot to both the canonical origin and project ID. Scout windows continue to use the US/EU Cloud API.
+
 ### Configure offline ingestion
 
 ```yaml
@@ -485,9 +507,9 @@ plugin_checks:
       max_age_hours: 24
 ```
 
-Register or upgrade the bundle first. `integrations.ci_artifact_ingest` must remain on. The snapshot is a literal repository-relative artifact path; glob patterns, symlinks, paths outside the checkout and extra JSON fields are refused. The importer verifies project/region, timestamps, schema, count bounds and cap consistency. Freshness is measured from the observation window's end, so changing `fetched_at` cannot make an old window fresh. `max_age_hours` is 1–168; windows are at most seven days. Up to five minutes of future clock skew is tolerated. An empty, valid window counts as one analyzed window with zero observations. A full page (`len(signals) == limit`) is conservatively marked capped, retaining its findings but reporting zero completed windows: narrow the lookback or raise the limit. It never claims all historical findings were ingested. P0–P4 map to critical/high/medium/low/info, solely for triage. A null priority is retained and displayed as “priority not supplied” with info severity; it does not discard the rest of the window.
+Register or upgrade the bundle first. `integrations.ci_artifact_ingest` must remain on. The snapshot is a literal repository-relative artifact path; glob patterns, symlinks, paths outside the checkout and extra JSON fields are refused. The importer verifies project/region, timestamps, schema, count bounds and cap consistency. For scout snapshots, freshness is measured from the observation window's end, so changing `fetched_at` cannot make an old window fresh. `max_age_hours` is 1–168; windows are at most seven days. Up to five minutes of future clock skew is tolerated. An empty, valid window counts as one analyzed window with zero observations. A full page (`len(signals) == limit`) is conservatively marked capped, retaining its findings but reporting zero completed windows: narrow the lookback or raise the limit. It never claims all historical findings were ingested. P0–P4 map to critical/high/medium/low/info, solely for triage. A null priority is retained and displayed as “priority not supplied” with info severity; it does not discard the rest of the window.
 
-The snapshot digest and plugin/configuration provenance are recorded. A digest identifies the file read; it does not authenticate its producer or prove the API key's scope. The importer cannot establish authenticity of a hand-edited snapshot. Keep snapshots out of version control, protect them as runtime metadata, and remove them when your retention policy requires it. Stored sanitized findings follow normal local report storage. This first version supports scout emissions on US/EU Cloud, not direct error-tracking endpoints, session replays, self-hosted instances, local triage writes, or any PostHog PR/fix action.
+The snapshot digest and plugin/configuration provenance are recorded. A digest identifies the file read; it does not authenticate its producer or prove the API key's scope. The importer cannot establish authenticity of a hand-edited snapshot. Keep snapshots out of version control, protect them as runtime metadata, and remove them when your retention policy requires it. Stored sanitized findings follow normal local report storage.
 
 ### Reproduce without a PostHog account
 

@@ -106,6 +106,117 @@ def test_fetch_projects_only_minimal_metadata(monkeypatch: pytest.MonkeyPatch) -
     assert RUN in findings[0]["remediation_guidance"]
 
 
+def test_error_tracking_fetch_keeps_only_issue_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    private = "private customer text " + TOKEN
+    calls = fake_fetch(
+        monkeypatch,
+        {
+            "next": "https://example.invalid/" + private,
+            "results": [
+                {
+                    "id": IDENT,
+                    "status": "active",
+                    "first_seen": (NOW - timedelta(days=10)).isoformat(),
+                    "description": private,
+                    "stacktrace": {"file": private},
+                },
+                {"id": RUN, "status": private, "first_seen": None},
+            ],
+        },
+    )
+    args = ["signals", "posthog-errors", "--project-id", "17", "--region", "eu"]
+    with monkeypatch.context() as isolated:
+        isolated.delenv("SARASEC_POSTHOG_ERROR_KEY", raising=False)
+        result = runner.invoke(app, args)
+        assert result.exit_code == 3 and not calls
+    monkeypatch.setenv("SARASEC_POSTHOG_ERROR_KEY", TOKEN)
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert TOKEN not in result.output and "private" not in result.output
+    ((host, path, token),) = calls
+    assert host == "eu.posthog.com" and token == TOKEN
+    assert urlsplit(path).path == "/api/projects/17/error_tracking/issues/"
+    assert parse_qs(urlsplit(path).query) == {"limit": ["100"], "offset": ["0"]}
+    data = json.loads(result.stdout)
+    assert data["kind"] == "error_tracking"
+    assert data["issues"] == [
+        {"id": IDENT, "status": "active", "first_seen": (NOW - timedelta(days=10)).isoformat()},
+        {"id": RUN, "status": "unknown", "first_seen": None},
+    ]
+    findings, capped = parse(data, now=datetime.now(UTC))
+    assert capped and len(findings) == 2
+    assert all(finding["category"] == "runtime_signal" for finding in findings)
+    assert (
+        "https://eu.posthog.com/api/projects/17/error_tracking/issues/"
+        in (findings[0]["remediation_guidance"])
+    )
+    data["issues"][0]["description"] = private
+    with pytest.raises(CheckError, match="unexpected issue fields"):
+        parse(data, now=datetime.now(UTC))
+
+
+def test_self_hosted_error_fetch_and_origin_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    origin = "https://posthog.internal.example:8443"
+    calls = fake_fetch(
+        monkeypatch,
+        {"next": None, "results": [{"id": IDENT, "status": "active", "first_seen": None}]},
+    )
+    monkeypatch.setenv("SARASEC_POSTHOG_ERROR_KEY", TOKEN)
+    monkeypatch.delenv("SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY", raising=False)
+    args = ["signals", "posthog-errors", "--project-id", "17", "--self-hosted-origin", origin]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 3 and not calls
+
+    dedicated = "phx_synthetic_self_hosted_00000"
+    monkeypatch.setenv("SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY", dedicated)
+    assert runner.invoke(app, [*args, "--region", "eu"]).exit_code == 3
+    assert runner.invoke(app, [*args[:-1], origin + "/unexpected"]).exit_code == 3
+    assert not calls
+
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    ((host, path, token),) = calls
+    assert host == "posthog.internal.example:8443" and token == dedicated
+    assert urlsplit(path).path == "/api/projects/17/error_tracking/issues/"
+    assert dedicated not in result.output and TOKEN not in result.output
+    data = json.loads(result.stdout)
+    assert data["region"] == "self_hosted" and data["origin"] == origin
+    findings, capped = posthog_check.parse_snapshot(
+        artifact(data), 17, "self_hosted", 24, origin=origin
+    )
+    assert not capped and findings[0]["remediation_guidance"].startswith(
+        f"Review the issue in PostHog: {origin}/api/projects/17/"
+    )
+    with pytest.raises(CheckError, match="different origin"):
+        posthog_check.parse_snapshot(
+            artifact(data), 17, "self_hosted", 24, origin="https://other.internal.example"
+        )
+    with pytest.raises(CheckError, match="different project"):
+        posthog_check.parse_snapshot(artifact(data), 18, "self_hosted", 24, origin=origin)
+
+
+def test_self_hosted_ipv6_spellings_share_the_same_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_fetch(
+        monkeypatch,
+        {"next": None, "results": [{"id": IDENT, "status": "active", "first_seen": None}]},
+    )
+    monkeypatch.setenv("SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY", TOKEN)
+    expanded = "https://[0:0:0:0:0:0:0:1]"
+    compact = "https://[::1]"
+    data = signals.fetch_posthog_errors(17, None, 100, self_hosted_origin=expanded)
+    assert data["origin"] == "https://[::1]:443" and calls[0][0] == "[::1]:443"
+    expanded_results = posthog_check.parse_snapshot(
+        artifact(data), 17, "self_hosted", 24, origin=expanded
+    )
+    assert expanded_results == posthog_check.parse_snapshot(
+        artifact(data), 17, "self_hosted", 24, origin=compact
+    )
+    with pytest.raises(CheckError, match="requires region self_hosted"):
+        posthog_check.run(
+            {"project_id": 17, "snapshot": "missing.json", "region": "us", "origin": compact}
+        )
+
+
 @pytest.mark.parametrize("rows", [[], [emission()]])
 def test_empty_and_capped_fetches_are_explicit(
     monkeypatch: pytest.MonkeyPatch, rows: list[Any]
@@ -483,6 +594,48 @@ def test_offline_advisory_findings_and_empty_windows_through_host(
     evaluated = evaluate(record, manifest("signals.posthog", settings, mode="advisory"))
     assert evaluated.verdict and not evaluated.verdict.blocking
     assert evaluated.status is (RunStatus.INCOMPLETE if capped else RunStatus.PASSED)
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_error_tracking_page_ingests_as_offline_advisory(tmp_path: Path, capped: bool) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    data = {
+        "schema_version": 1,
+        "kind": "error_tracking",
+        "project_id": 17,
+        "region": "eu",
+        "fetched_at": NOW.isoformat(),
+        "limit": 100,
+        "capped": capped,
+        "issues": [{"id": IDENT, "status": "active", "first_seen": None}],
+    }
+    (repo / "posthog.json").write_text(json.dumps(data), encoding="utf-8")
+    settings = {"project_id": 17, "region": "eu", "snapshot": "posthog.json"}
+    record = run_key(
+        tmp_path,
+        repo,
+        "signals.posthog",
+        settings,
+        mode="advisory",
+        sandbox=sys.platform == "win32",
+        context=Context.PULL_REQUEST,
+    )
+    module = module_of(record)
+    assert module.status is (ModuleStatus.INCOMPLETE if capped else ModuleStatus.FINDINGS)
+    assert module.findings[0].rule_id == "posthog.error_tracking_issue"
+    if capped:
+        assert module.note and "more error tracking issues" in module.note
+    evaluated = evaluate(record, manifest("signals.posthog", settings, mode="advisory"))
+    assert evaluated.verdict and not evaluated.verdict.blocking
+    assert evaluated.status is (RunStatus.INCOMPLETE if capped else RunStatus.PASSED)
+
+
+def test_snapshot_rejects_duplicate_json_members() -> None:
+    raw = b'{"issues":[{"status":"unexpected text","status":"active"}]}'
+    with pytest.raises(CheckError, match="duplicate JSON fields") as error:
+        posthog_check.parse_snapshot(Artifact("posthog.json", raw, "0" * 64), 17, "eu", 24)
+    assert "unexpected text" not in str(error.value)
 
 
 def test_alias_is_offline_in_pr_plans_and_cannot_gate(tmp_path: Path) -> None:

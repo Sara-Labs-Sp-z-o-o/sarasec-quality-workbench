@@ -54,7 +54,7 @@ checks:
   - id: posthog
     title: PostHog runtime signals (offline snapshot)
     description: >-
-      Reads a minimal sanitized scout-emissions snapshot from sarasec signals posthog.
+      Reads a sanitized scout or error-tracking snapshot from sarasec signals.
       Advisory runtime metadata only; no credentials, network, source correlation or fixes.
     category: signals
     kind: advisory
@@ -78,15 +78,20 @@ checks:
           description: Expected PostHog project ID; zero leaves ingestion unconfigured.
         region:
           type: enum
-          choices: [us, eu]
+          choices: [us, eu, self_hosted]
           default: us
-          description: Expected PostHog Cloud region.
+          description: Expected PostHog Cloud region or self-hosted scope.
+        origin:
+          type: string
+          max_length: 300
+          default: ""
+          description: HTTPS origin required for a self-hosted error tracking snapshot.
         max_age_hours:
           type: integer
           minimum: 1
           maximum: 168
           default: 24
-          description: Maximum age of the observation window end, in hours.
+          description: Maximum age in hours from the scout window end or issue page fetch.
     inputs: [ci_artifacts]
     outputs: [findings]
     resources: {timeout_s: 30, max_output_bytes: 1048576}

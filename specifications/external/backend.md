@@ -231,6 +231,8 @@ References: [PostHog Self-Driving](https://posthog.com/docs/self-driving), [Sign
 
 **Implemented second part:** `sarasec assist review` previews fixed diagnostic kinds, severity and opaque handles. It requires `--send` and project permission. Local Ollama is the default and requires the expected model digest. OpenAI requires the exact configured model ID, an explicit cost estimate ceiling and the current preview digest. Both providers use bounded scope, token and time limits. Retained receipts enter `assist.llm_review` as offline, unverified `model_suggestion` evidence. See the [model advice contract](../../docs/DEFAULT_BUNDLE.md#model-advice-e-bpr10-second-part). Additional providers and optional source/diff context remain follow-up work.
 
+**Implemented third part:** `sarasec signals posthog-errors` fetches one bounded issue page with a project-restricted `error_tracking:read` key. The offline PostHog check imports only issue IDs, fixed statuses and first-seen timestamps as advisory observations. Self-hosted Error Tracking uses a dedicated key and binds the snapshot to the configured HTTPS origin and project. [Error tracking snapshot walkthrough](../../docs/DEFAULT_BUNDLE.md#fetch-error-tracking-issues)
+
 ## 8. Runner security, data protection and operations
 
 - **Process execution:** fixed argument arrays, no shell interpolation, allowlisted binaries and command templates, path canonicalization, symlink resolution, temp workspace outside target checkout, no untrusted deserialization, subprocess groups terminated on timeout/cancel, CPU/memory/file/output caps.

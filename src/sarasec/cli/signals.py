@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
 import re
 import ssl
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any
@@ -19,11 +21,13 @@ import typer
 
 from sarasec.core.netgrant import ci_network_restriction
 from sarasec.core.response_deadline import response_deadline
+from sarasec.remote.client import SyncError, endpoint
 
 signals_app = typer.Typer(help="Fetch sanitized advisory runtime snapshots.", no_args_is_help=True)
 MAX_BYTES = 1024 * 1024
 TIMEOUT = 20.0
 HOSTS = {"us": "us.posthog.com", "eu": "eu.posthog.com"}
+ISSUE_STATUSES = {"active", "resolved", "suppressed", "archived", "pending_release"}
 
 
 class Region(StrEnum):
@@ -181,6 +185,89 @@ def fetch_posthog(
     }
 
 
+def fetch_posthog_errors(
+    project_id: int,
+    region: Region | None,
+    max_issues: int,
+    *,
+    self_hosted_origin: str | None = None,
+) -> dict[str, Any]:
+    """Fetch and sanitize the first bounded page of PostHog error tracking issues."""
+    if restriction := ci_network_restriction():
+        raise FetchError(f"credentialed PostHog fetch is disabled: {restriction}")
+    if not (1 <= project_id <= 2**31 and 1 <= max_issues <= 200):
+        raise FetchError("invalid PostHog project or issue limit")
+    if (region is None) == (self_hosted_origin is None):
+        raise FetchError("select one PostHog destination with --region or --self-hosted-origin")
+    origin = None
+    if self_hosted_origin is not None:
+        try:
+            destination = endpoint(self_hosted_origin, allow_loopback_http=False)
+        except SyncError:
+            raise FetchError("self-hosted PostHog requires an HTTPS origin") from None
+        try:
+            destination = replace(destination, host=str(ipaddress.ip_address(destination.host)))
+        except ValueError:
+            pass  # endpoint already validated an ordinary DNS hostname
+        origin = destination.origin
+        host = origin.removeprefix("https://")
+        key_env = "SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY"
+    else:
+        assert region is not None
+        host = HOSTS[region]
+        key_env = "SARASEC_POSTHOG_ERROR_KEY"
+    token = os.environ.get(key_env, "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
+        raise FetchError(f"set {key_env} to a project-restricted error_tracking:read key")
+    query = urlencode({"limit": max_issues, "offset": 0})
+    path = f"/api/projects/{project_id}/error_tracking/issues/?{query}"
+    raw = _get(host, path, token)
+    if len(raw) > MAX_BYTES:
+        raise FetchError("PostHog response exceeds 1 MiB")
+    try:
+        page = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise FetchError("PostHog response is not valid JSON") from None
+    if not isinstance(page, dict) or "next" not in page:
+        raise FetchError("PostHog response must be a bounded issue page")
+    rows, next_page = page.get("results"), page["next"]
+    if (
+        not isinstance(rows, list)
+        or len(rows) > max_issues
+        or (next_page is not None and (not isinstance(next_page, str) or not next_page))
+    ):
+        raise FetchError("PostHog response must be a bounded issue page")
+    now = datetime.now(UTC)
+    issues = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(status := row.get("status"), str):
+            raise FetchError("PostHog returned an invalid error tracking issue")
+        ident = _uuid(row.get("id"))
+        first_seen = _date(value) if (value := row.get("first_seen")) is not None else None
+        if ident in seen or (first_seen is not None and first_seen > now):
+            raise FetchError("PostHog returned a duplicate or future-dated issue")
+        seen.add(ident)
+        issues.append(
+            {
+                "id": ident,
+                "status": status if status in ISSUE_STATUSES else "unknown",
+                "first_seen": first_seen.isoformat() if first_seen else None,
+            }
+        )
+    return {
+        "schema_version": 1,
+        "kind": "error_tracking",
+        "project_id": project_id,
+        "region": region.value if region is not None else "self_hosted",
+        "fetched_at": now.isoformat(),
+        "limit": max_issues,
+        "capped": next_page is not None,
+        "issues": issues,
+        **({"origin": origin} if origin is not None else {}),
+    }
+
+
 @signals_app.command("posthog")
 def posthog(
     project_id: Annotated[int, typer.Option(min=1, max=2**31, help="Selected PostHog project ID.")],
@@ -196,6 +283,26 @@ def posthog(
     """
     try:
         snapshot = fetch_posthog(project_id, region, lookback_hours, max_signals)
+    except FetchError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    typer.echo(json.dumps(snapshot, indent=2, sort_keys=True))
+
+
+@signals_app.command("posthog-errors")
+def posthog_errors(
+    project_id: Annotated[int, typer.Option(min=1, max=2**31, help="Selected PostHog project ID.")],
+    region: Annotated[Region | None, typer.Option(help="PostHog Cloud region.")] = None,
+    self_hosted_origin: Annotated[
+        str | None, typer.Option(help="HTTPS origin of a self-hosted PostHog instance.")
+    ] = None,
+    max_issues: Annotated[int, typer.Option(min=1, max=200)] = 100,
+) -> None:
+    """Print one sanitized page of issues using a project-restricted error_tracking:read key."""
+    try:
+        snapshot = fetch_posthog_errors(
+            project_id, region, max_issues, self_hosted_origin=self_hosted_origin
+        )
     except FetchError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(3) from None
