@@ -30,7 +30,6 @@ from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MOD
 from sarasec.core.planner import effective_module
 from sarasec.core.store import ModuleRevision, StoreError
 from sarasec.core.text import safe_text
-from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 from sarasec.tui.export import ExportFormScroll
