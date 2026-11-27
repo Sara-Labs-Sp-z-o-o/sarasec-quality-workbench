@@ -576,7 +576,7 @@ def test_appcontainer_reaps_detached_descendants(
         "import os, time\n"
         "from pathlib import Path\n"
         "(Path(os.environ['TMPDIR']) / 'child-started').touch()\n"
-        "time.sleep(35)\n"
+        "time.sleep(90)\n"
     )
     (package / "probe.py").write_text(
         f"""

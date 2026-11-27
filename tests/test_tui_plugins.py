@@ -136,9 +136,14 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
         await wait_for(lambda: not apply.has_class("-active") and option.display)
         apply.focus()
         await pilot.press("enter")
-        await wait_for(lambda: app.screen is modules)
-        config = modules.draft.manifest().plugin_checks["org.sarasec.quality/coverage"]
-        assert config.settings == {"min_line_percent": 80}
+
+        def settings_applied() -> bool:
+            if app.screen is not modules:
+                return False
+            config = modules.draft.manifest().plugin_checks.get("org.sarasec.quality/coverage")
+            return config is not None and config.settings == {"min_line_percent": 80}
+
+        await wait_for(settings_applied)
 
 
 async def test_typed_plugin_fields_preserve_unicode_and_accept_explicit_empty_strings(
