@@ -6,33 +6,40 @@ import asyncio
 import sqlite3
 import subprocess
 import threading
+from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 
+from rich.console import Group
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.message import Message
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
+from textual.widgets import Button, Header, Input, Label, Select, Static
 
 from sarasec.baseline.load import BaselineError, check_target, checkout_unusable_reason, verified
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
 from sarasec.core.planner import Plan
-from sarasec.core.runner import compute_seal, execute_plan
+from sarasec.core.runner import ModuleProgress, compute_seal, execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import CheckoutProvenance, RunRecord
+from sarasec.findings.models import CheckoutProvenance, ModuleResult, RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
 from sarasec.policy.engine import evaluate
-from sarasec.tui.findings import ResultsScreen
+from sarasec.tui.findings import ResultsScreen, render_modules, status_style
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.health import HealthConfirmationScreen, service_health_scope
+from sarasec.tui.tables import report_table
 
 
 def _display(value: object, limit: int = 1000) -> str:
@@ -88,6 +95,7 @@ def run_local_plan(
     head_sha: str | None = None,
     base_sha: str | None = None,
     confirmed_health_plan: str | None = None,
+    on_module: ModuleProgress | None = None,
 ) -> RunRecord:
     """Execute, evaluate and persist a local plan using shared backend services."""
     if not repo.is_dir():
@@ -127,6 +135,7 @@ def run_local_plan(
             head_sha=head_sha,
             base_sha=base_sha,
             on_start=on_start,
+            on_module=on_module,
         )
         head_after, state_after = _checkout_state(repo)
         checkout = CheckoutProvenance(
@@ -143,18 +152,62 @@ def run_local_plan(
         return record
 
 
+class RunProgress(Message):
+    def __init__(self, key: str, result: ModuleResult | None) -> None:
+        super().__init__()
+        self.key = key
+        self.result = result
+
+
+class RunFinished(Message):
+    def __init__(self, record: RunRecord | None, error: str | None) -> None:
+        super().__init__()
+        self.record = record
+        self.error = error
+
+
+def render_run_result(record: RunRecord) -> Group:
+    text = Text("RUN RESULTS\n", style="bold cyan", overflow="fold")
+    text.append(
+        f"{_display(record.target_id, 120)} · {_display(record.profile, 120)}\n", style="dim"
+    )
+    verdict = record.verdict
+    if verdict is not None:
+        text.append("Policy  ", style="bold")
+        text.append(verdict.status.value, style=status_style(verdict.status.value))
+        text.append(f"   Baseline: {_display(verdict.baseline.state)}\n")
+        if verdict.baseline.reason:
+            text.append(f"Baseline: {_display(verdict.baseline.reason)}\n", style="yellow")
+    policy_notes = Text(overflow="fold")
+    if verdict is not None:
+        # Policy repeats these module errors in its incomplete reasons. Results retains
+        # the full verdict; the launch summary shows each reason once.
+        shown = {
+            f"{module.key}: {module.status.value} ({module.reason})"
+            for module in record.modules
+            if module.reason
+        }
+        notes = [reason for reason in verdict.incomplete if reason not in shown]
+        if notes:
+            policy_notes.append("\nOTHER POLICY NOTES\n", style="bold cyan")
+            for note in notes:
+                policy_notes.append(f"  {_display(note)}\n", style="yellow")
+    return Group(text, render_modules(record.modules), policy_notes)
+
+
 class RunScreen(Screen[None]):
     """Collect run settings and execute off the terminal event loop."""
 
     BINDINGS = [
         Binding("escape", "back", "Back", priority=True),
         Binding("q", "back", "Back"),
-        Binding("ctrl+x", "cancel_run", "Cancel run", priority=True),
+        Binding("ctrl+x", "cancel_run", "Cancel run", priority=True, id="run-key-cancel"),
         Binding("ctrl+enter", "start_run", "Start", priority=True),
         Binding("enter", "setup_enter", show=False, priority=True),
         Binding("down", "setup_next", show=False, priority=True),
         Binding("up", "setup_previous", show=False, priority=True),
-        Binding("f", "results", "Results"),
+        Binding("f", "results", "Results", id="run-key-results"),
+        Binding("l", "toggle_activity", "Activity", id="run-key-activity"),
     ]
     CSS = """
     #run-layout { height: 1fr; padding: 0 1; }
@@ -163,6 +216,7 @@ class RunScreen(Screen[None]):
     .section-heading { height: auto; color: $text-accent; text-style: bold; margin-top: 1; }
     .section-help { height: auto; color: $text-muted; margin-bottom: 1; }
     #run-intro, #run-status, #run-result, #run-baseline-info, #run-head-info { height: auto; }
+    #run-progress, #run-activity { height: auto; display: none; }
     #run-repo, #run-head, #run-base { height: 3; }
     #run-baseline { width: 100%; }
     #run-start { height: 3; margin-top: 1; }
@@ -185,6 +239,13 @@ class RunScreen(Screen[None]):
         self.head_default = ""
         self.head_manually_edited = False
         self.record: RunRecord | None = None
+        self.current_check: str | None = None
+        self.processed = 0
+        self.recent_results: deque[ModuleResult] = deque(maxlen=5)
+        self.activity: deque[Text] = deque(maxlen=200)
+        self.activity_count = 0
+        self.showing_activity = False
+        self.run_started_at = 0.0
         self.baselines: dict[str, RunRecord] = {}
         self.baseline_warning = ""
 
@@ -253,14 +314,16 @@ class RunScreen(Screen[None]):
                     classes="section-help",
                     markup=False,
                 )
+                yield Static("", id="run-progress", markup=False)
+                yield Static("", id="run-activity", markup=False)
                 yield Static("", id="run-result", markup=False)
-            yield Button("Start run  ·  Ctrl+Enter", id="run-start", disabled=True)
+            yield Button("Start run", id="run-start", disabled=True)
             yield Static(
                 "Ready · Review the checkout, then start the run.",
                 id="run-status",
                 markup=False,
             )
-        yield Footer()
+        yield ShortcutFooter(id="run-shortcuts", include_app_navigation=False)
 
     def on_mount(self) -> None:
         self.query_one("#run-repo", Input).focus()
@@ -397,6 +460,7 @@ class RunScreen(Screen[None]):
         if not self.ready or self.running or self.preparing or self.finished:
             return
         self.preparing = True
+        self.refresh_bindings()
         self._set_setup_disabled(True)
         self.query_one("#run-status", Static).update("Preparing checkout and baseline details…")
         try:
@@ -482,11 +546,14 @@ class RunScreen(Screen[None]):
             return
         self.running = True
         self.refresh_bindings()
-        self.query_one("#run-status", Static).update(
-            "Running… Ctrl+X requests cancellation. Live progress is not available yet."
-        )
+        self.query_one("#run-status", Static).update("Running… Ctrl+X requests cancellation.")
+        for control in self.query(".run-section, #run-details, #run-start"):
+            control.display = False
+        self.run_started_at = monotonic()
+        self._log_activity("Run started")
+        self._render_progress()
+        self._sync_run_view()
         self.query_one("#run-content", VerticalScroll).focus()
-        self.query_one("#run-status", Static).scroll_visible(animate=False)
         self.run_in_background(
             repo, baseline, baseline_source, head_sha, base_sha, confirmed_health_plan
         )
@@ -529,22 +596,116 @@ class RunScreen(Screen[None]):
                 head_sha=head_sha,
                 base_sha=base_sha,
                 confirmed_health_plan=confirmed_health_plan,
+                on_module=self._post_progress,
             )
         except Exception as exc:
-            self.app.call_from_thread(self._finish, None, redact(str(exc), 300))
+            self.post_message(RunFinished(None, redact(str(exc), 300)))
         else:
-            self.app.call_from_thread(self._finish, record, None)
+            self.post_message(RunFinished(record, None))
+
+    def _post_progress(self, key: str, result: ModuleResult | None) -> None:
+        self.post_message(RunProgress(key, result))
+
+    def on_run_progress(self, event: RunProgress) -> None:
+        if not self.running:
+            return
+        if event.result is None:
+            self.current_check = event.key
+            self._log_activity(f"Started: {_display(event.key, 200)}")
+        else:
+            self.current_check = None
+            self.processed += 1
+            self.recent_results.append(event.result)
+            module = event.result
+            line = f"{_display(module.key, 200)} · {module.status.value}"
+            if module.duration_ms:
+                line += f" · {module.duration_ms / 1000:.1f}s"
+            if module.note:
+                line += f" · {_display(module.note, 300)}"
+            self._log_activity(line, style=status_style(module.status.value))
+        self._render_progress()
+
+    def _log_activity(self, message: str, *, style: str = "") -> None:
+        elapsed = int(monotonic() - self.run_started_at)
+        minutes, seconds = divmod(elapsed, 60)
+        line = Text(f"+{minutes:02}:{seconds:02}  ", style="dim")
+        line.append(message, style=style)
+        self.activity.append(line)
+        self.activity_count += 1
+        if self.showing_activity:
+            self._render_activity()
+
+    def _render_activity(self) -> None:
+        text = Text("RUN ACTIVITY\n", style="bold cyan", overflow="fold")
+        text.append("Check events and diagnostics for this run\n\n", style="dim")
+        omitted = self.activity_count - len(self.activity)
+        if omitted:
+            text.append(f"{omitted} earlier events omitted\n\n", style="dim")
+        for line in self.activity:
+            text.append_text(line)
+            text.append("\n")
+        self.query_one("#run-activity", Static).update(text)
+
+    def _sync_run_view(self) -> None:
+        self.query_one("#run-progress", Static).display = self.running and not self.showing_activity
+        self.query_one("#run-activity", Static).display = self.showing_activity
+        self.query_one("#run-result", Static).display = self.finished and not self.showing_activity
+
+    def action_toggle_activity(self) -> None:
+        self.showing_activity = not self.showing_activity
+        if self.showing_activity:
+            self._render_activity()
+        self._sync_run_view()
+        self.query_one("#run-content", VerticalScroll).scroll_home(animate=False)
+
+    def on_run_finished(self, event: RunFinished) -> None:
+        self._finish(event.record, event.error)
+
+    def _render_progress(self) -> None:
+        total = len(self.plan.entries)
+        text = Text("RUN PROGRESS\n", style="bold cyan", overflow="fold")
+        text.append(
+            f"{_display(self.plan.target_id, 120)} · {_display(self.plan.profile, 120)}\n",
+            style="dim",
+        )
+        text.append(f"{self.processed} of {total} plan entries handled\n")
+        if self.cancel_event.is_set():
+            text.append("Cancellation requested · waiting for cleanup\n", style="yellow")
+        elif self.current_check is not None:
+            text.append(f"Running: {_display(self.current_check, 200)}\n")
+        elif self.processed == total:
+            text.append("Finalizing policy and saving the report…\n", style="dim")
+        else:
+            text.append("Waiting for the next check…\n", style="dim")
+        progress = self.query_one("#run-progress", Static)
+        if not self.recent_results:
+            progress.update(text)
+            return
+
+        text.append("\nRECENT OUTCOMES\n", style="bold cyan")
+        table = report_table(separate_rows=False)
+        table.add_column("Check", ratio=3, overflow="fold")
+        table.add_column("Status", ratio=2, overflow="fold")
+        for module in reversed(self.recent_results):
+            table.add_row(
+                Text(_display(module.key, 200), style="bold"),
+                Text(module.status.value, style=status_style(module.status.value)),
+            )
+        progress.update(Group(text, table))
 
     def _finish(self, record: RunRecord | None, error: str | None) -> None:
         self.running = False
         self.finished = True
+        self._sync_run_view()
         self._set_setup_disabled(True)
         if error is not None:
             self.refresh_bindings()
+            self._log_activity(f"Run failed: {safe_text(error)}", style="bold red")
             self.query_one("#run-status", Static).update(f"Run failed: {safe_text(error)}")
             return
         assert record is not None
         self.record = record
+        self._log_activity(f"Run {record.status.value} · report saved", style="bold")
         self.refresh_bindings()
         verdict = record.verdict
         policy = f"Policy {verdict.status.value}" if verdict else "Policy not evaluated"
@@ -552,25 +713,7 @@ class RunScreen(Screen[None]):
             f"Run {safe_text(record.status.value)} · {safe_text(policy)} · "
             f"stored as {safe_text(record.run_id)}"
         )
-        lines = ["", "MODULE RESULTS"]
-        for module in record.modules:
-            note = f" — {_display(module.note)}" if module.note else ""
-            lines.append(
-                f"{_display(module.key, 300)}: {_display(module.status.value, 100)}"
-                f" · {len(module.findings)} finding(s){note}"
-            )
-        if verdict is not None:
-            lines.append("")
-            lines.append(
-                f"POLICY: {safe_text(verdict.status.value)} · "
-                f"Baseline: {safe_text(verdict.baseline.state)}"
-            )
-            if verdict.baseline.reason:
-                lines.append(f"Baseline detail: {_display(verdict.baseline.reason)}")
-            for reason in verdict.incomplete:
-                lines.append(f"Incomplete: {_display(reason)}")
-        lines.append("\nF: inspect results and findings · Esc: return to the plan.")
-        self.query_one("#run-result", Static).update("\n".join(lines))
+        self.query_one("#run-result", Static).update(render_run_result(record))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         focused_id = self.focused.id if self.focused is not None else None
@@ -590,6 +733,10 @@ class RunScreen(Screen[None]):
             return focused_id in {"run-base", "run-head", "run-start"}
         if action == "back":
             return not expanded
+        if action == "cancel_run":
+            return self.running and not self.cancel_event.is_set()
+        if action == "toggle_activity":
+            return self.running or self.finished
         if action == "results":
             return self.record is not None and not self.running
         if action == "start_run":
@@ -626,8 +773,11 @@ class RunScreen(Screen[None]):
             self.app.push_screen(ResultsScreen(self.record, store=self.store))
 
     def action_cancel_run(self) -> None:
-        if self.running:
+        if self.running and not self.cancel_event.is_set():
             self.cancel_event.set()
+            self._log_activity("Cancellation requested", style="yellow")
+            self.refresh_bindings()
+            self._render_progress()
             self.query_one("#run-status", Static).update(
                 "Cancellation requested; waiting for cleanup…"
             )
@@ -643,7 +793,9 @@ class RunScreen(Screen[None]):
         self._back_pending = False
         if self.app.screen is not self:
             return
-        if self.preparing:
+        if self.showing_activity:
+            self.action_toggle_activity()
+        elif self.preparing:
             self.query_one("#run-status", Static).update(
                 "Preparing run settings; please wait a moment."
             )

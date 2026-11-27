@@ -1,6 +1,7 @@
 """Keyboard-first interface backed by the shared target registry."""
 
 import sqlite3
+from functools import cached_property
 from pathlib import Path
 
 from rich.text import Text
@@ -8,7 +9,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Header, Label, ListItem, ListView, Select, Static
+from textual.widgets import Button, Header, Label, ListItem, ListView, Select, Static
 
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
@@ -17,12 +18,32 @@ from sarasec.core.planner import Context, Plan, PlanError, build_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
-from sarasec.tui.export import ExportScreen
-from sarasec.tui.findings import HistoryScreen
+from sarasec.tui.coordinator import CoordinatorPreviewScreen
+from sarasec.tui.export import ExportScreen, ReportPreviewScreen
+from sarasec.tui.findings import (
+    ComparisonChangesScreen,
+    ComparisonScreen,
+    FindingCountsScreen,
+    FindingScreen,
+    HistoryScreen,
+    ResultsScreen,
+)
+from sarasec.tui.footer import ShortcutFooter, single_row_width
+from sarasec.tui.health import HealthConfirmationScreen
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
-from sarasec.tui.modules import ModulesScreen
+from sarasec.tui.modules import (
+    DiffScreen,
+    DiscardScreen,
+    GateConfirmationScreen,
+    ModulesScreen,
+    RevisionScreen,
+)
 from sarasec.tui.plan import PlanScreen
+from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.run import RunScreen
+from sarasec.tui.tables import table_headings, table_row
+from sarasec.tui.triage import TriageScreen
+from sarasec.tui.waivers import WaiverProposalScreen
 
 
 def safe_text(value: str) -> str:
@@ -123,12 +144,41 @@ class WorkbenchApp(App[None]):
     #content { height: 1fr; padding: 1 2; }
     .heading { text-style: bold; margin-bottom: 1; }
     #status { height: auto; margin-bottom: 1; }
-    #targets { height: 1fr; min-height: 3; border: solid $primary; }
+    #targets { height: 1fr; min-height: 3; scrollbar-size-vertical: 1; scrollbar-gutter: stable; }
+    #target-columns { height: auto; padding-right: 1; display: none; }
+    #targets ListItem { padding: 0; }
+    #targets ListItem Label { width: 1fr; }
     #profile-label { margin-top: 1; }
     #profile { width: 100%; max-width: 32; }
     #selection { height: auto; margin-top: 1; }
     #run-target { margin-top: 1; }
     """
+
+    @cached_property
+    def footer_single_row_width(self) -> int:
+        screens = (
+            ComparisonChangesScreen,
+            ComparisonScreen,
+            CoordinatorPreviewScreen,
+            DiffScreen,
+            DiscardScreen,
+            ExportScreen,
+            FindingCountsScreen,
+            FindingScreen,
+            GateConfirmationScreen,
+            HealthConfirmationScreen,
+            HistoryScreen,
+            ModulesScreen,
+            PlanScreen,
+            PluginFieldsScreen,
+            ReportPreviewScreen,
+            ResultsScreen,
+            RevisionScreen,
+            RunScreen,
+            TriageScreen,
+            WaiverProposalScreen,
+        )
+        return single_row_width(self, ((), *(screen.BINDINGS for screen in screens)))
 
     def __init__(self, target_source: TargetSource | None = None) -> None:
         super().__init__()
@@ -146,6 +196,10 @@ class WorkbenchApp(App[None]):
         with VerticalScroll(id="content"):
             yield Static("Targets", classes="heading")
             yield Static("Loading targets…", id="status", markup=False)
+            yield Static(
+                table_row((3, 5, 2), *table_headings("Target", "Repository", "Status")),
+                id="target-columns",
+            )
             yield ListView(id="targets")
             yield Label("Profile for plan and run", id="profile-label")
             yield Select(
@@ -161,7 +215,7 @@ class WorkbenchApp(App[None]):
                 markup=False,
             )
             yield Button("Run selected target", id="run-target", disabled=True)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         try:
@@ -178,10 +232,15 @@ class WorkbenchApp(App[None]):
             return
         self.query_one("#status", Static).update("Select a target. No scan will be started.")
         target_list = self.query_one("#targets", ListView)
+        self.query_one("#target-columns", Static).display = True
         for target in self.targets:
-            suffix = " [invalid]" if target.error else ""
-            label = f"{target.id} — {target.repository}{suffix}"
-            target_list.append(ListItem(Label(safe_text(label), markup=False)))
+            row = table_row(
+                (3, 5, 2),
+                Text(safe_text(target.id), style="bold"),
+                Text(safe_text(target.repository)),
+                Text("Invalid", style="red") if target.error else Text("Ready", style="green"),
+            )
+            target_list.append(ListItem(Label(row)))
         target_list.focus()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
@@ -231,7 +290,7 @@ class WorkbenchApp(App[None]):
 
     async def action_quit(self) -> None:
         for screen in reversed(self.screen_stack):
-            if isinstance(screen, ExportScreen) and screen.defer_quit():
+            if isinstance(screen, (ExportScreen, TriageScreen)) and screen.defer_quit():
                 return
         await super().action_quit()
 

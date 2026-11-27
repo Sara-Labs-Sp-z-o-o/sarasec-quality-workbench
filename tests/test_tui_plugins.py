@@ -186,7 +186,7 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
         assert "quality.coverage" in screen.visible_keys
         table.move_cursor(row=screen.visible_keys.index("quality.coverage"))
         row = table.get_row_at(screen.visible_keys.index("quality.coverage"))
-        assert "org.sarasec.quality" in row[-1]
+        assert "org.sarasec.quality" in str(row[-1])
         await pilot.press("v")
         assert "No session changes yet" in str(screen.query_one("#module-status", Static).render())
         await pilot.press("d")
@@ -220,7 +220,7 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
         assert isinstance(app.screen, ModulesScreen)
         screen = app.screen
         row = screen.query_one(DataTable).get_row_at(screen.visible_keys.index("quality.coverage"))
-        assert "digest_mismatch" in row[-1]
+        assert "digest_mismatch" in str(row[-1])
 
 
 async def test_alias_mode_can_be_repaired_after_plugin_upgrade(tmp_path: Path) -> None:
@@ -388,7 +388,15 @@ async def test_plugin_settings_editor_works_in_short_terminal(tmp_path: Path) ->
         await pilot.press("down", "enter", "m")
         assert isinstance(app.screen, ModulesScreen)
         screen = app.screen
-        screen.query_one(DataTable).move_cursor(row=screen.visible_keys.index("quality.coverage"))
+        table = screen.query_one(DataTable)
+        selected_row = screen.visible_keys.index("quality.coverage")
+        table.move_cursor(row=selected_row)
+        await pilot.resize_terminal(60, 10)
+        for _ in range(30):
+            if len(table.columns) == 2:
+                break
+            await pilot.pause(0.1)
+        assert len(table.columns) == 2 and table.cursor_row == selected_row
         await pilot.press("enter")
         assert isinstance(app.screen, PluginSettingsScreen)
         field = app.screen.query_one(Input)

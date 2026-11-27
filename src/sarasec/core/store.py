@@ -590,24 +590,37 @@ class Store:
             ).fetchone()
         return RunRecord.model_validate_json(row[0]) if row and row[0] else None
 
+    @staticmethod
+    def _triage_report_json(conn: sqlite3.Connection, expected: RunRecord) -> str:
+        row = conn.execute(
+            "SELECT report_json FROM runs WHERE run_id = ?", (expected.run_id,)
+        ).fetchone()
+        if not row or not row[0]:
+            raise StoreError("This run no longer has a stored report.")
+        raw: str = row[0]
+        if RunRecord.model_validate_json(raw) != expected:
+            raise StoreError("The stored report changed. Reopen the finding.")
+        return raw
+
     def list_finding_triage(
-        self, run_id: str, module: str, finding_id: str, fingerprint: str
+        self, report: RunRecord, module: str, finding_id: str, fingerprint: str
     ) -> list[FindingTriage]:
         with closing(self._connect()) as conn:
+            raw = self._triage_report_json(conn, report)
             rows = conn.execute(
                 "SELECT t.action, t.owner, t.reason, t.expires_on, t.recorded_at"
                 " FROM finding_triage t JOIN runs r ON r.run_id = t.run_id"
                 " AND r.target_id = t.target_id AND r.repository IS t.repository"
                 " WHERE t.run_id = ? AND t.module_key = ? AND t.finding_id = ?"
-                " AND t.fingerprint = ?"
+                " AND t.fingerprint = ? AND r.report_json = ?"
                 " ORDER BY t.id DESC LIMIT 20",
-                (run_id, module, finding_id, fingerprint),
+                (report.run_id, module, finding_id, fingerprint, raw),
             ).fetchall()
         return [FindingTriage(*row) for row in rows]
 
     def add_finding_triage(
         self,
-        run_id: str,
+        report: RunRecord,
         module: str,
         finding_id: str,
         fingerprint: str,
@@ -625,13 +638,7 @@ class Store:
         if expires_on < datetime.now(UTC).date():
             raise ValueError("Choose an expiry of today or later.")
         with closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT report_json FROM runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
-            if not row or not row[0]:
-                raise StoreError("This run no longer has a stored report.")
-            raw = row[0]
-            report = RunRecord.model_validate_json(raw)
+            raw = self._triage_report_json(conn, report)
             if not any(
                 (result.key, finding.finding_id, finding.fingerprint)
                 == (module, finding_id, fingerprint)
@@ -654,7 +661,7 @@ class Store:
                     reason,
                     expires_on.isoformat(),
                     _utc_iso(),
-                    run_id,
+                    report.run_id,
                     raw,
                 ),
             ).fetchone()

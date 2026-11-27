@@ -8,7 +8,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Footer, Input, Label, Select, Static
+from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
@@ -21,6 +21,7 @@ from sarasec.plugins.descriptor import (
 )
 from sarasec.plugins.registry import RegisteredCheck
 from sarasec.tui.export import ExportFormScroll
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.inputs import PrintableInput
 
 _ENCODED_STRING = "encoded-string"
@@ -121,7 +122,7 @@ class PluginFieldsScreen(ModalScreen[dict[str, object] | None]):
                 yield field
             yield Button("Apply to draft", id="apply-fields")
             yield Static(id="plugin-field-status", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         return not any(select.expanded for select in self.query(Select))

@@ -1,6 +1,5 @@
 """Exercise stored results and finding navigation using synthetic data."""
 
-import asyncio
 import json
 import threading
 from collections.abc import Callable
@@ -12,8 +11,8 @@ import yaml
 from policy_support import finding, module, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
-from textual.events import Key
 from textual.widgets import Button, Input, ListView, Static
+from tui_render_support import quit_with_ctrl_q, render_text
 
 from sarasec.baseline import LineMap
 from sarasec.config.loader import load_manifest
@@ -107,7 +106,7 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert results.query("#policy-context")
         heading = results.query_one("#findings-heading", Static)
         assert "A · Advisory results (2)" in str(heading.render()) and heading.region.height == 1
-        normal_modules = str(results.query_one("#results-modules", Static).render())
+        normal_modules = render_text(results.query_one("#results-modules", Static).content)
         assert "quality.ruff" in normal_modules and "signals.posthog" not in normal_modules
         await pilot.press("a")
         advisories = app.screen
@@ -123,39 +122,104 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
     assert store.get_run(run.run_id) == run
 
 
-async def test_finding_triage_persists_decisions_without_mutating_the_run(tmp_path: Path) -> None:
+def test_finding_triage_refuses_a_replaced_report(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sarasec.core.store import StoreError
+
+    _, store = app_with_target(tmp_path)
+    item = finding()
+    run = record(module(findings=(item,)), target="demo-app")
+    store.save_run(run)
+    replacement = run.model_copy(update={"repository": "https://github.com/example/other"})
+    store.save_run(replacement)
+    subject = ("quality.ruff", item.finding_id, item.fingerprint)
+    with pytest.raises(StoreError, match="Reopen the finding"):
+        store.add_finding_triage(
+            run,
+            *subject,
+            TriageAction.ACKNOWLEDGED,
+            owner="Quality Team",
+            reason="Confirm the failing case.",
+            expires_on=datetime.now(UTC).date() + timedelta(days=1),
+        )
+    assert store.get_run(run.run_id) == replacement
+    assert not store.list_finding_triage(replacement, *subject)
+
+
+async def test_finding_triage_persists_decisions_without_mutating_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from textual.widgets import Select
 
     app, store = app_with_target(tmp_path)
     item = finding()
     run = record(module(findings=(item,)), target="demo-app")
     store.save_run(run)
+    started, release = threading.Event(), threading.Event()
+    release.set()
+    write = store.add_finding_triage
+
+    def blocked_write(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        if not release.wait(10):
+            raise RuntimeError("The test did not release the triage worker.")
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(store, "add_finding_triage", blocked_write)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.press("down", "enter", "h", "enter", "enter", "t")
         screen = app.screen
         assert isinstance(screen, TriageScreen)
-        screen.query_one("#triage-action", Select).value = TriageAction.ASSIGNED
+        save = screen.query_one("#triage-save", Button)
+        await until(pilot, lambda: not save.disabled, "triage history to load")
+
+        await pilot.press("enter", "down", "enter", "down")
+        assert screen.query_one("#triage-action", Select).value == TriageAction.ASSIGNED
         owner = screen.query_one("#triage-owner", Input)
+        assert owner.has_focus
         owner.value = "[Quality Team]x"
-        owner.focus()
-        await pilot.press("end", "backspace")
-        screen.query_one("#triage-reason", Input).value = "Confirm the failing case."
-        await pilot.click("#triage-save")
-        history = str(screen.query_one("#triage-history", Static).render())
-        assert "assigned" in history and "[Quality Team]" in history
+        await pilot.press("end", "backspace", "enter")
+        reason = screen.query_one("#triage-reason", Input)
+        assert reason.has_focus
+        reason.value = "Confirm the failing case."
+
+        expiry = screen.query_one("#triage-expiry", Input)
+        default_expiry = expiry.value
+        expiry.value = "2000-01-01"
+        assert await pilot.click("#triage-save")
+        status = screen.query_one("#triage-status", Static)
+        await until(pilot, lambda: "today or later" in str(status.render()), "past expiry error")
+        await until(pilot, lambda: not save.disabled, "save to be available again")
+        expiry.value = default_expiry
+
+        started.clear()
+        release.clear()
+        try:
+            assert await pilot.click("#triage-save")
+            await until(pilot, started.is_set, "triage write to start")
+            assert save.disabled
+            await pilot.press("escape")
+            assert app.screen is screen and screen.saving
+        finally:
+            release.set()
+        history = screen.query_one("#triage-history", Static)
+        await until(pilot, lambda: "[Quality Team]" in str(history.render()), "saved decision")
+        await until(pilot, lambda: not screen.saving, "triage write to finish")
+        assert "assigned" in str(history.render())
         await pilot.press("escape", "t")
         assert isinstance(app.screen, TriageScreen)
-        assert "Confirm the failing case." in str(
-            app.screen.query_one("#triage-history", Static).render()
+        reopened = app.screen.query_one("#triage-history", Static)
+        await until(
+            pilot, lambda: "Confirm the failing case." in str(reopened.render()), "reopened decision"
         )
-    subject = (run.run_id, "quality.ruff", item.finding_id, item.fingerprint)
-    records = store.list_finding_triage(*subject)
+
+    subject = ("quality.ruff", item.finding_id, item.fingerprint)
+    records = store.list_finding_triage(run, *subject)
     assert len(records) == 1 and records[0].owner == "[Quality Team]"
-    assert not store.list_finding_triage(
-        run.run_id, "security.sast", item.finding_id, item.fingerprint
-    )
+    assert not store.list_finding_triage(run, "security.sast", item.finding_id, item.fingerprint)
     store.save_run(run)
-    assert store.list_finding_triage(*subject) == records
+    assert store.list_finding_triage(run, *subject) == records
     assert store.get_run(run.run_id) == run
 
 
@@ -189,7 +253,7 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         assert isinstance(app.screen, ResultsScreen)
         summary = str(app.screen.query_one("#results-summary", Static).render())
         assert "incomplete" in summary and "Policy: not evaluated" in summary
-        module_text = str(app.screen.query_one("#results-modules", Static).render())
+        module_text = render_text(app.screen.query_one("#results-modules", Static).content)
         assert "scanner unavailable" in module_text and "analyzed 5 files" in module_text
         listing = app.screen.query_one("#findings-list", ListView)
         assert app.focused is listing
@@ -325,9 +389,9 @@ async def test_untrusted_stored_text_is_safe_and_no_findings_is_not_a_pass(tmp_p
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("down", "enter", "h", "enter")
         assert isinstance(app.screen, ResultsScreen)
-        text = str(app.screen.query_one("#results-modules", Static).render())
+        text = render_text(app.screen.query_one("#results-modules", Static).content)
         assert "\x1b" not in text and "unsafe" in text and "bad�reason" in text
-        assert "COVERAGE" in text and "not reported" in text
+        assert "Coverage" in text and "not reported" in text
         assert "Check module statuses" in str(
             app.screen.query_one("#findings-heading", Static).render()
         )
@@ -408,12 +472,16 @@ def test_module_results_align_columns_and_keep_long_names() -> None:
     second = module(key="security.example", status=ModuleStatus.INCOMPLETE, analyzed=0)
     long_name = "org.example." + "long-name-" * 5
     third = module(key=long_name, status=ModuleStatus.ERROR, reason="unavailable")
-    lines = render_modules((first, second, third)).plain.splitlines()
-    one = next(line for line in lines if line.startswith("quality.example"))
-    two = next(line for line in lines if line.startswith("security.example"))
+    report = render_modules((first, second, third))
+    wide = render_text(report, width=100)
+    one = next(line for line in wide.splitlines() if "quality.example" in line)
+    two = next(line for line in wide.splitlines() if "security.example" in line)
     assert one.index("findings") == two.index("incomplete")
-    assert long_name in lines
-    assert "unavailable" in "\n".join(lines)
+    assert "Coverage and notes" in wide
+    narrow = render_text(report, width=36)
+    assert "Outcome" in narrow and "Coverage:" in narrow
+    assert "unavailable" in narrow
+    assert all(len(line) <= 36 for line in narrow.splitlines())
 
 
 async def test_findings_search_and_pagination(tmp_path: Path) -> None:
@@ -638,14 +706,15 @@ async def click_footer_key(
     pilot: Any, screen: Any, key: str, action_finished: Callable[[], bool]
 ) -> None:
     """Click the key after the recomposed footer has a mouse target."""
-    from textual.widgets._footer import FooterKey
+    from sarasec.tui.footer import ShortcutKey
 
     for _ in range(100):
         # A replacement key can handle the event even when Pilot reports a miss.
         if action_finished():
             return
-        for widget in screen.query(FooterKey):
-            if widget.key == key and widget.region.area and await pilot.click(widget):
+        for widget in screen.query(ShortcutKey):
+            key_matches = widget.active.binding.key == key
+            if key_matches and widget.region.area and await pilot.click(widget):
                 return
         await pilot.pause(0.05)
     raise AssertionError(f"the footer never accepted a click on {key}")
@@ -1076,14 +1145,7 @@ async def test_ctrl_q_quits_from_export_views(tmp_path: Path, phase: str) -> Non
             else:
                 await pilot.press("down")
                 assert app.focused is not None and app.focused.id == "export-path"
-        # Send the real key binding without Pilot.press waiting for the animator after quit.
-        # The animator can shut down before it signals the idle event the pilot is waiting on.
-        quit_key = Key("ctrl+q", None)
-        quit_key.set_sender(app)
-        assert app.is_running and app.post_message(quit_key)
-        async with asyncio.timeout(5):
-            while app.is_running:
-                await asyncio.sleep(0.01)
+        await quit_with_ctrl_q(app)
 
 
 async def test_help_scrolls_in_a_short_terminal(tmp_path: Path) -> None:

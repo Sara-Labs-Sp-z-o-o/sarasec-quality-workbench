@@ -9,7 +9,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Static
+from textual.widgets import Button, Static
 
 from sarasec.bundle import BundleError
 from sarasec.config.loader import manifest_digest
@@ -21,6 +21,7 @@ from sarasec.core.text import safe_text
 from sarasec.plugins.network_preview import preview_lines
 from sarasec.plugins.registry import PluginRegistry
 from sarasec.plugins.windows import windows_bundle_supported
+from sarasec.tui.footer import ShortcutFooter
 
 _SERVICE_HEALTH = "org.sarasec.security/service_health"
 
@@ -110,7 +111,7 @@ class HealthConfirmationScreen(ModalScreen[bool]):
             with Horizontal(id="health-actions"):
                 yield Button("Cancel", id="cancel-health")
                 yield Button("Run GET /health", id="confirm-health", variant="primary")
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "confirm-health")

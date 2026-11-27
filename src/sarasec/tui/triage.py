@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
+from textual.widgets import Button, Header, Input, Label, Select, Static
 
 from sarasec.core.store import Store, StoreError, TriageAction
 from sarasec.core.text import safe_text
-from sarasec.findings.models import Finding
+from sarasec.findings.models import Finding, RunRecord
 from sarasec.tui.export import ExportFormScroll
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.inputs import PrintableInput
 
 
@@ -29,10 +32,12 @@ class TriageScreen(Screen[None]):
     #triage-content Static { height: auto; }
     """
 
-    def __init__(self, store: Store, run_id: str, module: str, finding: Finding) -> None:
+    def __init__(self, store: Store, report: RunRecord, module: str, finding: Finding) -> None:
         super().__init__()
         self.store = store
-        self.subject = (run_id, module, finding.finding_id, finding.fingerprint)
+        self.subject = (report, module, finding.finding_id, finding.fingerprint)
+        self.saving = False
+        self.quit_requested = False
         self.rule_id = finding.rule_id
 
     def compose(self) -> ComposeResult:
@@ -56,16 +61,29 @@ class TriageScreen(Screen[None]):
                 id="triage-expiry",
                 max_length=10,
             )
-            yield Button("Record decision", id="triage-save")
+            yield Button("Record decision", id="triage-save", disabled=True)
             yield Static(id="triage-status", markup=False)
             yield Static(id="triage-history", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
-        self._show_history()
+        self._load_history()
+
+    @work
+    async def _load_history(self) -> None:
+        self.query_one("#triage-history", Static).update("Loading local decisions…")
+        await self._show_history()
+        self.query_one("#triage-save", Button).disabled = False
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        return not any(select.expanded for select in self.query(Select))
+        return not self.saving and not any(select.expanded for select in self.query(Select))
+
+    def defer_quit(self) -> bool:
+        if not self.saving:
+            return False
+        self.quit_requested = True
+        self.query_one("#triage-status", Static).update("Finishing the decision before quitting…")
+        return True
 
     def action_next_field(self) -> None:
         self.focus_next()
@@ -78,34 +96,65 @@ class TriageScreen(Screen[None]):
         self.focus_next()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id != "triage-save" or event.button.disabled or self.saving:
+            return
         action = self.query_one("#triage-action", Select).value
         if not isinstance(action, TriageAction):
             return
         status = self.query_one("#triage-status", Static)
+        value = self.query_one("#triage-expiry", Input).value
         try:
-            value = self.query_one("#triage-expiry", Input).value
             expiry = date.fromisoformat(value)
             if expiry.isoformat() != value:
-                raise ValueError("Enter an expiry in YYYY-MM-DD format.")
-            self.store.add_finding_triage(
+                raise ValueError
+        except ValueError:
+            status.update("Enter an expiry in YYYY-MM-DD format.")
+            status.scroll_visible(animate=False)
+            return
+        owner = self.query_one("#triage-owner", Input).value
+        reason = self.query_one("#triage-reason", Input).value
+        self.saving = True
+        event.button.disabled = True
+        self.refresh_bindings()
+        status.update("Recording decision…")
+        status.scroll_visible(animate=False)
+        self._record(action, owner, reason, expiry)
+
+    @work
+    async def _record(self, action: TriageAction, owner: str, reason: str, expiry: date) -> None:
+        status = self.query_one("#triage-status", Static)
+        try:
+            await asyncio.to_thread(
+                self.store.add_finding_triage,
                 *self.subject,
                 action,
-                owner=self.query_one("#triage-owner", Input).value,
-                reason=self.query_one("#triage-reason", Input).value,
+                owner=owner,
+                reason=reason,
                 expires_on=expiry,
             )
         except (ValueError, OSError, sqlite3.Error, StoreError) as exc:
             status.update(safe_text(str(exc)))
         else:
             status.update("Decision recorded.")
-            self._show_history()
-        status.scroll_visible(animate=False)
+            if not self.quit_requested:
+                await self._show_history()
+        finally:
+            self.saving = False
+            if self.quit_requested:
+                self.app.call_later(self.app.exit)
+            else:
+                self.query_one("#triage-save", Button).disabled = False
+                self.refresh_bindings()
+                status.scroll_visible(animate=False)
 
-    def _show_history(self) -> None:
+    async def _show_history(self) -> None:
         history = self.query_one("#triage-history", Static)
         try:
-            records = self.store.list_finding_triage(*self.subject)
-        except (OSError, sqlite3.Error, StoreError):
+            records = await asyncio.to_thread(self.store.list_finding_triage, *self.subject)
+        except StoreError as exc:
+            history.update(safe_text(str(exc)))
+            return
+        except (OSError, ValueError, sqlite3.Error):
             history.update("Unable to read local decisions.")
             return
         today = datetime.now(UTC).date().isoformat()
