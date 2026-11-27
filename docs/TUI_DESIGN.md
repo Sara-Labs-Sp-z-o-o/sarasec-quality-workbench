@@ -13,11 +13,19 @@ SaraSec is a keyboard-first workbench. A screen should make it easy to tell what
 - Let findings and other primary lists use the available height. Keep long summaries in a bounded scroll area or a separate detail view. Keep the footer available while content scrolls.
 - Sanitize and redact stored text before display. Feed untrusted values to literal text widgets or Rich Text. Keep links inactive in report previews.
 
+## Shared table patterns
+
+Use `sarasec.tui.tables.report_table` for full-width report tables such as Plan, Compare, Finding Counts, live run outcomes, and Module Results. Give each column a short label. Align counts to the right, use explicit status labels, and separate rows that contain several lines of detail. Let the viewport set the width so tables fill the available space.
+
+Use the same table padding and heading colors inside selectable rows. Targets, History, and Findings keep their list selection and shortcuts. The Modules grid keeps its row cursor, with fewer columns and wrapped details at narrower widths. Reserve room for the list scrollbar so column headings remain aligned.
+
+Stack paired fields or collapse secondary columns in compact layouts. Preserve the values and their labels. Test a resize from a wide layout into a compact one and back. Check selection and actions as well as the rendered rows.
+
 ## Keyboard and feedback
 
 - Up and Down move through list rows or form controls. On forms they follow the same order as Tab and Shift+Tab. Left and Right move the caret in a text field.
 - Enter opens a row, opens a closed dropdown, advances from a text field, or activates the focused button. An open dropdown uses arrows for options and Enter to confirm. Escape closes it first, then backs out of the screen.
-- Put screen actions in the Footer. Use Help for grouped shortcuts. Preserve focus and selection when returning from a report, preview, or detail view.
+- Put screen actions in the footer. Show actions for the current state. Use two rows on every screen whenever the widest footer needs them at the current terminal width. Switch all screens to one row when the widest footer fits. Use Help for shortcuts outside the current view. Preserve focus and selection when returning from a report, preview, or detail view.
 - Show clear empty, busy, and error states. Keep unavailable and incomplete states visibly distinct from passed. Surface why an action is unavailable when the operator can fix it.
 
 ## Review a screen change
