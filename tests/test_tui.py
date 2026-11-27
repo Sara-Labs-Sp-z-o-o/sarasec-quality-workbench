@@ -436,12 +436,22 @@ async def test_modules_recovers_an_incompatible_saved_revision(
         await pilot.press("down", "enter", "p")
         assert "cannot be applied" in str(app.query_one("#selection", Static).render())
         await pilot.press("m")
-        assert isinstance(app.screen, ModulesScreen)
-        assert "cannot be applied" in str(app.screen.query_one("#modules-help", Static).render())
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, ModulesScreen) or not app.screen.is_mounted:
+                await pilot.pause(0.02)
+        modules = app.screen
+        assert "cannot be applied" in str(modules.query_one("#modules-help", Static).render())
         await pilot.press("r")
-        assert isinstance(app.screen, RevisionScreen)
-        await pilot.click("#restore-revision")
-        assert isinstance(app.screen, ModulesScreen)
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, RevisionScreen) or not app.screen.is_mounted:
+                await pilot.pause(0.02)
+            restore = app.screen.query_one("#restore-revision", Button)
+            while restore.disabled or not restore.is_on_screen:
+                await pilot.pause(0.02)
+            assert await pilot.click(restore)
+            status = modules.query_one("#module-status", Static)
+            while app.screen is not modules or "Saved local revision" not in str(status.render()):
+                await pilot.pause(0.02)
     state = ModuleConfiguration(store, "demo-app").load(history=True)
     assert state.effective.digest == base.digest
     assert len(state.revisions) == 2 and state.revisions[1] == bad_revision
