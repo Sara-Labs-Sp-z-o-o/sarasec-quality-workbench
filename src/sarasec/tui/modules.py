@@ -32,6 +32,7 @@ from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 from sarasec.tui.export import ExportFormScroll
+from sarasec.tui.plugin_fields import PluginFieldsScreen
 
 
 class ModuleDraft:
@@ -395,7 +396,10 @@ class GateConfirmationScreen(ModalScreen[str | None]):
 class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     """Inspect a plugin check and edit its session settings as JSON."""
 
-    BINDINGS = [Binding("escape", "cancel", "Back")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Back"),
+        Binding("ctrl+f", "fields", "Edit fields", priority=True),
+    ]
     CSS = """
     PluginSettingsScreen { align: center middle; }
     #plugin-box { width: 95%; height: 90%; border: solid $accent; background: $surface; }
@@ -481,11 +485,33 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     def on_mount(self) -> None:
         self.query_one(Input).focus()
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "fields":
+            return self.registered.available and bool(self.registered.check.config.options)
+        return True
+
+    def action_fields(self) -> None:
+        try:
+            settings = self._read_settings(self.query_one(Input).value)
+        except ValueError as exc:
+            self.query_one("#plugin-message", Static).update(safe_text(str(exc)))
+            return
+        self.app.push_screen(PluginFieldsScreen(self.registered, settings), self._after_fields)
+
+    def _after_fields(self, settings: dict[str, object] | None) -> None:
+        if settings is not None:
+            self.dismiss(settings)
+
+    @staticmethod
+    def _read_settings(value: str) -> dict[str, object]:
+        settings = json.loads(value)
+        if not isinstance(settings, dict) or not all(isinstance(k, str) for k in settings):
+            raise ValueError("Settings must be a JSON object with string keys")
+        return settings
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         try:
-            settings = json.loads(event.value)
-            if not isinstance(settings, dict) or not all(isinstance(k, str) for k in settings):
-                raise ValueError("Settings must be a JSON object with string keys")
+            settings = self._read_settings(event.value)
             if not self.registered.available:
                 raise ValueError("Plugin package is unavailable; settings cannot be validated")
             effective_check_config(self.registered.check_id, self.registered.check, settings)
