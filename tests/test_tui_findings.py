@@ -1,5 +1,6 @@
 """Exercise stored results and finding navigation using synthetic data."""
 
+import asyncio
 import json
 import threading
 from collections.abc import Callable
@@ -11,6 +12,7 @@ import yaml
 from policy_support import finding, module, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
+from textual.events import Key
 from textual.widgets import Button, Input, ListView, Static
 
 from sarasec.baseline import LineMap
@@ -1037,8 +1039,14 @@ async def test_ctrl_q_quits_from_export_views(tmp_path: Path, phase: str) -> Non
             else:
                 await pilot.press("down")
                 assert app.focused is not None and app.focused.id == "export-path"
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        # Send the real key binding without Pilot.press waiting for the animator after quit.
+        # The animator can shut down before it signals the idle event the pilot is waiting on.
+        quit_key = Key("ctrl+q", None)
+        quit_key.set_sender(app)
+        assert app.is_running and app.post_message(quit_key)
+        async with asyncio.timeout(5):
+            while app.is_running:
+                await asyncio.sleep(0.01)
 
 
 async def test_help_scrolls_in_a_short_terminal(tmp_path: Path) -> None:
