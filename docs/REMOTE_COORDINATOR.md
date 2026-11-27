@@ -56,6 +56,10 @@ SQLite directory and backups as you would other project metadata.
 
 ## Publish and fetch from the CLI
 
+In the terminal workbench, open a stored run and press `S` to preview its
+version 1 summary. Enter the operator's HTTPS origin and press Enter to check
+its format offline. Use the CLI for authenticated publication.
+
 Use an HTTPS origin supplied by your operator. Preview prints the exact JSON
 on standard output and the destination on standard error. Add `--send` to publish.
 

@@ -27,7 +27,7 @@ from sarasec.baseline.load import BaselineError, check_target, checkout_unusable
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
-from sarasec.core.planner import Plan, PlanStatus
+from sarasec.core.planner import Plan
 from sarasec.core.runner import ModuleProgress, compute_seal, execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
@@ -38,6 +38,7 @@ from sarasec.plugins.registry import PluginRegistry
 from sarasec.policy.engine import evaluate
 from sarasec.tui.findings import ResultsScreen, render_modules, status_style
 from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.health import HealthConfirmationScreen, service_health_scope
 from sarasec.tui.tables import report_table
 
 
@@ -93,13 +94,15 @@ def run_local_plan(
     baseline_source: str | None = None,
     head_sha: str | None = None,
     base_sha: str | None = None,
+    confirmed_health_plan: str | None = None,
     on_module: ModuleProgress | None = None,
 ) -> RunRecord:
     """Execute, evaluate and persist a local plan using shared backend services."""
     if not repo.is_dir():
         raise ValueError("Choose an existing repository directory")
-    if any(e.network_active and e.status is PlanStatus.PLANNED for e in plan.entries):
-        raise ValueError("Network-enabled checks cannot be launched from this screen yet")
+    scope = service_health_scope(plan, manifest, registry)
+    if scope is not None and scope.plan_digest != confirmed_health_plan:
+        raise ValueError("Confirm this service health request before starting the run.")
     if baseline is not None:
         baseline = verified(baseline)
         check_target(baseline, manifest.target.id, manifest.target.repository)
@@ -259,8 +262,8 @@ class RunScreen(Screen[None]):
                         markup=False,
                     )
                     yield Static(
-                        "Uses the saved manifest and plan. Session-only edits are not included. "
-                        "Network-enabled checks are refused here.",
+                        "Uses the effective configuration and plan. "
+                        "A scoped service health request requires destination confirmation.",
                         classes="section-help",
                         markup=False,
                     )
@@ -496,6 +499,7 @@ class RunScreen(Screen[None]):
                         f"Base revision must match selected baseline {baseline.head_sha[:12]}"
                     )
                 source = f"run {run_id}"
+            scope = service_health_scope(self.plan, self.manifest, self.registry)
         except (OSError, RuntimeError, ValueError, StoreError, BaselineError, sqlite3.Error) as exc:
             self.preparing = False
             self._set_setup_disabled(False)
@@ -505,7 +509,41 @@ class RunScreen(Screen[None]):
             )
             self.query_one("#run-status", Static).scroll_visible(animate=False)
             return
+        if scope is not None:
+            self.app.push_screen(
+                HealthConfirmationScreen(scope),
+                lambda confirmed: self._begin_run(
+                    repo,
+                    baseline,
+                    source,
+                    head_sha,
+                    base_sha,
+                    scope.plan_digest if confirmed else None,
+                    cancelled=not confirmed,
+                ),
+            )
+            return
+        self._begin_run(repo, baseline, source, head_sha, base_sha, None)
+
+    def _begin_run(
+        self,
+        repo: Path,
+        baseline: RunRecord | None,
+        baseline_source: str | None,
+        head_sha: str | None,
+        base_sha: str | None,
+        confirmed_health_plan: str | None,
+        *,
+        cancelled: bool = False,
+    ) -> None:
         self.preparing = False
+        if not self.is_attached:
+            return
+        if cancelled:
+            self._set_setup_disabled(False)
+            self.refresh_bindings()
+            self.query_one("#run-status", Static).update("Service health request cancelled.")
+            return
         self.running = True
         self.refresh_bindings()
         self.query_one("#run-status", Static).update("Running… Ctrl+X requests cancellation.")
@@ -516,7 +554,9 @@ class RunScreen(Screen[None]):
         self._render_progress()
         self._sync_run_view()
         self.query_one("#run-content", VerticalScroll).focus()
-        self.run_in_background(repo, baseline, source, head_sha, base_sha)
+        self.run_in_background(
+            repo, baseline, baseline_source, head_sha, base_sha, confirmed_health_plan
+        )
 
     def _validated_baseline(self, run_id: str) -> RunRecord:
         stored = self.store.get_run(run_id)
@@ -541,6 +581,7 @@ class RunScreen(Screen[None]):
         baseline_source: str | None,
         head_sha: str | None,
         base_sha: str | None,
+        confirmed_health_plan: str | None = None,
     ) -> None:
         try:
             record = run_local_plan(
@@ -554,6 +595,7 @@ class RunScreen(Screen[None]):
                 baseline_source=baseline_source,
                 head_sha=head_sha,
                 base_sha=base_sha,
+                confirmed_health_plan=confirmed_health_plan,
                 on_module=self._post_progress,
             )
         except Exception as exc:

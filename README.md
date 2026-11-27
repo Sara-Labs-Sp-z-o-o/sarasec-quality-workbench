@@ -8,7 +8,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 
 > **Status: early development.** The CLI and terminal interface can register targets, preview plans and start local runs. First-party quality and security bundles, baseline comparison, policy evaluation and a GitHub Actions example are available. Coverage is limited and depends on configuration, tools and inputs; SaraSec is not a complete security solution.
 
-![SaraSec terminal dashboard with the demo-app target selected and the standard profile ready for plan preview or a run](docs/assets/screenshots/01-targets.png)
+![Modules table showing off, audit and gate settings and their sources](docs/assets/screenshots/02-modules.png)
 
 ## What works today
 
@@ -22,7 +22,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 - Preview selected diagnostic metadata for an approved local Ollama model, explicitly request unverified advice, and ingest its receipt offline. No source is sent. See the [local advice walkthrough](docs/DEFAULT_BUNDLE.md#local-model-advice-e-bpr10-second-part).
 - Compare findings with a baseline, apply policy and export reports; see the [CI and baselines guide](docs/CI_AND_BASELINES.md).
 - Preview and exchange bounded run summaries with an optional authenticated coordinator. See the [coordinator guide](docs/REMOTE_COORDINATOR.md).
-- Use the terminal interface to select a target, preview a plan, edit session-only module drafts and launch a local run.
+- Use the terminal interface to select a target, preview a plan, save target-local module settings and launch a local run.
 
 A missing or unavailable check is reported as incomplete, not passed. Scanner commands require a supported OS sandbox; execution is refused when one is unavailable, including checks outside the supported offline bundle subset on Windows. See the [bundle guide](docs/DEFAULT_BUNDLE.md), [Windows scanning guide](docs/WINDOWS_SCANS.md), and [known limitations](CONTRIBUTING.md#known-limitations-and-test-gaps).
 
@@ -38,13 +38,21 @@ uv run sarasec plan --target demo-app --profile standard --dry-run
 uv run sarasec tui
 ```
 
-In the TUI, select the target with the arrow keys and Enter. Press `R` or choose **Run selected target** to open run setup directly; `P` previews the saved-manifest plan. The checkout defaults to the directory where SaraSec was started, and the head revision defaults to that checkout's current Git commit. Change either value if needed. In run setup, Enter or Down advances through fields; Enter opens the baseline choices, and Enter on **Start run** begins the scan. Module edits are session-only and are not included in the plan or run. For a baseline comparison, choose a verified stored run for the same target; its scanned revision fills the Base field. During a run, the monitor shows the active check and recent outcomes. Its counter includes plan entries handled without execution. Press `L` for a scrollable activity view of check starts, outcomes, durations where available, and sanitized reasons. Press `Esc` to return to the monitor or results. Activity is available on the current run screen. Ctrl+X appears while a run can still be cancelled. Results show the policy verdict and baseline state after the report is saved. The TUI does not accept diff or rename-map files; use the CLI for changed-line comparisons. Press `H` on a selected target for run history; use `[` and `]` to move between pages; in results, select a finding with the arrow keys and press Enter to inspect it. After a local run, `F` opens its results. Press `/` to search findings by rule, path, message, module, severity or baseline relation; Enter applies the search; use `C` or the Clear search action to clear it. Use `[` and `]` to move between pages.
+In the TUI, select the target with the arrow keys and Enter. Press `R` or choose **Run selected target** to open run setup directly; `P` previews the effective plan. The checkout defaults to the directory where SaraSec was started, and the head revision defaults to that checkout's current Git commit. Change either value if needed. In run setup, Enter or Down advances through fields; Enter opens the baseline choices, and Enter on **Start run** begins the scan. Module edits are session-only and are not included in the plan or run. For a baseline comparison, choose a verified stored run for the same target; its scanned revision fills the Base field. During a run, the monitor shows the active check and recent outcomes. Its counter includes plan entries handled without execution. Press `L` for a scrollable activity view of check starts, outcomes, durations where available, and sanitized reasons. Press `Esc` to return to the monitor or results. Activity is available on the current run screen. Ctrl+X appears while a run can still be cancelled. Results show the policy verdict and baseline state after the report is saved. The TUI does not accept diff or rename-map files; use the CLI for changed-line comparisons. Press `H` on a selected target for run history; use `[` and `]` to move between pages; in results, select a finding with the arrow keys and press Enter to inspect it. After a local run, `F` opens its results. Press `/` to search findings by rule, path, message, module, severity or baseline relation; Enter applies the search; use `C` or the Clear search action to clear it. Use `[` and `]` to move between pages.
+
+Press `M` to edit modules. Use `D` to inspect the draft diff, `V` to validate, and `Ctrl+S` to save a target-local revision in SQLite. Press `R` on a clean draft to preview and restore an earlier revision or the repository manifest. A restore creates a new revision. A change that enables a local gate shows the affected profiles, configured baseline and policy thresholds, then asks for the policy owner before it can be saved. Local TUI plans and runs and local CLI commands using `--target` use the saved revision for the current manifest version. After a manifest change, the repository configuration becomes active until you save a revision for the new version. Explicit `--manifest` invocations and CI use the repository configuration. Configure active network security checks in the repository manifest.
 
 For TUI runs, the head revision is declared metadata. The report also records the observed Git HEAD and whether Git reported tracked or untracked changes before and after the run. Ignored files are not included, and these observations cannot prove that the tree stayed unchanged during a run. A newly recorded baseline with a dirty or unverifiable checkout cannot be used for revision-based comparison. Older reports do not contain these observations.
+
+Press Enter on a plugin-backed module and use `Ctrl+F` to edit its declared fields. Turn on **Override default** for settings you want to set explicitly. Apply the fields to the module draft, then use `Ctrl+S` in Modules to save a local revision.
 
 For a visual walkthrough with an isolated, synthetic finding and no scanner execution, run `uv run python examples/demo_tui_findings.py`. Select the demo target, press `H`, then Enter to open the saved synthetic run. Press `E` on Results or Finding Detail to export the whole run as Markdown, an agent brief, a JSON record, SARIF or a CI summary. In Export, use Up/Down or Tab to move between controls. Enter opens the format menu, advances from the destination field, or activates the focused button. Choose **Preview** to read the selected format before saving. Escape returns to the export form with your selections intact. Choose a new file or an existing folder for the suggested filename. Export refuses a symbolic link or junction entered as the destination and uses normal filesystem resolution for parent folders. Ctrl+Q waits for an active export operation to finish before quitting. The brief contains blocking findings and incomplete checks from the stored verdict. Older runs without a verdict can export the full JSON record. Add `--history-pages` to seed enough synthetic runs to try history pagination.
 
 To try the History comparison, run `uv run --locked python examples/demo_tui_findings.py --compare`. Open History with `H`, move to the earlier run, press `B` to set it as the reference, then select the other run and press `C`. Press `D` for recorded scanner and configuration changes, or `F` for the breakdown of stored findings by severity and recorded baseline relation. Press `R` for the reference results or Enter for the selected results. The comparison shows what each report recorded. Differences in counts do not classify findings or change either verdict.
+
+Press `A` in Results to see the advisory modules and their findings when a run includes advisories. The advisory view has its own search and shows model suggestions and runtime observations for human review.
+
+Press `W` on an eligible blocking finding to prepare a waiver proposal. Enter a reason, proposed approver and expiry, then preview and save a YAML file for the policy owner. The proposal covers the selected finding's fingerprint and its recorded occurrence count. The policy owner can review it as a change to the repository manifest's waivers list. Findings with replaced occurrences require separate policy review.
 
 To register the optional first-party bundles, run:
 
@@ -54,6 +62,35 @@ uv run sarasec plugins bundle add
 ```
 
 Registering the bundle does not enable checks by itself. See the [bundle guide](docs/DEFAULT_BUNDLE.md) for prerequisites, configuration and result semantics. Targets are stored in a local SQLite database under your user data directory; set `SARASEC_HOME` to use another location.
+
+## Screenshots
+
+The screenshots show the synthetic demo target and a seeded example run.
+
+The **Modules** table above shows checks, modes and where their settings come from.
+
+**Targets** shows the selected demo repository and profile before planning a scan.
+
+![SaraSec terminal dashboard with the demo target and standard profile selected](docs/assets/screenshots/01-targets.png)
+
+**Plan** previews the checks and reports adapter availability before execution.
+
+![Scan plan showing network denied and the modes, decisions and adapter availability for the listed checks](docs/assets/screenshots/03-run.png)
+
+**Findings** shows severity and baseline relation alongside the recorded policy verdict.
+
+![Findings list showing high new, medium regressed, and low existing findings after a failed policy evaluation](docs/assets/screenshots/04-findings.png)
+
+**Finding detail** shows the location, evidence and remediation for a selected finding. Press `E` to export an agent brief from the stored run.
+
+![Synthetic finding detail with a file and line, evidence excerpt and remediation guidance](docs/assets/screenshots/05-finding-detail.png)
+
+Regenerate the four synthetic demo captures on macOS or Linux with `rsvg-convert` installed.
+
+```bash
+env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
+  --screenshots docs/assets/screenshots
+```
 
 ## Development
 

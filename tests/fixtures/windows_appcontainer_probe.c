@@ -2,8 +2,10 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <sddl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #define CHECK(condition) do { \
@@ -108,6 +110,73 @@ static int check_token(const wchar_t *capability)
     return 0;
 }
 
+static HANDLE broker_handle(const wchar_t *key)
+{
+    wchar_t value[32], *end;
+    DWORD length = GetEnvironmentVariableW(key, value, ARRAYSIZE(value));
+    unsigned long long handle;
+    if (length == 0 || length >= ARRAYSIZE(value)) {
+        return NULL;
+    }
+    handle = _wcstoui64(value, &end, 10);
+    if (*end != L'\0' || handle == 0 || handle >= UINTPTR_MAX) {
+        return NULL;
+    }
+    return (HANDLE)(uintptr_t)handle;
+}
+
+static int read_pipe(HANDLE pipe, void *buffer, DWORD size)
+{
+    DWORD offset = 0, read;
+    while (offset < size) {
+        CHECK(ReadFile(pipe, (char *)buffer + offset, size - offset, &read, NULL));
+        CHECK(read > 0);
+        offset += read;
+    }
+    return 0;
+}
+
+static int broker_request(HANDLE requests, HANDLE responses, const wchar_t *authority,
+                          const char *expected)
+{
+    char request[384], reply[2048];
+    unsigned char frame[4] = {0};
+    DWORD written, size;
+    int length = snprintf(request, sizeof(request), "GET http://%ls/health HTTP/1.1\r\n"
+                          "Host: %ls\r\n\r\n", authority, authority);
+    CHECK(length > 0 && (size_t)length < sizeof(request));
+    frame[2] = (unsigned char)((unsigned int)length >> 8);
+    frame[3] = (unsigned char)length;
+    CHECK(WriteFile(requests, frame, (DWORD)sizeof(frame), &written, NULL));
+    CHECK(written == sizeof(frame));
+    CHECK(WriteFile(requests, request, (DWORD)length, &written, NULL));
+    CHECK(written == (DWORD)length);
+    CHECK(read_pipe(responses, frame, (DWORD)sizeof(frame)) == 0);
+    size = ((DWORD)frame[0] << 24) | ((DWORD)frame[1] << 16) | ((DWORD)frame[2] << 8) | frame[3];
+    CHECK(size >= 12 && size <= sizeof(reply));
+    CHECK(read_pipe(responses, reply, size) == 0);
+    CHECK(memcmp(reply, "HTTP/1.", 7) == 0 && reply[8] == ' ');
+    CHECK(memcmp(reply + 9, expected, 3) == 0);
+    return 0;
+}
+
+static int check_broker(const wchar_t *allowed, const wchar_t *denied, const wchar_t *capability)
+{
+    const wchar_t *port = wcsrchr(allowed, L':');
+    HANDLE requests = broker_handle(L"SARASEC_BROKER_WRITE_HANDLE");
+    HANDLE responses = broker_handle(L"SARASEC_BROKER_READ_HANDLE");
+    CHECK(port != NULL && port[1] != L'\0');
+    CHECK(requests != NULL && responses != NULL && requests != responses);
+    CHECK(requests != GetStdHandle(STD_OUTPUT_HANDLE) && requests != GetStdHandle(STD_ERROR_HANDLE));
+    CHECK(responses != GetStdHandle(STD_INPUT_HANDLE));
+    CHECK(check_token(capability) == 0);
+    CHECK(broker_request(requests, responses, allowed, "200") == 0);
+    CHECK(broker_request(requests, responses, denied, "403") == 0);
+    CHECK(check_network(port + 1, TRUE) == 0);
+    CHECK(puts("broker probe complete") >= 0);
+    return 0;
+}
+
 int wmain(int argc, const wchar_t *argv[])
 {
     HANDLE file;
@@ -115,8 +184,20 @@ int wmain(int argc, const wchar_t *argv[])
     wchar_t appdata[32768];
     char byte;
 
+    if (argc == 2 && wcscmp(argv[1], L"--no-broker") == 0) {
+        CHECK(GetEnvironmentVariableW(L"SARASEC_BROKER_READ_HANDLE", NULL, 0) == 0);
+        CHECK(GetLastError() == ERROR_ENVVAR_NOT_FOUND);
+        CHECK(GetEnvironmentVariableW(L"SARASEC_BROKER_WRITE_HANDLE", NULL, 0) == 0);
+        CHECK(GetLastError() == ERROR_ENVVAR_NOT_FOUND);
+        CHECK(ReadFile(GetStdHandle(STD_INPUT_HANDLE), &byte, 1, &length, NULL));
+        CHECK(length == 0);
+        return 0;
+    }
     if (argc == 2) {
         return check_network(argv[1], FALSE);
+    }
+    if (argc == 5 && wcscmp(argv[1], L"--broker") == 0) {
+        return check_broker(argv[2], argv[3], argv[4]);
     }
     CHECK(argc == 8 || argc == 9);
     if (check_token(argv[8]) != 0) {

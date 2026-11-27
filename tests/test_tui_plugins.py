@@ -1,14 +1,17 @@
 """Plugin-backed module drafts use the shared registry and validation."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from sarasec.config.loader import load_manifest
+from sarasec.config.loader import LoadedManifest, load_manifest, manifest_digest
+from sarasec.core.module_config import ModuleConfiguration, ModuleConfigurationState
 from sarasec.core.store import Store
 from sarasec.plugins.config import CheckConfigError
+from sarasec.plugins.descriptor import CheckMode
 from sarasec.plugins.package import package_digest
-from sarasec.plugins.registry import load_registry, register_package
+from sarasec.plugins.registry import PluginRegistry, load_registry, register_package
 from sarasec.tui.modules import ModuleDraft
 
 
@@ -35,6 +38,121 @@ def test_plugin_draft_uses_descriptor_modes_and_validation(tmp_path: Path) -> No
     assert draft.manifest().plugin_checks[key].settings["min_line_percent"] == 80
     draft.reset()
     assert draft.diff() == ""
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_editing_an_inherited_plugin_gate_is_not_a_promotion(
+    tmp_path: Path, selected: bool
+) -> None:
+    package = Path("src/sarasec/bundle/quality").resolve()
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    original = load_registry(store).plugins[0]
+    descriptor = original.descriptor
+    assert descriptor is not None
+    checks = tuple(
+        check.model_copy(update={"default_mode": CheckMode.GATE})
+        if check.id == "coverage"
+        else check
+        for check in descriptor.checks
+    )
+    registry = PluginRegistry(
+        (replace(original, descriptor=descriptor.model_copy(update={"checks": checks})),)
+    )
+    key = "org.sarasec.quality/coverage"
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    if selected:
+        manifest = loaded.manifest.model_copy(update={"profiles": {"custom": (key,)}})
+        loaded = LoadedManifest(manifest, loaded.path, manifest_digest(manifest))
+    state = ModuleConfigurationState(loaded, loaded, [])
+    draft = ModuleDraft(loaded.manifest, registry)
+    draft.set_plugin_settings(key, {"min_line_percent": 80})
+    config = ModuleConfiguration(store, loaded.manifest.target.id, registry)
+    assert config.gate_changes(state, draft.manifest()) == ()
+
+
+async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_path: Path) -> None:
+    from textual.widgets import Button, Checkbox, DataTable, Input, Static
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen
+    from sarasec.tui.plugin_fields import PluginFieldsScreen
+
+    store = Store(tmp_path / "state")
+    package = Path("src/sarasec/bundle/quality").resolve()
+    register_package(store, package, package_digest(package))
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    store.register_target(
+        loaded.manifest.target.id, loaded.manifest.target.repository, loaded.path, loaded.digest
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "m")
+        modules = app.screen
+        assert isinstance(modules, ModulesScreen)
+        modules.query_one(DataTable).move_cursor(row=modules.visible_keys.index("quality.coverage"))
+        await pilot.press("enter", "ctrl+f")
+        screen = app.screen
+        assert isinstance(screen, PluginFieldsScreen)
+        option = screen.query_one("#setting-min_line_percent", Input)
+        assert option.disabled and option.value == "0"
+        override = screen.query_one("#override-min_line_percent", Checkbox)
+        override.focus()
+        await pilot.press("space", "down")
+        assert screen.focused is option and not option.disabled
+        option.value = "101"
+        apply = screen.query_one("#apply-fields", Button)
+        apply.focus()
+        await pilot.press("enter")
+        status = screen.query_one("#plugin-field-status", Static)
+        assert "outside [0, 100]" in str(status.render())
+        option.value = "80"
+        override.value = False
+        await pilot.pause()
+        inherited = screen.query_one("#default-min_line_percent", Static)
+        assert not option.display and inherited.display and "0" in str(inherited.render())
+        override.value = True
+        await pilot.pause(0.25)
+        await pilot.press("enter")
+        assert app.screen_stack[-1] is modules
+        config = modules.draft.manifest().plugin_checks["org.sarasec.quality/coverage"]
+        assert config.settings == {"min_line_percent": 80}
+
+
+async def test_typed_plugin_fields_preserve_unicode_and_accept_explicit_empty_strings(
+    tmp_path: Path,
+) -> None:
+    from textual.widgets import Button, Input
+
+    from sarasec.plugins.descriptor import ConfigSchema, StringOption
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.plugin_fields import PluginFieldsScreen
+
+    store = Store(tmp_path / "state")
+    package = Path("src/sarasec/bundle/quality").resolve()
+    register_package(store, package, package_digest(package))
+    check = load_registry(store).check("quality.coverage")
+    assert check is not None
+    option = StringOption(type="string", max_length=100)
+    descriptor = check.check.model_copy(
+        update={"config": ConfigSchema(options={"name": option, "required_value": option})}
+    )
+    name = "team\u00a0name\u202e"
+    settings: dict[str, object] = {"name": name}
+    results: list[dict[str, object] | None] = []
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = PluginFieldsScreen(replace(check, check=descriptor), settings)
+        await app.push_screen(screen, results.append)
+        field = screen.query_one("#setting-name", Input)
+        assert "\u202e" not in field.value and "\\u202e" in field.value
+        field.insert_text_at_cursor("\u202e")
+        assert "\u202e" not in field.value
+        screen.query_one("#apply-fields", Button).focus()
+        await pilot.press("enter")
+    assert results == [{"name": name, "required_value": ""}]
 
 
 async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> None:
@@ -102,7 +220,7 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
         assert isinstance(app.screen, ModulesScreen)
         screen = app.screen
         row = screen.query_one(DataTable).get_row_at(screen.visible_keys.index("quality.coverage"))
-        assert "digest_mismatch" in row[-1]
+        assert "digest_mismatch" in str(row[-1])
 
 
 async def test_alias_mode_can_be_repaired_after_plugin_upgrade(tmp_path: Path) -> None:

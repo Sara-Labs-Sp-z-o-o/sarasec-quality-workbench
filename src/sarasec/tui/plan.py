@@ -35,7 +35,7 @@ def render_plan(
     overview = Text()
     overview.append("PLAN PREVIEW\n", style="bold cyan")
     overview.append("Read-only · no checks will run\n", style="bold yellow")
-    overview.append("Uses the saved manifest; session-only module drafts are not included.\n\n")
+    overview.append("Uses the effective configuration, including saved local revisions.\n\n")
     overview.append("OVERVIEW\n", style="bold cyan")
     overview.append(
         f"  Target: {_safe(plan.target_id)}   Profile: {_safe(plan.profile)}"

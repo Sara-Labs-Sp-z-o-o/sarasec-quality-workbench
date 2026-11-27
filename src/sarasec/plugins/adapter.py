@@ -32,7 +32,6 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from sarasec.bundle import load_lock
 from sarasec.config.loader import canonical_json
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
@@ -52,24 +51,7 @@ from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import CheckKind
 from sarasec.plugins.package import PackageError, copy_package, package_digest
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
-
-# Windows stages the verified package and the tools required by these offline checks.
-_WINDOWS_BUNDLE_CHECKS = {
-    "quality": frozenset(
-        {
-            "architecture",
-            "complexity",
-            "coverage",
-            "duplication",
-            "eslint",
-            "mypy",
-            "ruff",
-            "tests",
-            "typescript",
-        }
-    ),
-    "security": frozenset({"containers_iac", "llm_review", "secrets"}),
-}
+from sarasec.plugins.windows import windows_bundle_supported
 
 PROTOCOL_VERSION = 1
 MAX_FINDINGS = 1000
@@ -208,11 +190,8 @@ class PluginCheckAdapter:
             if (
                 sys.platform == "win32"
                 and ctx.policy.sandbox
-                and any(
-                    item.plugin_id == plugin.plugin_id
-                    and item.digest == current
-                    and check.id in _WINDOWS_BUNDLE_CHECKS.get(item.directory, ())
-                    for item in load_lock()
+                and windows_bundle_supported(
+                    self.registered, current, network=self.grant is not None
                 )
             ):
                 if problem := outside_tool_config(ctx.repo_path, check.id):

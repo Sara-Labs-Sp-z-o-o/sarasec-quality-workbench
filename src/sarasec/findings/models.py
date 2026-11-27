@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 
 class _Model(BaseModel):
@@ -174,6 +174,14 @@ class FindingRef(_Model):
 
 class Violation(FindingRef):
     reason: str
+    occurrences_replaced: bool | None = None  # unknown in reports saved before this field
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        body: dict[str, Any] = handler(self)
+        if self.occurrences_replaced is None:
+            body.pop("occurrences_replaced", None)
+        return body
 
 
 class WaivedFinding(FindingRef):

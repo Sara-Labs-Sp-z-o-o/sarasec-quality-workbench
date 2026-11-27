@@ -1,9 +1,10 @@
-"""Session-only module configuration preview using the shared schema."""
+"""Target-local module settings editor using the shared schema."""
 
 from __future__ import annotations
 
 import difflib
 import json
+import sqlite3
 from collections.abc import Callable
 from copy import deepcopy
 
@@ -15,15 +16,26 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import ModalScreen, Screen
-from textual.widgets import DataTable, Header, Input, Static
+from textual.widgets import Button, DataTable, Header, Input, Select, Static
 
+from sarasec.config.loader import ConfigError, LoadedManifest
 from sarasec.config.schema import Manifest
+from sarasec.core.module_config import (
+    GateChange,
+    ModuleConfiguration,
+    ModuleConfigurationState,
+    validate_module_configuration,
+)
 from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
-from sarasec.core.planner import Context, PlanError, build_plan, effective_module
+from sarasec.core.planner import effective_module
+from sarasec.core.store import ModuleRevision, StoreError
+from sarasec.core.text import safe_text
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
+from sarasec.tui.export import ExportFormScroll
 from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
 
 
@@ -131,34 +143,22 @@ class ModuleDraft:
         self.data = Manifest.model_validate(proposed).model_dump(mode="json")
 
     def validate(self) -> None:
-        manifest = self.manifest()
-        for key, config in manifest.plugin_checks.items():
-            if config.mode == "off":
-                continue
-            registered = self.registry.check(key)
-            if registered is None or not registered.available:
-                raise ValueError(f"{key}: plugin is unavailable")
-            if config.mode not in {mode.value for mode in registered.check.modes}:
-                raise ValueError(f"{key}: mode {config.mode!r} is not allowed")
-            try:
-                effective_check_config(key, registered.check, config.settings)
-            except CheckConfigError as exc:
-                raise ValueError("; ".join((str(exc), *exc.problems))) from exc
-        for profile in manifest.effective_profiles():
-            try:
-                build_plan(manifest, "0" * 64, profile, Context.LOCAL, self.registry)
-            except PlanError as exc:
-                raise ValueError(f"{profile}: {exc}") from exc
+        try:
+            validate_module_configuration(self.manifest(), self.registry)
+        except ConfigError as exc:
+            raise ValueError(" | ".join((str(exc), *exc.problems))) from exc
 
     def reset(self) -> None:
         self.data = deepcopy(self.original)
 
     def diff(self) -> str:
-        before = json.dumps(self.original, indent=2, sort_keys=True).splitlines()
-        after = json.dumps(self.data, indent=2, sort_keys=True).splitlines()
-        return "\n".join(
-            difflib.unified_diff(before, after, "original", "session draft", lineterm="")
-        )
+        return configuration_diff(self.original, self.data, "session draft")
+
+
+def configuration_diff(before: object, after: object, label: str) -> str:
+    lines_before = json.dumps(before, indent=2, sort_keys=True).splitlines()
+    lines_after = json.dumps(after, indent=2, sort_keys=True).splitlines()
+    return "\n".join(difflib.unified_diff(lines_before, lines_after, "current", label, lineterm=""))
 
 
 def format_diff(diff: str) -> Text:
@@ -268,10 +268,142 @@ class DiscardScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class RevisionScreen(ModalScreen[int | None]):
+    BINDINGS = [Binding("escape", "dismiss", "Back")]
+    CSS = """
+    RevisionScreen { align: center middle; }
+    #revision-picker { width: 95%; height: 90%; padding: 1;
+                       border: solid $accent; background: $surface; }
+    #revision-diff { height: 1fr; background: #1e1e1e; }
+    """
+
+    def __init__(
+        self, config: ModuleConfiguration, state: ModuleConfigurationState, draft: ModuleDraft
+    ) -> None:
+        super().__init__()
+        self.config = config
+        self.state = state
+        self.draft = draft
+        self.choices = {revision.id: revision for revision in state.revisions[1:]}
+
+    def compose(self) -> ComposeResult:
+        options = [
+            (
+                Text(
+                    f"Revision {revision.id} · {safe_text(revision.created_at)}"
+                    + (f" · {safe_text(revision.policy_owner)}" if revision.policy_owner else "")
+                ),
+                revision.id,
+            )
+            for revision in self.choices.values()
+        ]
+        options.append((Text("Repository manifest"), 0))
+        with Vertical(id="revision-picker"):
+            yield Static("Restore a previous configuration as a new revision")
+            yield Select(options, value=options[0][1], allow_blank=False, id="revision-choice")
+            with VerticalScroll(id="revision-diff"):
+                yield Static(id="revision-preview", markup=False)
+            yield Button("Restore", id="restore-revision", disabled=True)
+        yield ShortcutFooter()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if not isinstance(event.value, int):
+            return
+        preview = self.query_one("#revision-preview", Static)
+        restore = self.query_one("#restore-revision", Button)
+        revision = self.choices.get(event.value)
+        try:
+            candidate = self.config.effective(self.state.base, revision)
+        except ConfigError as exc:
+            preview.update(safe_text(str(exc)))
+            restore.disabled = True
+            return
+        label = f"revision {revision.id}" if revision else "repository manifest"
+        diff = configuration_diff(
+            self.draft.original, candidate.manifest.model_dump(mode="json"), label
+        )
+        preview.update(format_diff(diff) if diff else "The configuration matches this revision.")
+        restore.disabled = False
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        value = self.query_one("#revision-choice", Select).value
+        if event.button.id == "restore-revision" and isinstance(value, int):
+            self.dismiss(value)
+
+
+class GateConfirmationScreen(ModalScreen[str | None]):
+    AUTO_FOCUS = "#gate-policy-owner"
+    BINDINGS = [
+        Binding("escape", "dismiss", "Cancel"),
+        Binding("up", "move_focus", show=False, priority=True),
+        Binding("down", "move_focus", show=False, priority=True),
+    ]
+    CSS = """
+    GateConfirmationScreen { align: center middle; }
+    #gate-confirmation { width: 90%; height: auto; max-height: 90%;
+                         padding: 1 2; border: solid $accent; background: $surface; }
+    #gate-confirmation Static { height: auto; }
+    """
+
+    def __init__(self, changes: tuple[GateChange, ...], baseline_ref: str) -> None:
+        super().__init__()
+        self.changes = changes
+        self.baseline_ref = baseline_ref
+
+    def compose(self) -> ComposeResult:
+        lines = [
+            "Confirm new local gates",
+            f"Configured baseline ref: {safe_text(self.baseline_ref)}",
+            "Choose a stored baseline at run setup. The default is no baseline.",
+        ]
+        for change in self.changes:
+            profiles = ", ".join(change.profiles) or "outside the configured profiles"
+            lines.append(
+                f"{change.key} · {profiles} · severity ≥ {change.threshold.min_severity.value}"
+                f" · confidence ≥ {change.threshold.min_confidence.value}"
+            )
+        lines.extend(
+            (
+                "",
+                "Eligible findings can block local runs. "
+                "Missing baseline or coverage can make a run incomplete.",
+                "CI uses the repository manifest. Record the policy owner before saving.",
+            )
+        )
+        with ExportFormScroll(id="gate-confirmation"):
+            yield Static("\n".join(lines), markup=False)
+            yield Input(
+                placeholder="Policy owner",
+                max_length=100,
+                restrict=r"[^\x00-\x1f\x7f-\x9f]*",
+                id="gate-policy-owner",
+            )
+            yield Button("Confirm gates", id="confirm-gates", disabled=True)
+        yield ShortcutFooter()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        owner = event.value.strip()
+        self.query_one("#confirm-gates", Button).disabled = not (owner and owner.isprintable())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if not (button := self.query_one("#confirm-gates", Button)).disabled:
+            button.focus()
+
+    def action_move_focus(self) -> None:
+        self.focus_next()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "confirm-gates":
+            self.dismiss(self.query_one("#gate-policy-owner", Input).value.strip())
+
+
 class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     """Inspect a plugin check and edit its session settings as JSON."""
 
-    BINDINGS = [Binding("escape", "cancel", "Back")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Back"),
+        Binding("ctrl+f", "fields", "Edit fields", priority=True),
+    ]
     CSS = """
     PluginSettingsScreen { align: center middle; }
     #plugin-box { width: 95%; height: 90%; border: solid $accent; background: $surface; }
@@ -357,11 +489,33 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     def on_mount(self) -> None:
         self.query_one(Input).focus()
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "fields":
+            return self.registered.available and bool(self.registered.check.config.options)
+        return True
+
+    def action_fields(self) -> None:
+        try:
+            settings = self._read_settings(self.query_one(Input).value)
+        except ValueError as exc:
+            self.query_one("#plugin-message", Static).update(safe_text(str(exc)))
+            return
+        self.app.push_screen(PluginFieldsScreen(self.registered, settings), self._after_fields)
+
+    def _after_fields(self, settings: dict[str, object] | None) -> None:
+        if settings is not None:
+            self.dismiss(settings)
+
+    @staticmethod
+    def _read_settings(value: str) -> dict[str, object]:
+        settings = json.loads(value)
+        if not isinstance(settings, dict) or not all(isinstance(k, str) for k in settings):
+            raise ValueError("Settings must be a JSON object with string keys")
+        return settings
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         try:
-            settings = json.loads(event.value)
-            if not isinstance(settings, dict) or not all(isinstance(k, str) for k in settings):
-                raise ValueError("Settings must be a JSON object with string keys")
+            settings = self._read_settings(event.value)
             if not self.registered.available:
                 raise ValueError("Plugin package is unavailable; settings cannot be validated")
             effective_check_config(self.registered.check_id, self.registered.check, settings)
@@ -388,6 +542,7 @@ class ModulesScreen(Screen[None]):
         Binding("v", "validate", "Validate"),
         Binding("d", "diff", "Diff"),
         Binding("r", "reset", "Rollback"),
+        Binding("ctrl+s", "save", "Save"),
         Binding("slash", "search", "Search"),
         Binding("enter", "inspect_plugin", "Plugin details", priority=True),
     ]
@@ -400,10 +555,26 @@ class ModulesScreen(Screen[None]):
     #module-status { height: auto; }
     """
 
-    def __init__(self, manifest: Manifest, registry: PluginRegistry | None = None) -> None:
+    def __init__(
+        self,
+        manifest: Manifest,
+        registry: PluginRegistry | None = None,
+        *,
+        local: tuple[ModuleConfiguration, ModuleConfigurationState] | None = None,
+    ) -> None:
         super().__init__()
         self.draft = ModuleDraft(manifest, registry)
         self._table_width: int | None = None
+        self.local = local
+        self.visible_keys: list[str] = []
+        self.invalid_plugins = [
+            f"{plugin.plugin_id}: {plugin.reason or plugin.availability.value}"
+            for plugin in self.draft.registry.plugins
+            if plugin.descriptor is None
+        ]
+        self._set_keys(manifest)
+
+    def _set_keys(self, manifest: Manifest) -> None:
         # An aliased check is represented by its built-in row. Keep a separate row when a
         # profile explicitly names the plugin ID: that is a distinct planner entry with its
         # own mode, and must not be hidden behind the alias.
@@ -427,22 +598,29 @@ class ModulesScreen(Screen[None]):
             + sorted(plugin_keys)
             + [f"integrations.{key}" for key in INTEGRATIONS]
         )
-        self.visible_keys: list[str] = []
-        self.invalid_plugins = [
-            f"{plugin.plugin_id}: {plugin.reason or plugin.availability.value}"
-            for plugin in self.draft.registry.plugins
-            if plugin.descriptor is None
-        ]
+
+    def _help(self) -> str:
+        if self.local is None:
+            text = "Session preview. Enter opens plugin settings."
+        else:
+            _, state = self.local
+            revision = (
+                f"revision {state.revisions[0].id}" if state.revisions else "repository manifest"
+            )
+            text = (
+                f"Local config · schema {state.base.manifest.schema_version} · {revision}"
+                " · CI uses repo manifest"
+            )
+            if state.recovery_reason:
+                text += "\n" + safe_text(state.recovery_reason)
+        if self.invalid_plugins:
+            text += "\nUnavailable descriptors: " + safe_text(" | ".join(self.invalid_plugins))
+        return text
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="modules-content"):
-            help_text = "Session preview only · Changes are unsaved and CI policy is unaffected."
-            if self.invalid_plugins:
-                invalid = "; ".join(self.invalid_plugins)
-                safe = "".join(c if c.isprintable() else "�" for c in invalid)
-                help_text += f"\nUnavailable descriptors: {safe}"
-            yield Static(help_text, id="modules-help", markup=False)
+            yield Static(self._help(), id="modules-help", markup=False)
             yield Input(placeholder="Filter modules (/ to focus)", id="module-filter")
             yield DataTable(id="module-table", cursor_type="row", zebra_stripes=True)
             yield Static(
@@ -451,6 +629,11 @@ class ModulesScreen(Screen[None]):
                 markup=False,
             )
         yield ShortcutFooter()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "save" and self.local is None:
+            return False
+        return True
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
@@ -492,10 +675,26 @@ class ModulesScreen(Screen[None]):
             widths = (name_width, 10, 9, 8, flexible - name_width)
         for heading, column_width in zip(headings, widths, strict=True):
             table.add_column(heading, width=column_width)
+        base = self.local[1].base.manifest if self.local is not None else None
+        current = self.local[1].effective.manifest if self.local is not None else None
         for key in self.visible_keys:
             mode, source = self.draft.mode(key)
             spec = MODULES_BY_KEY.get(key)
             registered = self.draft.registered(key)
+            if source != "draft" and base is not None and current is not None:
+                check_id = registered.check_id if registered else key
+                overridden = base.plugin_checks.get(check_id) != current.plugin_checks.get(check_id)
+                if spec is not None:
+                    overridden |= base.checks.get(spec.group, {}).get(
+                        spec.name
+                    ) != current.checks.get(spec.group, {}).get(spec.name)
+                elif key.startswith("integrations."):
+                    name = key.split(".", 1)[1]
+                    overridden = getattr(base.integrations, name) != getattr(
+                        current.integrations, name
+                    )
+                if overridden:
+                    source = "local"
             if "/" in key:
                 network = (
                     "yes"
@@ -558,19 +757,21 @@ class ModulesScreen(Screen[None]):
             return
         self.refresh_rows()
         self.query_one("#module-status", Static).update(
-            f"{key}: {self.draft.mode(key)[0]} (session preview only; not saved)"
+            f"{key}: {self.draft.mode(key)[0]} in draft"
         )
 
     def action_validate(self) -> None:
         try:
-            self.draft.validate()
-        except (ValidationError, ValueError) as exc:
-            message = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else str(exc)
-            safe = "".join(c if c.isprintable() else "�" for c in message)
-            self.query_one("#module-status", Static).update(f"Invalid: {safe}")
+            if self.local is None:
+                self.draft.validate()
+            else:
+                config, state = self.local
+                config.prepare(state, self.draft.manifest())
+        except (ConfigError, ValidationError, ValueError) as exc:
+            self._show_error("Invalid", exc)
         else:
             self.query_one("#module-status", Static).update(
-                "Draft is valid; session changes are not saved."
+                "Draft is valid."
                 if self.draft.diff()
                 else "Configuration is valid. No session changes yet."
             )
@@ -608,9 +809,7 @@ class ModulesScreen(Screen[None]):
             self.query_one("#module-status", Static).update(f"Settings rejected: {exc}")
             return
         self.refresh_rows()
-        self.query_one("#module-status", Static).update(
-            f"{key}: settings updated in session draft only."
-        )
+        self.query_one("#module-status", Static).update(f"{key}: settings updated in draft.")
 
     def action_diff(self) -> None:
         self.app.push_screen(DiffScreen(self.draft.diff(), self._after_reset))
@@ -618,8 +817,90 @@ class ModulesScreen(Screen[None]):
     def action_reset(self) -> None:
         if self.draft.diff():
             self.app.push_screen(DiscardScreen("Roll back session changes?"), self._after_reset)
+        elif self.local is not None and self.local[1].revisions:
+            self.app.push_screen(RevisionScreen(*self.local, self.draft), self._after_restore)
         else:
             self.query_one("#module-status", Static).update("There are no session changes.")
+
+    def action_save(self) -> None:
+        if self.local is None:
+            return
+        if not self.draft.diff():
+            self.query_one("#module-status", Static).update("There are no draft changes.")
+            return
+        config, state = self.local
+        draft = self.draft.manifest()
+        self._confirm_gates(
+            draft, lambda owner: config.save(state, draft, policy_owner=owner), "Save failed"
+        )
+
+    def _after_restore(self, revision_id: int | None) -> None:
+        if self.local is None or revision_id is None:
+            return
+        config, state = self.local
+        revision = next((r for r in state.revisions[1:] if r.id == revision_id), None)
+        if revision_id != 0 and revision is None:
+            return
+        try:
+            draft = config.effective(state.base, revision).manifest
+        except ConfigError as exc:
+            self._show_error("Restore failed", exc)
+            return
+        self._confirm_gates(
+            draft,
+            lambda owner: config.restore(
+                state, revision.id if revision else None, policy_owner=owner
+            ),
+            "Restore failed",
+        )
+
+    def _confirm_gates(
+        self,
+        draft: Manifest,
+        write: Callable[[str | None], tuple[LoadedManifest, ModuleRevision]],
+        error: str,
+    ) -> None:
+        assert self.local is not None
+        config, state = self.local
+        try:
+            changes = config.gate_changes(state, draft)
+        except ConfigError as exc:
+            self._show_error(error, exc)
+            return
+
+        def commit(owner: str | None) -> None:
+            try:
+                effective, revision = write(owner)
+            except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
+                self._show_error(error, exc)
+            else:
+                self._use_revision(effective, revision)
+
+        if changes:
+            self.app.push_screen(
+                GateConfirmationScreen(changes, draft.target.baseline_ref),
+                lambda owner: commit(owner) if owner is not None else None,
+            )
+        else:
+            commit(None)
+
+    def _show_error(self, label: str, exc: Exception) -> None:
+        problems = exc.problems if isinstance(exc, ConfigError) else ()
+        message = safe_text(" | ".join((str(exc), *problems)))
+        self.query_one("#module-status", Static).update(f"{label}: {message}")
+
+    def _use_revision(self, effective: LoadedManifest, revision: ModuleRevision) -> None:
+        assert self.local is not None
+        config, state = self.local
+        self.local = (
+            config,
+            ModuleConfigurationState(state.base, effective, [revision, *state.revisions]),
+        )
+        self.draft = ModuleDraft(effective.manifest, self.draft.registry)
+        self._set_keys(effective.manifest)
+        self.refresh_rows()
+        self.query_one("#modules-help", Static).update(self._help())
+        self.query_one("#module-status", Static).update(f"Saved local revision {revision.id}.")
 
     def _after_reset(self, confirm: bool | None) -> None:
         if not confirm:

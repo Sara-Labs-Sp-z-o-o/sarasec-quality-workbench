@@ -705,6 +705,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         baseline_source: str | None = None,
         head_sha: str | None = None,
         base_sha: str | None = None,
+        confirmed_health_plan: str | None = None,
         on_module: ModuleProgress | None = None,
     ) -> RunRecord:
         assert on_module is not None
@@ -722,6 +723,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
             baseline_source=baseline_source,
             head_sha=head_sha,
             base_sha=base_sha,
+            confirmed_health_plan=confirmed_health_plan,
             on_module=on_module,
         )
 
@@ -848,6 +850,106 @@ def test_network_enabled_plan_is_refused_before_running(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Network-enabled"):
         run_local_plan(plan, loaded.manifest, PluginRegistry(), store, tmp_path, threading.Event())
     assert not store.path.exists()
+
+
+async def test_service_health_requires_a_destination_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yaml
+    from textual.containers import VerticalScroll
+    from textual.widgets import Input, Static
+
+    from sarasec.plugins.package import package_digest
+    from sarasec.plugins.registry import load_registry, register_package
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.health import HealthConfirmationScreen
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    monkeypatch.setattr("sarasec.core.netgrant.in_pull_request_job", lambda: False)
+    monkeypatch.setattr("sarasec.core.netgrant.ci_network_restriction", lambda: None)
+    monkeypatch.setattr("sarasec.core.planner.egress_support", lambda: None)
+    check = "org.sarasec.security/service_health"
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    body = manifest.model_dump(mode="json")
+    body["target"]["environments"] = ["isolated_test"]
+    body["execution"].update(network="allowed", default_profile="health")
+    body["profiles"]["health"] = [check]
+    host = "health." + ".".join(("a" * 60, "b" * 60, "c" * 60)) + ".test"
+    body["network_tests"].update(
+        allowed_environments=["isolated_test"],
+        allowed_hosts=[f"{host}:8080"],
+        max_requests=1,
+    )
+    body["plugin_checks"][check] = {
+        "mode": "advisory",
+        "settings": {"base_url": f"http://{host}:8080"},
+    }
+    path = tmp_path / "manifest.yaml"
+    path.write_text(yaml.safe_dump(body), encoding="utf-8")
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    store.register_target(
+        manifest.target.id, manifest.target.repository, loaded.path, loaded.digest
+    )
+    package = Path("src/sarasec/bundle/security").resolve()
+    register_package(store, package, package_digest(package))
+    registry = load_registry(store)
+    plan = build_plan(loaded.manifest, loaded.digest, "health", Context.LOCAL, registry)
+    with pytest.raises(ValueError, match="Confirm this service health request"):
+        run_local_plan(plan, loaded.manifest, registry, store, tmp_path, threading.Event())
+    with pytest.raises(ValueError, match="Confirm this service health request"):
+        run_local_plan(
+            plan,
+            loaded.manifest,
+            registry,
+            store,
+            tmp_path,
+            threading.Event(),
+            confirmed_health_plan="different-plan",
+        )
+
+    approved: list[str | None] = []
+
+    def record_launch(
+        self: RunScreen,
+        repo: Path,
+        baseline: RunRecord | None,
+        source: str | None,
+        head: str | None,
+        base: str | None,
+        confirmation: str | None,
+    ) -> None:
+        approved.append(confirmation)
+
+    monkeypatch.setattr(RunScreen, "run_in_background", record_launch)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 10)) as pilot:
+        await pilot.press("down", "enter", "r")
+        screen = app.screen
+        assert isinstance(screen, RunScreen)
+        await app.workers.wait_for_complete()
+        assert screen.ready
+        screen.query_one("#run-repo", Input).value = str(tmp_path)
+        await pilot.press("ctrl+enter")
+        confirmation = app.screen
+        assert isinstance(confirmation, HealthConfirmationScreen)
+        details = confirmation.query_one("#health-details", VerticalScroll)
+        assert confirmation.focused is details and details.scroll_y == 0
+        assert details.max_scroll_y > 0
+        displayed = str(confirmation.query_one("#health-scope", Static).render())
+        assert displayed.startswith(f"GET http://{host}:8080/health")
+        assert "isolated_test" in displayed and "1 requests" in displayed
+        await pilot.press("pagedown")
+        await pilot.pause(0.25)
+        assert details.scroll_y > 0
+        assert not approved
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is screen and not approved
+        await pilot.press("ctrl+enter")
+        assert isinstance(app.screen, HealthConfirmationScreen)
+        await pilot.click("#confirm-health")
+        assert approved == [plan.digest]
 
 
 async def test_run_screen_shows_runner_failure_without_claiming_success(

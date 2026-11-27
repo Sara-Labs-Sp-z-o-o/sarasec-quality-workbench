@@ -1,11 +1,13 @@
 # Scanning from a Windows workstation
 
 Native Windows supports the default bundle's offline Ruff, mypy, complexity,
-duplication, and architecture checks. It also supports the TypeScript, ESLint,
-JUnit, and coverage report readers. The TruffleHog secret scan and Trivy
-configuration scan also run offline.
+duplication, architecture, and test integrity checks. It also supports the
+TypeScript, ESLint, JUnit, coverage, and performance-budget report readers.
+The TruffleHog secret scan and Trivy configuration scan also run offline.
 The `assist.llm_review` check reads saved Ollama advice receipts as advisory
 findings inside AppContainer.
+The `security.dependencies` check reads saved OSV-Scanner reports offline.
+The advisory `signals.posthog` check reads saved, sanitized snapshots offline.
 Use an x64 Windows installation with NTFS and standalone CPython (3.12–3.14).
 Ruff needs `ruff.exe` on the trusted search path. The secret scan needs
 `trufflehog.exe` (3.x) on that path and disables credential verification and
@@ -39,8 +41,28 @@ dependency types make the check incomplete. The check also reports incomplete
 when the runner detects import suppression in configuration or in files
 selected or followed by mypy, or when it cannot verify which files mypy analyzed.
 
-Run other checks, including checks with explicit network grants, in an
-Ubuntu 24.04 Linux VM with unprivileged user namespaces and bubblewrap available.
+## Scoped service health checks
+
+The first-party `org.sarasec.security/service_health` check can use an explicit
+network grant on Windows. It makes one `GET /health` request to the HTTP(S)
+origin of a service you operate and records its status as advisory evidence.
+The broker enforces the manifest's allowed host, environment, and budgets. A
+successful check records one completed health request. The AppContainer makes
+the request through inherited pipes while the host handles upstream HTTPS
+verification. The plugin stays off until selected in a profile with a grant.
+The TUI previews the exact endpoint and grant for a local run. Choose
+**Run GET /health** to confirm the request. The CLI also supports manual and
+scheduled contexts.
+
+Add the check to a profile by its full ID. Set `plugin_checks` mode to
+`advisory`, `settings.base_url` to the origin, and `settings.environment` to
+the matching declared environment. Set `execution.network` to `allowed` and
+include that environment and the endpoint's host and port in `network_tests`.
+The CLI plan shows the exact request and the grant before the check runs.
+
+Other network checks and third-party plugins require a supported POSIX sandbox.
+On Windows you can use an Ubuntu 24.04 Linux VM with unprivileged user namespaces
+and bubblewrap available.
 
 Install Git and bubblewrap using the distribution's packages. Install Python
 3.12 or newer and uv as described in the [project quick start](../README.md#getting-started).
@@ -92,8 +114,7 @@ See Microsoft's [WSL installation guide](https://learn.microsoft.com/en-us/windo
 and [per-distro configuration reference](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
 
 Native Windows execution is tracked in [issue #39](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/39).
-This issue also tracks scoped Windows network grants and broader plugin and
-scanner support.
+The supported checks and prerequisites above define the native Windows scope.
 
 The workbench resolves the input path used as a checkout or plugin package root.
 An NTFS junction supplied as the root selects its destination directory for
@@ -119,4 +140,8 @@ read-only `registryRead` capability. The same native boundary probe checks the
 token and repeats the filesystem and loopback tests with that capability.
 Native CI also holds a handle to a live detached descendant and checks that
 the job reaps it after normal exit, timeout, cancellation, and output overflow.
+The broker transport test passes requests over two dedicated inherited pipe
+handles. It checks that the host broker accepts only the granted synthetic
+endpoint while AppContainer still denies direct TCP access. The probe's stdout
+stays separate from the exchange. [Win32 handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance)
 [Microsoft AppContainer API](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)

@@ -8,11 +8,11 @@ target and allowed for network tests. There is no production environment, so a p
 scan can never be granted.
 
 The sandbox gives a granted command no network of its own. The host enforces the grant in
-:mod:`sarasec.core.egress`: the command reaches the listed hosts only through the host's broker
-(``SARASEC_EGRESS_PROXY``), which applies the hosts, ports, addresses and budgets. The grant is
-also handed to the check (``SARASEC_NETWORK_GRANT``) so it can apply stricter rules of its own,
-but nothing depends on it doing so. Where the host cannot confine the network (anything but macOS
-and Linux with a working sandbox) the grant is refused, never left unenforced.
+:mod:`sarasec.core.egress`. The command reaches the broker over the POSIX proxy or inherited
+Windows pipes. The broker checks hosts, ports, addresses and budgets. The grant is also handed
+to the check (``SARASEC_NETWORK_GRANT``) so it can apply stricter rules of its own,
+but nothing depends on it doing so. The host refuses grants for checks without a supported
+confined transport.
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ def ci_network_restriction() -> str | None:
     """
     if in_pull_request_job():
         return "pull request CI jobs"
-    if not any(name in os.environ for name in _CI_MARKERS):
+    if not in_ci_job():
         return None
     if (
         os.environ.get("GITHUB_ACTIONS") == "true"
@@ -128,6 +128,10 @@ def ci_network_restriction() -> str | None:
     ):
         return None
     return "CI job context is unknown; a confirmed non-PR event is required"
+
+
+def in_ci_job() -> bool:
+    return any(name in os.environ for name in _CI_MARKERS)
 
 
 def network_grant(manifest: Manifest, *, pull_request: bool) -> NetworkGrant | str:

@@ -408,8 +408,39 @@ checks:
     permissions: {network: true, writable_output: false}
     entrypoint: {script: prompt_redteam_check.py}
 
+  - id: service_health
+    title: Service health endpoint
+    description: Makes one read-only request to /health on an explicitly granted service.
+    category: integration
+    kind: advisory
+    contexts: [local, scheduled, manual]
+    modes: ["off", advisory]
+    default_mode: "off"
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 256
+          default: ""
+          description: HTTP(S) origin of a service you operate, with no credentials or path.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: The declared environment of the health endpoint.
+    outputs: [findings]
+    resources: {timeout_s: 45, max_output_bytes: 8192}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: service_health_check.py}
+
 extensions:
   org.sarasec.http-preview:
+    service_health:
+      base_url_option: base_url
+      environment_option: environment
+      requests: [{method: GET, path: /health}]
+
     dast:
       base_url_option: base_url
       environment_option: environment

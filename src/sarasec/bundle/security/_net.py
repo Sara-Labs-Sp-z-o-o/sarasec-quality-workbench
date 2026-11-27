@@ -1,11 +1,10 @@
 """Budgeted HTTP for the dynamic checks, through the host's egress proxy (standard library only).
 
-The host gives a network-granted check no network of its own: the sandbox leaves only a loopback
-proxy (``SARASEC_EGRESS_PROXY``) whose other end is the host's egress broker. The broker enforces
-the grant outside this process: the host and port must be listed, the name is resolved and every
-address checked against the environment (``isolated_test``: loopback or private; ``staging``:
-public; never link-local, metadata, multicast or unspecified ones) and the connection goes to the
-checked address, so a name that changes its answer cannot move a request elsewhere.
+The host gives a network-granted check no network of its own. The check reaches the egress broker
+over the loopback proxy (``SARASEC_EGRESS_PROXY``) or two inherited Windows pipes. The broker
+checks the listed host and port, resolves the name, and checks every address against the granted
+environment. It uses the checked address for the connection so a new DNS answer cannot move the
+request elsewhere.
 
 This module adds what is specific to a check, and what it would still need if the host were
 absent: the target must be named in the grant and its environment allowed, only the allowed
@@ -33,11 +32,12 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 import _bundle
+from _broker_pipe import inherited_client
 from _bundle import CheckError
 
 GRANT_VARIABLE = "SARASEC_NETWORK_GRANT"
@@ -202,7 +202,13 @@ class Guard:
             raise Refused(
                 f"{_bundle.clean(endpoint.authority, 100)} is not in network_tests.allowed_hosts"
             )
-        self.proxy = _proxy_address(proxy or os.environ.get(PROXY_VARIABLE))
+        try:
+            self._pipe = inherited_client()
+        except OSError as exc:
+            raise Refused(str(exc)) from exc
+        self.proxy = (
+            _proxy_address(proxy or os.environ.get(PROXY_VARIABLE)) if self._pipe is None else None
+        )
         self.paths = paths
         self.completed: dict[str, int] = {}
         self.grant, self.endpoint, self.environment = grant, endpoint, environment
@@ -272,38 +278,57 @@ class Guard:
             raise Refused(f"request body exceeds {MAX_REQUEST_BODY} bytes")
         self.admit()
         with self._gate:
-            sent = {k: v for k, v in headers.items() if k.lower() not in _HOP_BY_HOP}
+            sent = {
+                name: value
+                for name, value in headers.items()
+                if name.lower() not in _HOP_BY_HOP and name.lower() != ENVIRONMENT_HEADER.lower()
+            }
             for name in [k for k, v in sent.items() if _CONTROL.search(k) or _CONTROL.search(v)]:
                 del sent[name]  # the host refuses these; Schemathesis probes with a NUL byte
                 self.dropped_headers += 1
             sent["Connection"] = "close"
-            connection, target = self._connection(path, sent)
             try:
-                connection.request(method, target, body=body or None, headers=sent)
-                response = connection.getresponse()
-                self._check_marker(response)
-                data = response.read(MAX_RESPONSE_BODY + 1)
-                reply = Reply(
-                    response.status,
-                    {k.lower(): v for k, v in response.getheaders()},
-                    data[:MAX_RESPONSE_BODY],
-                    len(data) > MAX_RESPONSE_BODY,
-                )
+                with self._response(method, path, sent, body) as response:
+                    self._check_marker(response)
+                    data = response.read(MAX_RESPONSE_BODY + 1)
+                    reply = Reply(
+                        response.status,
+                        {k.lower(): v for k, v in response.getheaders()},
+                        data[:MAX_RESPONSE_BODY],
+                        len(data) > MAX_RESPONSE_BODY,
+                    )
             except (OSError, http.client.HTTPException) as exc:
                 self._interpret(exc)
                 raise  # not reached: _interpret always raises
-            finally:
-                connection.close()
         self._resolved = True
         self._succeeded()
         with self._lock:
             self.completed[path] = self.completed.get(path, 0) + 1
         return reply
 
+    @contextlib.contextmanager
+    def _response(
+        self, method: str, path: str, headers: dict[str, str], body: bytes
+    ) -> Iterator[http.client.HTTPResponse]:
+        if self._pipe is not None:
+            endpoint = self.endpoint
+            target = f"{endpoint.scheme}://{endpoint.hostport}{endpoint.prefix}{path}"
+            headers[ENVIRONMENT_HEADER] = self.environment
+            with self._pipe.exchange(method, target, headers, body) as response:
+                yield response
+            return
+        connection, target = self._connection(path, headers)
+        try:
+            connection.request(method, target, body=body or None, headers=headers)
+            yield connection.getresponse()
+        finally:
+            connection.close()
+
     def _connection(
         self, path: str, headers: dict[str, str]
     ) -> tuple[http.client.HTTPConnection, str]:
         """A connection to the host's egress proxy and the request target to send over it."""
+        assert self.proxy is not None
         host, port, login = self.proxy
         endpoint = self.endpoint
         if endpoint.scheme == "https":
