@@ -589,6 +589,12 @@ Set `provider: anthropic`, `model: claude-haiku-4-5-20251001`, `allow_cloud_revi
 
 The adapter sends one bounded HTTPS `POST /v1/messages` to `api.anthropic.com`, with standard service, fixed diagnostic fields and a JSON output schema. It checks the exact model, normal completion, token usage and the full local advice schema. Cloud advice takes place outside CI. [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create), [Claude structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
 
+### Gemini provider boundary
+
+Set `provider: gemini`, `model: gemini-3.1-flash-lite`, `allow_cloud_review: true`, and an explicit `max_cost_micro_usd`. Omit `model_digest` and supply a key from the approved Google project through `SARASEC_GOOGLE_API_KEY`. Preview and use `--send --confirm-preview <preview_digest>`. The default reservations estimate 1,792 microdollars at standard paid text rates. Google applies different data-use terms to paid and unpaid services. [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite), [Gemini API terms](https://ai.google.dev/gemini-api/terms)
+
+The adapter sends one HTTPS `generateContent` request to `generativelanguage.googleapis.com`. It accepts one normally completed text candidate for the configured model, checks the advice schema, and counts billed thinking tokens toward the output budget. It omits tools and discards thought signatures. [Gemini GenerateContent API](https://aistudio.google.com/api-reference/generate-content)
+
 ### Retention and offline ingestion
 
 Leave `retain_advice: false` to inspect a receipt without adding its advice to stored runs. With retention off the check remains incomplete and imports no model text. Set it true only when this project permits sanitized advice in its normal local reports/exports. There is no automatic source/receipt file deletion: the operator manages those artifacts and local report retention.

@@ -25,7 +25,7 @@ from bundle_support import manifest, module_of, run_key
 from policy_support import finding, module, record, sealed
 from typer.testing import CliRunner
 
-from sarasec.advisory import anthropic, cloud, contract, ollama, openai, transport
+from sarasec.advisory import anthropic, cloud, contract, gemini, ollama, openai, transport
 from sarasec.advisory.contract import AdviceError
 from sarasec.bundle import BUNDLE_DIR
 from sarasec.cli.app import app
@@ -361,6 +361,80 @@ def test_anthropic_metadata_review(
     assert request["messages"] == [
         {"role": "user", "content": contract.canonical(preview["inputs"])}
     ]
+
+
+@pytest.mark.parametrize("problem", [None, "partial", "tool", "thought", "usage", "model"])
+def test_gemini_metadata_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str | None
+) -> None:
+    path, config, source = setup(
+        tmp_path,
+        provider="gemini",
+        model=contract.GEMINI_MODEL,
+        model_digest="",
+        allow_cloud_review=True,
+        max_cost_micro_usd=1800,
+    )
+    monkeypatch.setattr(cloud, "in_ci_job", lambda: False)
+    monkeypatch.setenv(gemini.ENDPOINT.token_env, "synthetic-google-workspace-key")
+    answer = {
+        "text": json.dumps(
+            {"suggestions": [{"ref": "r0", "advice": "Review the rule configuration."}]}
+        ),
+        "thought": False,
+        "thoughtSignature": "PRIVATE_THOUGHT_SIGNATURE",
+    }
+    candidate: dict[str, Any] = {
+        "content": {"role": "model", "parts": [answer]},
+        "finishReason": "STOP",
+    }
+    response: dict[str, Any] = {
+        "modelVersion": contract.GEMINI_MODEL,
+        "candidates": [candidate],
+        "usageMetadata": {
+            "promptTokenCount": 300,
+            "candidatesTokenCount": 30,
+            "thoughtsTokenCount": 12,
+            "totalTokenCount": 342,
+        },
+    }
+    if problem == "partial":
+        candidate["finishReason"] = "MAX_TOKENS"
+    elif problem == "tool":
+        candidate["content"]["parts"].append({"functionCall": {"name": "unsupported"}})
+    elif problem == "thought":
+        answer["thought"] = True
+    elif problem == "usage":
+        response["usageMetadata"].update(thoughtsTokenCount=483, totalTokenCount=813)
+    elif problem == "model":
+        response["modelVersion"] = "unapproved"
+    calls = []
+
+    def exchange(conn: Any, method: str, route: str, body: Any, deadline: float, **kw: Any) -> Any:
+        calls.append(body)
+        assert conn.host == "generativelanguage.googleapis.com" and conn.port == 443
+        assert method == "POST" and route == "/v1beta/models/gemini-3.1-flash-lite:generateContent"
+        assert kw["extra_headers"] == {"x-goog-api-key": "synthetic-google-workspace-key"}
+        return response
+
+    monkeypatch.setattr(cloud, "exchange_json", exchange)
+    prepared = ollama.prepare(load_manifest(path), tmp_path)
+    preview = ollama.preview(prepared[0], prepared[3], prepared[4])
+    assert preview["origin"] == gemini.ENDPOINT.origin
+    assert preview["estimated_max_cost_micro_usd"] == 1792
+    assert not calls
+    if problem is not None:
+        with pytest.raises(AdviceError):
+            ollama.generate(*prepared, confirmation=preview["preview_digest"])
+    else:
+        receipt = ollama.generate(*prepared, confirmation=preview["preview_digest"])
+        assert receipt["provider"] == "gemini" and receipt["usage"]["output_tokens"] == 42
+        assert "PRIVATE_THOUGHT_SIGNATURE" not in json.dumps(receipt)
+        assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config)
+    (body,) = calls
+    assert "PRIVATE" not in json.dumps(body) and "tools" not in body
+    assert body["contents"][0]["parts"] == [{"text": contract.canonical(preview["inputs"])}]
+    assert body["generationConfig"]["maxOutputTokens"] == 512
 
 
 class LocalAPI:
