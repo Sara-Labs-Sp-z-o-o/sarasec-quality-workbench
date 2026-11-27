@@ -29,6 +29,7 @@ jobs:
         id: lane
         env:
           TARGETED_PILOT: ${{ contains(github.event.pull_request.labels.*.name, 'ci:targeted') }}
+          TARGETED_DEFAULT: ${{ vars.SARASEC_TARGETED_CI_DEFAULT }}
           FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: python3 .github/scripts/ci_lanes.py classify
 

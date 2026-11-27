@@ -32,7 +32,9 @@ def test_lane_allowlist(paths: list[str], lane: str) -> None:
 
 
 @pytest.fixture
-def merge_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def merge_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
     def git(*args: str) -> str:
         return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
 
@@ -41,14 +43,19 @@ def merge_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git("config", "user.email", "ci@example.test")
     git("config", "commit.gpgsign", "false")
     git("config", "core.autocrlf", "false")
-    (tmp_path / "shared.py").write_text("# shared\n", encoding="utf-8")
+    old_path = getattr(request, "param", "shared.py")
+    (tmp_path / old_path).write_text("# shared\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "base")
     base = git("rev-parse", "HEAD")
 
     git("switch", "-c", "topic")
-    git("mv", "shared.py", "README.md")
-    git("commit", "-m", "move shared file to docs")
+    if old_path == "README.md":
+        (tmp_path / "README.md").write_text("# Updated\n", encoding="utf-8")
+        git("add", "README.md")
+    else:
+        git("mv", old_path, "README.md")
+    git("commit", "-m", "change topic file")
     head = git("rev-parse", "HEAD")
     git("switch", "base")
     git("merge", "--no-ff", "topic")
@@ -63,14 +70,32 @@ def merge_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_SHA", git("rev-parse", "HEAD"))
     monkeypatch.setenv("TARGETED_PILOT", "true")
+    monkeypatch.delenv("TARGETED_DEFAULT", raising=False)
     monkeypatch.setenv("FORCE_FULL", "false")
     return event
 
 
-def test_move_into_docs_preserves_the_old_path(merge_event: Path) -> None:
-    _, paths = LANES["merge_diff"](merge_event, os.environ["GITHUB_SHA"])
-    assert set(paths) == {"shared.py", "README.md"}
-    assert LANES["select_lane"]() == ("full", "changed paths require the full suite")
+@pytest.mark.parametrize("merge_event", ["shared.py", "CONTRIBUTING.md"], indirect=True)
+def test_move_requires_full_even_between_approved_paths(merge_event: Path) -> None:
+    _, changes = LANES["merge_diff"](merge_event, os.environ["GITHUB_SHA"])
+    assert ("A", "README.md") in changes
+    assert len(changes) == 2 and any(status == "D" for status, _ in changes)
+    assert LANES["select_lane"]() == (
+        "full",
+        "file removals or type changes require the full suite",
+    )
+
+
+@pytest.mark.parametrize("merge_event", ["README.md"], indirect=True)
+def test_repository_default_can_enable_targeted_selection(
+    merge_event: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TARGETED_PILOT", "false")
+    assert LANES["select_lane"]()[0] == "full"
+    monkeypatch.setenv("TARGETED_DEFAULT", "true")
+    assert LANES["select_lane"]()[0] == "docs"
+    monkeypatch.setenv("FORCE_FULL", "true")
+    assert LANES["select_lane"]()[0] == "full"
 
 
 @pytest.mark.parametrize("readme", [None, b"\xff", b"# Workbench\n"])
@@ -112,6 +137,7 @@ def test_full_suite_defaults_and_overrides(
 ) -> None:
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     monkeypatch.setenv("TARGETED_PILOT", pilot)
+    monkeypatch.setenv("TARGETED_DEFAULT", "false" if event == "pull_request" else "true")
     monkeypatch.setenv("FORCE_FULL", forced)
     assert LANES["select_lane"]()[0] == "full"
 
@@ -146,14 +172,15 @@ def test_required_accepts_only_selected_jobs(lane: str, ran: tuple[str, ...]) ->
 
 
 @pytest.mark.parametrize("outcome", ["failure", "cancelled", "skipped", "missing"])
-def test_required_rejects_incomplete_jobs(outcome: str) -> None:
+@pytest.mark.parametrize("job", ["tui-tests-linux", "tui-tests-windows"])
+def test_required_rejects_incomplete_jobs(outcome: str, job: str) -> None:
     needs = results("classify", *TUI)
     if outcome == "missing":
-        del needs["tui-tests-windows"]
+        del needs[job]
     else:
-        needs["tui-tests-windows"]["result"] = outcome
+        needs[job]["result"] = outcome
     assert LANES["verify_required"](needs, "tui") == [
-        f"tui-tests-windows: expected success, got {None if outcome == 'missing' else outcome!r}"
+        f"{job}: expected success, got {None if outcome == 'missing' else outcome!r}"
     ]
 
 

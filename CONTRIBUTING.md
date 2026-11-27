@@ -17,13 +17,13 @@ The separate Linux [real security-scanner job](docs/SECURITY_SCANNER_CI.md) requ
 
 ### Targeted CI pilot
 
-Pull requests use the full CI suite by default. The `ci:targeted` label opts in to the pilot. `ci:full` takes precedence and reruns the full suite. Pushes to `dev` or `main` and manual runs of the `CI` workflow always use the full suite. A newer run cancels earlier runs for the same PR.
+The `ci:targeted` label opts into targeted CI. Setting the repository variable `SARASEC_TARGETED_CI_DEFAULT` to `true` also enables lane selection on unlabeled pull requests. The `ci:full` label takes precedence. Pushes to `dev` or `main` and manual runs of the `CI` workflow always use the full suite. A newer run cancels earlier runs for the same PR.
 
 - The docs lane accepts `README.md`, `CONTRIBUTING.md`, `specifications/external/frontend.md`, Markdown under `docs/`, and PNG or SVG files under `docs/assets/screenshots/`. CI checks for conflict markers and whitespace errors while allowing Markdown hard line breaks. It also checks that the packaging README is a regular UTF-8 file.
 - The TUI lane accepts those docs paths, Python under `src/sarasec/tui/`, `examples/demo_tui_findings.py`, and the six explicit TUI test files listed in `.github/scripts/ci_lanes.py`. It runs Ruff and mypy once and runs the TUI and CLI smoke tests on Ubuntu and Windows with Python 3.12.
-- Other paths select full CI. CI uses the diff between the tested PR merge commit and its verified base parent, with moves counted as removal from the old path and addition to the new one. Unavailable or incomplete diffs select full CI.
+- Other paths select full CI. CI uses the diff between the tested PR merge commit and its verified base parent. Deletions, moves, file type changes, and unavailable or incomplete diffs select full CI.
 
-The `CI / required` result verifies the selected lane's job conclusions. Configure GitHub's branch rules to require the aggregate job before enabling targeted CI by default. Pytest reports the ten slowest tests in each suite.
+The `CI / required` result verifies the selected lane's job conclusions. Configure GitHub's branch rules to require the aggregate job before setting the rollout variable. Remove the variable to return to label opt-in. Pytest reports the ten slowest tests in each suite.
 
 The [module editor pilot run](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/46034116565) passed the Linux and Windows TUI jobs and the aggregate check. Using GitHub job timestamps for both runs, the [full CI run cited in #90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/45707452597) took 9m 47s elapsed and 36m 53s summed runner time. The pilot took 2m 30s elapsed and 4m 55s summed. These are single-run observations before billing multipliers. Elapsed time spans the first job start to the last job finish and excludes the initial queue.
 
