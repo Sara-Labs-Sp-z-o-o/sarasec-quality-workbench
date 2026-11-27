@@ -1,5 +1,6 @@
 """Exercise the TUI with real synthetic registry entries and keyboard input."""
 
+import asyncio
 import json
 import re
 import runpy
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 from textual.app import ComposeResult
 from textual.geometry import Offset
+from textual.pilot import Pilot
 from textual.screen import Screen
 from textual.widgets import Button, Input, ListItem, Select, Static
 from tui_render_support import quit_with_ctrl_q
@@ -286,6 +288,19 @@ async def test_saved_module_revision_is_local_and_restorable(
 
     base_plan = cli_plan("--manifest", str(manifest))
     app = WorkbenchApp(RegistryTargetSource(store))
+
+    async def confirm(pilot: Pilot[None], owner: str) -> None:
+        screen = pilot.app.screen
+        assert isinstance(screen, GateConfirmationScreen)
+        field = screen.query_one("#gate-policy-owner", Input)
+        button = screen.query_one("#confirm-gates", Button)
+        field.value = owner
+        async with asyncio.timeout(5):
+            while button.disabled or not field.has_focus:
+                await pilot.pause(0.02)
+        assert screen.query_one("#gate-confirmation").region.contains_region(button.region)
+        await pilot.press("enter", "enter")
+
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "enter", "m", "space", "ctrl+s")
         assert isinstance(app.screen, GateConfirmationScreen)
@@ -295,8 +310,7 @@ async def test_saved_module_revision_is_local_and_restorable(
         assert not config.load().revisions
         await pilot.press("ctrl+s")
         assert isinstance(app.screen, GateConfirmationScreen)
-        app.screen.query_one("#gate-policy-owner", Input).value = "[/Quality Team]"
-        await pilot.click("#confirm-gates")
+        await confirm(pilot, "[/Quality Team]")
         screen = app.screen
         assert isinstance(screen, ModulesScreen)
         assert not screen.draft.diff()
@@ -325,10 +339,16 @@ async def test_saved_module_revision_is_local_and_restorable(
         await pilot.press("down", "enter", "m", "r")
         assert isinstance(reopened.screen, RevisionScreen)
         assert "revision" in str(reopened.screen.query_one("#revision-preview", Static).render())
-        await pilot.click("#restore-revision")
-        assert isinstance(reopened.screen, GateConfirmationScreen)
-        reopened.screen.query_one("#gate-policy-owner", Input).value = "Local Maintainer"
-        await pilot.click("#confirm-gates")
+        restore = reopened.screen.query_one("#restore-revision", Button)
+        async with asyncio.timeout(5):
+            while restore.disabled:
+                await pilot.pause(0.02)
+            restore.focus()
+            await pilot.press("enter")
+            while not isinstance(reopened.screen, GateConfirmationScreen):
+                await pilot.pause(0.02)
+        await pilot.resize_terminal(80, 10)
+        await confirm(pilot, "Local Maintainer")
         assert isinstance(reopened.screen, ModulesScreen)
         assert reopened.screen.draft.mode("quality.ruff")[0] == first_mode
     restored, *previous = config.load(history=True).revisions
