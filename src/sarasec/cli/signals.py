@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
 import re
 import ssl
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any
@@ -200,9 +202,14 @@ def fetch_posthog_errors(
     origin = None
     if self_hosted_origin is not None:
         try:
-            origin = endpoint(self_hosted_origin, allow_loopback_http=False).origin
+            destination = endpoint(self_hosted_origin, allow_loopback_http=False)
         except SyncError:
             raise FetchError("self-hosted PostHog requires an HTTPS origin") from None
+        try:
+            destination = replace(destination, host=str(ipaddress.ip_address(destination.host)))
+        except ValueError:
+            pass  # endpoint already validated an ordinary DNS hostname
+        origin = destination.origin
         host = origin.removeprefix("https://")
         key_env = "SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY"
     else:

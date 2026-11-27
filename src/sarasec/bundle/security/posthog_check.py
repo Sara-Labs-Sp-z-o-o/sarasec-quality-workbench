@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -69,7 +70,10 @@ def parse_snapshot(
     origin: str = "",
 ) -> tuple[list[dict[str, Any]], bool]:
     """Strictly validate every field before projecting only safe metadata into findings."""
-    findings, capped, _ = _parse_snapshot(artifact, project_id, region, max_age_hours, now, origin)
+    issue_origin = _configured_origin(region, origin)
+    findings, capped, _ = _parse_snapshot(
+        artifact, project_id, region, max_age_hours, now, issue_origin
+    )
     return findings, capped
 
 
@@ -88,7 +92,7 @@ def _self_hosted_origin(origin: str) -> str:
         if parts.netloc.lower() not in (parsed.authority, parsed.hostport):
             raise ValueError
         try:
-            ipaddress.ip_address(parsed.host)
+            parsed = replace(parsed, host=str(ipaddress.ip_address(parsed.host)))
         except ValueError:
             if len(parsed.host) > 253 or not all(
                 re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
@@ -100,13 +104,21 @@ def _self_hosted_origin(origin: str) -> str:
         raise CheckError("Self-hosted PostHog requires a valid configured HTTPS origin") from None
 
 
+def _configured_origin(region: str, origin: str) -> str:
+    if region == "self_hosted":
+        return _self_hosted_origin(origin)
+    if origin:
+        raise CheckError("The PostHog origin setting requires region self_hosted")
+    return f"https://{HOSTS[region]}"
+
+
 def _parse_snapshot(
     artifact: _bundle.Artifact,
     project_id: int,
     region: str,
     max_age_hours: int,
     now: datetime | None,
-    origin: str,
+    issue_origin: str,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     try:
         data = json.loads(artifact.data.decode("utf-8"), object_pairs_hook=_unique_members)
@@ -129,12 +141,8 @@ def _parse_snapshot(
         raise CheckError("PostHog snapshot belongs to a different project")
     if data["region"] != region:
         raise CheckError("PostHog snapshot belongs to a different region")
-    if self_hosted:
-        issue_origin = _self_hosted_origin(origin)
-        if data["origin"] != issue_origin:
-            raise CheckError("PostHog snapshot belongs to a different origin")
-    else:
-        issue_origin = f"https://{HOSTS[region]}"
+    if self_hosted and data["origin"] != issue_origin:
+        raise CheckError("PostHog snapshot belongs to a different origin")
     limit, capped, rows = data["limit"], data["capped"], data["issues" if issue_page else "signals"]
     if (
         type(limit) is not int
@@ -244,6 +252,8 @@ def run(config: dict[str, Any]) -> Result:
     snapshot = config["snapshot"]
     if not project_id or not snapshot:
         return Result(detail="not configured: set project_id, region and snapshot")
+    region = config.get("region", "us")
+    issue_origin = _configured_origin(region, config.get("origin", ""))
     if any(char in snapshot for char in "*?["):
         raise CheckError("PostHog snapshot must be one literal repository-relative path")
     artifacts = _bundle.find_artifacts([snapshot])
@@ -255,10 +265,10 @@ def run(config: dict[str, Any]) -> Result:
     findings, capped, issue_page = _parse_snapshot(
         artifact,
         project_id,
-        config["region"],
+        region,
         config["max_age_hours"],
         None,
-        config.get("origin", ""),
+        issue_origin,
     )
     scope = "error tracking page" if issue_page else "scout window"
     detail = f"One PostHog {scope}; {len(findings)} observations; no static code analysis"

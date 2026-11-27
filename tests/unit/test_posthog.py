@@ -195,6 +195,28 @@ def test_self_hosted_error_fetch_and_origin_binding(monkeypatch: pytest.MonkeyPa
         posthog_check.parse_snapshot(artifact(data), 18, "self_hosted", 24, origin=origin)
 
 
+def test_self_hosted_ipv6_spellings_share_the_same_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_fetch(
+        monkeypatch,
+        {"next": None, "results": [{"id": IDENT, "status": "active", "first_seen": None}]},
+    )
+    monkeypatch.setenv("SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY", TOKEN)
+    expanded = "https://[0:0:0:0:0:0:0:1]"
+    compact = "https://[::1]"
+    data = signals.fetch_posthog_errors(17, None, 100, self_hosted_origin=expanded)
+    assert data["origin"] == "https://[::1]:443" and calls[0][0] == "[::1]:443"
+    expanded_results = posthog_check.parse_snapshot(
+        artifact(data), 17, "self_hosted", 24, origin=expanded
+    )
+    assert expanded_results == posthog_check.parse_snapshot(
+        artifact(data), 17, "self_hosted", 24, origin=compact
+    )
+    with pytest.raises(CheckError, match="requires region self_hosted"):
+        posthog_check.run(
+            {"project_id": 17, "snapshot": "missing.json", "region": "us", "origin": compact}
+        )
+
+
 @pytest.mark.parametrize("rows", [[], [emission()]])
 def test_empty_and_capped_fetches_are_explicit(
     monkeypatch: pytest.MonkeyPatch, rows: list[Any]
