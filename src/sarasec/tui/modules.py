@@ -284,13 +284,15 @@ class RevisionScreen(ModalScreen[int | None]):
     def compose(self) -> ComposeResult:
         options = [
             (
-                f"Revision {revision.id} · {revision.created_at}"
-                + (f" · {safe_text(revision.policy_owner)}" if revision.policy_owner else ""),
+                Text(
+                    f"Revision {revision.id} · {safe_text(revision.created_at)}"
+                    + (f" · {safe_text(revision.policy_owner)}" if revision.policy_owner else "")
+                ),
                 revision.id,
             )
             for revision in self.choices.values()
         ]
-        options.append(("Repository manifest", 0))
+        options.append((Text("Repository manifest"), 0))
         with Vertical(id="revision-picker"):
             yield Static("Restore a previous configuration as a new revision")
             yield Select(options, value=options[0][1], allow_blank=False, id="revision-choice")
@@ -347,6 +349,7 @@ class GateConfirmationScreen(ModalScreen[str | None]):
         lines = [
             "Confirm new local gates",
             f"Configured baseline ref: {safe_text(self.baseline_ref)}",
+            "Choose a stored baseline at run setup. The default is no baseline.",
         ]
         for change in self.changes:
             profiles = ", ".join(change.profiles) or "outside the configured profiles"

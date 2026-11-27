@@ -181,15 +181,27 @@ class ModuleConfiguration:
     ) -> tuple[GateChange, ...]:
         """Compare the profiles that would use the saved revision to their current plans."""
         registry = self.registry or load_registry(self.store)
-        newly_configured = _configured_gates(draft) - _configured_gates(state.effective.manifest)
-        changes: dict[str, list[str]] = {key: [] for key in newly_configured}
-        for profile in sorted(draft.effective_profiles()):
+        current = state.effective.manifest
+        profiles = draft.effective_profiles()
+        selected = {key for members in profiles.values() for key in members}
+        unselected = _configured_gates(draft) - _configured_gates(current) - selected
+        changes: dict[str, list[str]] = {}
+        for key in unselected:
+            registered = registry.check(key) if "/" in key else None
+            inherited = (
+                registered is not None
+                and key not in current.plugin_checks
+                and registered.check.default_mode.value == Mode.GATE
+            )
+            if not inherited:
+                changes[key] = []
+        for profile in sorted(profiles):
             try:
                 proposed = _gate_keys(draft, profile, registry)
             except PlanError as exc:
                 raise ConfigError(f"{profile}: {exc}") from exc
             try:
-                previous = _gate_keys(state.effective.manifest, profile, registry)
+                previous = _gate_keys(current, profile, registry)
             except PlanError:
                 # A broken previous plan cannot establish that a gate was already active.
                 previous = set()

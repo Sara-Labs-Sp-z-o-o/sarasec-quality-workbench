@@ -238,7 +238,7 @@ async def test_saved_module_revision_is_local_and_restorable(
         assert not config.load().revisions
         await pilot.press("ctrl+s")
         assert isinstance(app.screen, GateConfirmationScreen)
-        app.screen.query_one("#gate-policy-owner", Input).value = "Quality Team"
+        app.screen.query_one("#gate-policy-owner", Input).value = "[/Quality Team]"
         await pilot.click("#confirm-gates")
         screen = app.screen
         assert isinstance(screen, ModulesScreen)
@@ -249,7 +249,7 @@ async def test_saved_module_revision_is_local_and_restorable(
 
     state = config.load(history=True)
     newest, oldest = state.revisions
-    assert oldest.policy_owner == "Quality Team"
+    assert oldest.policy_owner == "[/Quality Team]"
     assert newest.policy_owner is None
     local_plan = cli_plan("--target", target)
     assert local_plan["manifest_digest"] == state.effective.digest
