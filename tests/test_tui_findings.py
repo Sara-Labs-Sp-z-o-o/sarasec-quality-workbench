@@ -64,6 +64,9 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
         await pilot.press("enter")
         assert "credentials" in str(status.content)
         assert "secret" not in str(status.content)
+        field.value = " https://coordinator.example "
+        await pilot.press("enter")
+        assert "Enter an HTTPS origin" in str(status.content)
         field.value = "https://coordinator.example"
         await pilot.press("enter")
         assert "https://coordinator.example:443" in str(status.content)

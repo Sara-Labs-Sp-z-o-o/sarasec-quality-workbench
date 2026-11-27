@@ -62,7 +62,7 @@ class CoordinatorPreviewScreen(Screen[None]):
     def on_input_submitted(self, event: Input.Submitted) -> None:
         status = self.query_one("#coordinator-destination", Static)
         try:
-            destination = endpoint(event.value.strip(), allow_loopback_http=False)
+            destination = endpoint(event.value, allow_loopback_http=False)
         except SyncError:
             status.update("Enter an HTTPS origin without a path, query or credentials.")
         else:
