@@ -18,12 +18,19 @@ from sarasec.plugins.descriptor import (
     EnumOption,
     IntegerOption,
     StringListOption,
-    has_control_chars,
 )
 from sarasec.plugins.registry import RegisteredCheck
 from sarasec.tui.export import ExportFormScroll
 
-_CONTROL_FREE = r"[^\x00-\x1f\x7f-\x9f]*"
+_ENCODED_STRING = "encoded-string"
+
+
+class _SettingInput(Input):
+    def replace(self, text: str, start: int, end: int) -> None:
+        if text.isprintable():
+            super().replace(text, start, end)
+        else:
+            self.app.bell()
 
 
 def _field(
@@ -44,28 +51,27 @@ def _field(
             id=field_id,
         )
     text = "" if value is None else str(value)
-    if has_control_chars(text):
-        text = safe_text(text)
     if isinstance(option, IntegerOption):
         return Input(
-            value=text,
+            value=safe_text(text),
             type="integer",
             placeholder=f"{option.minimum} to {option.maximum}",
             disabled=disabled,
             id=field_id,
         )
     if isinstance(option, StringListOption):
-        return Input(
+        return _SettingInput(
             value=json.dumps(value, ensure_ascii=True) if value is not None else "",
             placeholder='["first", "second"]',
-            restrict=_CONTROL_FREE,
             disabled=disabled,
             id=field_id,
         )
-    return Input(
-        value=text,
-        max_length=option.max_length,
-        restrict=_CONTROL_FREE,
+    encoded = not text.isprintable()
+    return _SettingInput(
+        value=json.dumps(text, ensure_ascii=True) if encoded else text,
+        max_length=option.max_length * 12 + 2 if encoded else option.max_length,
+        classes=_ENCODED_STRING if encoded else None,
+        tooltip="This field uses a JSON string to display escaped characters." if encoded else None,
         disabled=disabled,
         id=field_id,
     )
@@ -159,20 +165,9 @@ class PluginFieldsScreen(ModalScreen[dict[str, object] | None]):
                 if not field.value:
                     raise ValueError(f"{name} requires an integer")
                 draft[name] = int(field.value)
-            elif isinstance(option, StringListOption):
-                if not field.value:
-                    raise ValueError(f"{name} requires a list such as []")
+            elif isinstance(option, StringListOption) or field.has_class(_ENCODED_STRING):
                 draft[name] = json.loads(field.value)
             else:
-                original = self.settings.get(name)
-                # Existing control-bearing strings must still fail shared validation if left
-                # untouched. The terminal renders the escaped value so it cannot run controls.
-                if (
-                    isinstance(original, str)
-                    and has_control_chars(original)
-                    and field.value == safe_text(original)
-                ):
-                    continue
                 draft[name] = field.value
         return draft
 

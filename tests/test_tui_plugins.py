@@ -123,7 +123,7 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
 async def test_typed_plugin_fields_preserve_unicode_and_accept_explicit_empty_strings(
     tmp_path: Path,
 ) -> None:
-    from textual.widgets import Button
+    from textual.widgets import Button, Input
 
     from sarasec.plugins.descriptor import ConfigSchema, StringOption
     from sarasec.tui.app import WorkbenchApp
@@ -139,15 +139,20 @@ async def test_typed_plugin_fields_preserve_unicode_and_accept_explicit_empty_st
     descriptor = check.check.model_copy(
         update={"config": ConfigSchema(options={"name": option, "required_value": option})}
     )
-    settings: dict[str, object] = {"name": "team\u00a0name"}
+    name = "team\u00a0name\u202e"
+    settings: dict[str, object] = {"name": name}
     results: list[dict[str, object] | None] = []
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 30)) as pilot:
         screen = PluginFieldsScreen(replace(check, check=descriptor), settings)
         await app.push_screen(screen, results.append)
+        field = screen.query_one("#setting-name", Input)
+        assert "\u202e" not in field.value and "\\u202e" in field.value
+        field.insert_text_at_cursor("\u202e")
+        assert "\u202e" not in field.value
         screen.query_one("#apply-fields", Button).focus()
         await pilot.press("enter")
-    assert results == [{"name": "team\u00a0name", "required_value": ""}]
+    assert results == [{"name": name, "required_value": ""}]
 
 
 async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> None:
