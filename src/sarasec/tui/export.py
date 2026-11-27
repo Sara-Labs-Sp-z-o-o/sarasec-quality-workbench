@@ -55,17 +55,19 @@ class VSCodeDark(PygmentsStyle):  # type: ignore[misc]
     }
 
 
-def _write_report(record: RunRecord, fmt: ExportFormat, destination: Path) -> Path:
+def write_text_export(content: str, destination: Path, default_filename: str) -> Path:
     if destination.is_symlink() or destination.is_junction():
         raise ExportError("choose a destination that is not a symbolic link or junction")
     if destination.is_dir():
-        destination = destination / DEFAULT_FILENAMES[fmt]
-    # Generate the complete report before opening the destination.
-    content = export(record, fmt)
+        destination = destination / default_filename
     # Exclusive creation also refuses existing symlinks and never overwrites a file.
     with destination.open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(content)
     return destination
+
+
+def _write_report(record: RunRecord, fmt: ExportFormat, destination: Path) -> Path:
+    return write_text_export(export(record, fmt), destination, DEFAULT_FILENAMES[fmt])
 
 
 class ExportFormScroll(VerticalScroll, can_focus=False):

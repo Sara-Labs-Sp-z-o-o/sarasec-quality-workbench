@@ -22,6 +22,7 @@ from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
 from sarasec.findings.redaction import redact
 from sarasec.tui.export import ExportScreen
+from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 
 def clean(value: object) -> str:
@@ -980,6 +981,7 @@ class FindingScreen(Screen[None]):
         Binding("escape", "back", "Back"),
         Binding("q", "back", "Back"),
         Binding("e", "export_run", "Export run"),
+        Binding("w", "propose_waiver", "Waiver proposal"),
     ]
     CSS = """
     #finding-content { height: 1fr; padding: 0 1; }
@@ -991,6 +993,7 @@ class FindingScreen(Screen[None]):
         self.module = module
         self.finding = finding
         self.record = record
+        self.waiver_eligible = can_propose_waiver(module, finding, record)
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -1005,6 +1008,13 @@ class FindingScreen(Screen[None]):
 
     def action_export_run(self) -> None:
         self.app.push_screen(ExportScreen(self.record))
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return action != "propose_waiver" or self.waiver_eligible
+
+    def action_propose_waiver(self) -> None:
+        if self.waiver_eligible:
+            self.app.push_screen(WaiverProposalScreen(self.module, self.finding))
 
     def action_back(self) -> None:
         self.app.pop_screen()
