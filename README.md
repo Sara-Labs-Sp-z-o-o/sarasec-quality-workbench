@@ -57,6 +57,33 @@ uv run sarasec plugins bundle add
 
 Registering the bundle does not enable checks by itself. See the [bundle guide](docs/DEFAULT_BUNDLE.md) for prerequisites, configuration and result semantics. Targets are stored in a local SQLite database under your user data directory; set `SARASEC_HOME` to use another location.
 
+## Screenshots
+
+The screenshots show the synthetic demo target and a seeded example run.
+
+**Modules** shows available checks, their modes and whether a setting comes from defaults, the manifest or a local revision.
+
+![Modules table showing off, audit and gate settings and their sources](docs/assets/screenshots/02-modules.png)
+
+**Plan** previews the checks and reports adapter availability before execution.
+
+![Scan plan showing network denied and the mode, decision and adapter availability of each check](docs/assets/screenshots/03-run.png)
+
+**Findings** shows severity and baseline relation alongside the recorded policy verdict.
+
+![Findings list showing high new, medium regressed, and low existing findings after a failed policy evaluation](docs/assets/screenshots/04-findings.png)
+
+**Finding detail** shows the location, evidence and remediation for a selected finding. Press `E` to export an agent brief from the stored run.
+
+![Synthetic finding detail with a file and line, evidence excerpt and remediation guidance](docs/assets/screenshots/05-finding-detail.png)
+
+To regenerate these four captures on macOS or Linux, install `rsvg-convert` and run:
+
+```bash
+env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
+  --screenshots docs/assets/screenshots
+```
+
 ## Development
 
 ```bash

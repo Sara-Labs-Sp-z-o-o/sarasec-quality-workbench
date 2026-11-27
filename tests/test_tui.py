@@ -1,6 +1,7 @@
 """Exercise the TUI with real synthetic registry entries and keyboard input."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,25 @@ from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
 from sarasec.tui.app import HelpScreen, WorkbenchApp
 from sarasec.tui.models import RegistryTargetSource
+
+
+def test_readme_screenshot_gallery_links_to_pngs() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    gallery = "docs/assets/screenshots/"
+    images = re.findall(r"!\[[^\]]+\]\((docs/assets/screenshots/[^)]+)\)", readme)
+    assert {
+        gallery + name
+        for name in (
+            "01-targets.png",
+            "02-modules.png",
+            "03-run.png",
+            "04-findings.png",
+            "05-finding-detail.png",
+        )
+    }.issubset(images)
+    for image in images:
+        assert (repo / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), image
 
 
 def register_demo(tmp_path: Path) -> tuple[Store, Path]:
