@@ -69,7 +69,7 @@ The **Modules** table above shows checks, modes and where their settings come fr
 
 **Plan** previews the checks and reports adapter availability before execution.
 
-![Scan plan showing network denied and the mode, decision and adapter availability of each check](docs/assets/screenshots/03-run.png)
+![Scan plan showing network denied and the modes, decisions and adapter availability for the listed checks](docs/assets/screenshots/03-run.png)
 
 **Findings** shows severity and baseline relation alongside the recorded policy verdict.
 
