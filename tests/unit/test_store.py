@@ -54,6 +54,29 @@ def test_register_list_remove(isolated_home: Path) -> None:
     assert store.remove_target("a") and not store.remove_target("a")
 
 
+def test_module_revision_writes_check_scope_and_expected_head(isolated_home: Path) -> None:
+    store = Store(isolated_home)
+    path = isolated_home / "manifest.yaml"
+    store.register_target("a", "o/r", path, "base")
+    store.register_target("b", "o/other", path, "base")
+    target = store.get_target("a")
+    other = store.get_target("b")
+    assert target is not None and other is not None
+    revision = store.append_module_revision(target, "base", None, "{}")
+    with pytest.raises(StoreError, match="changed in another session"):
+        store.append_module_revision(target, "base", None, "{}")
+    assert store.module_revisions(target, "base") == [revision]
+    assert store.module_revisions(target, "different-base") == []
+    assert store.module_revisions(other, "base") == []
+    store.register_target("a", "o/r", isolated_home / "other.yaml", "base")
+    with pytest.raises(StoreError, match="registration changed"):
+        store.append_module_revision(target, "base", revision.id, "{}")
+    assert store.module_revisions(target, "base") == []
+    assert store.remove_target("a")
+    store.register_target("a", "o/r", path, "base")
+    assert store.module_revisions(target, "base") == []
+
+
 def _status(store: Store, run_id: str) -> str:
     return {r[0]: r[2] for r in store.list_runs()}[run_id]
 

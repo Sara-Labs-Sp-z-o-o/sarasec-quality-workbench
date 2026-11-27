@@ -1,5 +1,6 @@
 """Exercise the TUI with real synthetic registry entries and keyboard input."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -204,6 +205,65 @@ async def test_modules_preview_navigation_and_rollback(tmp_path: Path) -> None:
         assert screen.draft.diff() == ""
         await pilot.press("escape")
         assert not isinstance(app.screen, ModulesScreen)
+    assert manifest.read_bytes() == original
+
+
+async def test_saved_module_revision_is_local_and_restorable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.tui.modules import ModulesScreen, RevisionScreen
+
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+    store, manifest = register_demo(tmp_path)
+    monkeypatch.setenv("SARASEC_HOME", str(store.home))
+    original = manifest.read_bytes()
+    target = "demo-app"
+    runner = CliRunner()
+
+    def cli_plan(*selection: str) -> dict[str, object]:
+        result = runner.invoke(cli_app, ["plan", "--json", *selection])
+        assert result.exit_code == 0, result.output
+        return dict(json.loads(result.output))
+
+    base_plan = cli_plan("--manifest", str(manifest))
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "m", "space", "ctrl+s")
+        screen = app.screen
+        assert isinstance(screen, ModulesScreen)
+        assert not screen.draft.diff()
+        assert "Saved local revision" in str(screen.query_one("#module-status", Static).render())
+        first_mode = screen.draft.mode("quality.ruff")[0]
+        await pilot.press("space", "ctrl+s", "escape")
+
+    config = ModuleConfiguration(store, target)
+    state = config.load(history=True)
+    newest, oldest = state.revisions
+    local_plan = cli_plan("--target", target)
+    assert local_plan["manifest_digest"] == state.effective.digest
+    assert local_plan["manifest_digest"] != base_plan["manifest_digest"]
+    assert cli_plan("--manifest", str(manifest)) == base_plan
+    assert (
+        cli_plan("--target", target, "--context", "pull_request")["manifest_digest"]
+        == (base_plan["manifest_digest"])
+    )
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: True)
+    assert cli_plan("--target", target)["manifest_digest"] == base_plan["manifest_digest"]
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+
+    reopened = WorkbenchApp(RegistryTargetSource(store))
+    async with reopened.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "m", "r")
+        assert isinstance(reopened.screen, RevisionScreen)
+        assert "revision" in str(reopened.screen.query_one("#revision-preview", Static).render())
+        await pilot.click("#restore-revision")
+        assert isinstance(reopened.screen, ModulesScreen)
+        assert reopened.screen.draft.mode("quality.ruff")[0] == first_mode
+    restored, *previous = config.load(history=True).revisions
+    assert previous == [newest, oldest]
+    assert restored.id > newest.id
+    assert restored.settings_json == oldest.settings_json
     assert manifest.read_bytes() == original
 
 

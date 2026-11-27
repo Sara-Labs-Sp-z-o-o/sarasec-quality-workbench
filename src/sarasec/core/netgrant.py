@@ -119,7 +119,7 @@ def ci_network_restriction() -> str | None:
     """
     if in_pull_request_job():
         return "pull request CI jobs"
-    if not any(name in os.environ for name in _CI_MARKERS):
+    if not in_ci_job():
         return None
     if (
         os.environ.get("GITHUB_ACTIONS") == "true"
@@ -128,6 +128,10 @@ def ci_network_restriction() -> str | None:
     ):
         return None
     return "CI job context is unknown; a confirmed non-PR event is required"
+
+
+def in_ci_job() -> bool:
+    return any(name in os.environ for name in _CI_MARKERS)
 
 
 def network_grant(manifest: Manifest, *, pull_request: bool) -> NetworkGrant | str:
