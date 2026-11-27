@@ -78,6 +78,50 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
         assert isinstance(app.screen, ResultsScreen)
 
 
+async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding("lint", rule="LINT"),)),
+        module(
+            key="assist.llm_review",
+            findings=(finding("suggestion", rule="SUGGESTION"),),
+            mode="advisory",
+        ),
+        module(
+            key="signals.posthog",
+            findings=(finding("runtime", rule="RUNTIME"),),
+            mode="advisory",
+        ),
+        target="demo-app",
+    )
+    registered = store.get_target("demo-app")
+    assert registered is not None
+    run = evaluate(run, load_manifest(Path(registered.manifest_path)).manifest)
+    store.save_run(run)
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter", "h", "enter")
+        results = app.screen
+        assert isinstance(results, ResultsScreen)
+        assert [finding.rule_id for _, finding in results.findings] == ["LINT"]
+        assert results.query("#policy-context")
+        heading = results.query_one("#findings-heading", Static)
+        assert "A · Advisory results (2)" in str(heading.render()) and heading.region.height == 1
+        normal_modules = str(results.query_one("#results-modules", Static).render())
+        assert "quality.ruff" in normal_modules and "signals.posthog" not in normal_modules
+        await pilot.press("a")
+        advisories = app.screen
+        assert isinstance(advisories, ResultsScreen) and advisories.advisory
+        assert [finding.rule_id for _, finding in advisories.findings] == ["SUGGESTION", "RUNTIME"]
+        assert not advisories.query("#policy-context")
+        await pilot.press("slash", *"runtime", "enter", "enter")
+        assert isinstance(app.screen, FindingScreen)
+        detail = str(app.screen.query_one("#finding-detail", Static).render())
+        assert "ADVISORY" in detail and "RUNTIME" in detail and "SUGGESTION" not in detail
+        await pilot.press("escape", "escape")
+        assert app.screen_stack[-1] is results
+    assert store.get_run(run.run_id) == run
+
+
 async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path: Path) -> None:
     app, store = app_with_target(tmp_path)
     item = finding(

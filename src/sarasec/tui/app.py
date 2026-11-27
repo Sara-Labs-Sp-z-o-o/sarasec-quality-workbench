@@ -73,6 +73,7 @@ class HelpScreen(ModalScreen[None]):
                 "Results",
                 (
                     ("/", "Search findings"),
+                    ("A", "Open advisory results"),
                     ("C", "Clear findings search"),
                     ("[ / ]", "Previous / next page"),
                     ("E", "Export the stored run"),
