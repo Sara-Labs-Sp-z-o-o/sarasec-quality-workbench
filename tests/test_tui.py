@@ -294,8 +294,10 @@ async def test_saved_module_revision_is_local_and_restorable(
         pilot: Pilot[None], view: type[GateConfirmationScreen | RevisionScreen], selector: str
     ) -> None:
         async with asyncio.timeout(5):
-            while not (isinstance(pilot.app.screen, view) and pilot.app.screen.query(selector)):
+            screen = pilot.app.screen
+            while not (isinstance(screen, view) and screen.is_mounted and screen.query(selector)):
                 await pilot.pause(0.02)
+                screen = pilot.app.screen
 
     async def confirm(pilot: Pilot[None], owner: str) -> None:
         await wait_for_view(pilot, GateConfirmationScreen, "#confirm-gates")
