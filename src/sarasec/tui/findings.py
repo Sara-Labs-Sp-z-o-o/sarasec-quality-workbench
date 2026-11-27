@@ -732,7 +732,6 @@ class ResultsScreen(Screen[None]):
     #results-context { height: auto; max-height: 35%; }
     #findings-pane { height: 1fr; }
     #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
-    #advisory-link { height: auto; }
     #findings-list { height: 1fr; min-height: 5; }
     #findings-search { height: 3; }
     #findings-columns { height: auto; }
@@ -764,9 +763,6 @@ class ResultsScreen(Screen[None]):
             with VerticalScroll(id="results-context"):
                 yield from self._compose_context()
             with Vertical(id="findings-pane"):
-                if not self.advisory and self.advisory_modules:
-                    count = sum(len(module.findings) for module in self.advisory_modules)
-                    yield Static(f"A · Advisory results ({count} findings)", id="advisory-link")
                 yield Static(self.findings_label, id="findings-heading", markup=False)
                 yield Input(
                     placeholder="Search findings · Enter applies · empty clears",
@@ -863,16 +859,21 @@ class ResultsScreen(Screen[None]):
                 if self.advisory_modules
                 else "No findings recorded. Check module statuses and coverage above."
             )
-            heading.update(message)
         elif not self.matches:
-            heading.update("No findings match the search. Press / to change it or C to clear it.")
+            message = "No findings match the search. Press / to change it or C to clear it."
         else:
             last = start + len(self.findings)
             suffix = f" · search: {clean(self.search_query)}" if self.search_query else ""
-            heading.update(
+            message = (
                 f"{self.findings_label} · {start + 1}–{last} of {len(self.matches)}"
                 f" (total: {self.finding_count}){suffix}"
             )
+        if not self.advisory and self.advisory_modules:
+            count = sum(len(module.findings) for module in self.advisory_modules)
+            message = f"A · Advisory results ({count})  |  {message}"
+            heading.update(Text(message, no_wrap=True, overflow="ellipsis"))
+        else:
+            heading.update(message)
         listing.display = bool(self.findings)
         items: list[ListItem] = []
         columns = self.query_one("#findings-columns", Static)
