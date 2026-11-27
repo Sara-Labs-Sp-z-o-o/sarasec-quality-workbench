@@ -446,7 +446,7 @@ async def test_modules_recovers_an_incompatible_saved_revision(
             while not isinstance(app.screen, RevisionScreen) or not app.screen.is_mounted:
                 await pilot.pause(0.02)
             restore = app.screen.query_one("#restore-revision", Button)
-            while restore.disabled or not restore.region.width or not restore.region.height:
+            while restore.disabled or not restore.is_on_screen:
                 await pilot.pause(0.02)
             assert await pilot.click(restore)
             status = modules.query_one("#module-status", Static)
