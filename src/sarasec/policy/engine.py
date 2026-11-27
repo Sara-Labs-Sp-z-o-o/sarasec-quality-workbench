@@ -152,7 +152,13 @@ def _evaluate_gate(
             continue
         why = _block_reason(f, legacy, below, regressions.get((module.key, f.fingerprint)))
         if why is not None:
-            blocking.append(Violation(**_ref(module.key, f).model_dump(), reason=why))
+            blocking.append(
+                Violation(
+                    **_ref(module.key, f).model_dump(),
+                    reason=why,
+                    occurrences_replaced=swapped,
+                )
+            )
     reasons: list[str] = []
     if unclassified:
         cause = uncompared.get(module.key, "no baseline relation")

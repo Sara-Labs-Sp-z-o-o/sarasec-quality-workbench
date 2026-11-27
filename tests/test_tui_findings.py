@@ -6,16 +6,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from policy_support import finding, module, record
 from textual.containers import VerticalScroll
-from textual.widgets import ListView, Static
+from textual.widgets import Button, Input, ListView, Static
 
+from sarasec.baseline import LineMap
 from sarasec.config.loader import load_manifest
+from sarasec.config.schema import Waiver
 from sarasec.core.store import Store
 from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, Severity
+from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 
 def app_with_target(tmp_path: Path) -> tuple[WorkbenchApp, Store]:
@@ -68,6 +73,8 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         detail = str(app.screen.query_one("#finding-detail", Static).render())
         assert "SYN001" in detail and "src/example.py:3" in detail
         assert "example evidence" in detail and "fix it" in detail
+        await pilot.press("w")
+        assert isinstance(app.screen, FindingScreen)
         scroll = app.screen.query_one("#finding-content", VerticalScroll)
         await pilot.press("end")
         for _ in range(30):
@@ -77,6 +84,94 @@ async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path
         assert scroll.max_scroll_y > 0 and scroll.scroll_y == scroll.max_scroll_y
         await pilot.press("escape", "escape", "escape")
         assert not isinstance(app.screen, HistoryScreen)
+
+
+async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    target = store.get_target("demo-app")
+    assert target is not None
+    path = Path(target.manifest_path)
+    original = path.read_bytes()
+    item = finding(occurrences=2)
+    baseline = record(module(), head="b" * 40, target=target.id, repository=target.repository)
+    run = evaluate(
+        record(module(findings=(item,)), target=target.id, repository=target.repository),
+        load_manifest(path).manifest,
+        baseline=baseline,
+    )
+    assert run.verdict is not None and len(run.verdict.blocking) == 1
+    store.save_run(run)
+    async with app.run_test(size=(100, 35)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter", "w")
+        assert isinstance(app.screen, WaiverProposalScreen)
+        screen = app.screen
+        save = screen.query_one("#waiver-save", Button)
+        assert save.disabled
+        assert screen.focused is screen.query_one("#waiver-reason", Input)
+        await pilot.press("down")
+        assert screen.focused is screen.query_one("#waiver-approver", Input)
+        await pilot.press("up", "enter")
+        assert screen.focused is screen.query_one("#waiver-approver", Input)
+        screen.query_one("#waiver-reason", Input).value = "Approved maintenance window requested."
+        screen.query_one("#waiver-approver", Input).value = "Policy Team"
+        destination = tmp_path / "proposal.yaml"
+        screen.query_one("#waiver-destination", Input).value = str(destination)
+        await pilot.click("#waiver-preview")
+        assert not save.disabled and not destination.exists()
+        screen.query_one("#waiver-reason", Input).value = "Follow-up during the next release."
+        await pilot.pause(0.25)
+        assert save.disabled
+        await pilot.click("#waiver-preview")
+        assert not save.disabled
+        await pilot.click("#waiver-save")
+        raw = yaml.safe_load(destination.read_text(encoding="utf-8"))
+        waiver = Waiver.model_validate(raw["waivers"][0])
+        assert (waiver.module, waiver.fingerprint, waiver.occurrences) == (
+            "quality.ruff",
+            item.fingerprint,
+            2,
+        )
+        assert (waiver.approver, waiver.reason) == (
+            "Policy Team",
+            "Follow-up during the next release.",
+        )
+        await pilot.pause(0.25)
+        await pilot.click("#waiver-save")
+        assert "already exists" in str(screen.query_one("#waiver-status", Static).render())
+        await pilot.press("escape")
+        assert isinstance(app.screen, FindingScreen)
+    assert path.read_bytes() == original
+    assert store.get_run(run.run_id) == run
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_regression_waiver_proposal_respects_occurrence_replacement(
+    tmp_path: Path, replaced: bool
+) -> None:
+    _, store = app_with_target(tmp_path)
+    target = store.get_target("demo-app")
+    assert target is not None
+    old = finding(line=3)
+    grown = finding(line=3, occurrences=2)
+    baseline = record(
+        module(findings=(old,)), head="b" * 40, target=target.id, repository=target.repository
+    )
+    run = evaluate(
+        record(module(findings=(grown,)), target=target.id, repository=target.repository),
+        load_manifest(Path(target.manifest_path)).manifest,
+        baseline=baseline,
+        lines=LineMap(files={grown.path: ((3, 1, 3, 1),)}) if replaced else None,
+    )
+    assert run.verdict is not None and len(run.verdict.blocking) == 1
+    assert run.verdict.blocking[0].occurrences_replaced is replaced
+    classified = run.modules[0].findings[0]
+    assert can_propose_waiver("quality.ruff", classified, run) is not replaced
+    legacy = run.model_dump(mode="json")
+    del legacy["verdict"]["blocking"][0]["occurrences_replaced"]
+    reopened = type(run).model_validate(legacy)
+    assert not can_propose_waiver("quality.ruff", classified, reopened)
+    # A legacy verdict must round-trip unchanged to preserve its original digest.
+    assert reopened.model_dump(mode="json")["verdict"] == legacy["verdict"]
 
 
 async def test_empty_and_interrupted_runs_are_not_reported_as_clean(tmp_path: Path) -> None:
