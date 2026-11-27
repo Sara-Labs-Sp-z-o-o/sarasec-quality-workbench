@@ -42,6 +42,7 @@ from sarasec.tui.plan import PlanScreen
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.run import RunScreen
 from sarasec.tui.tables import table_headings, table_row
+from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen
 
 
@@ -174,6 +175,7 @@ class WorkbenchApp(App[None]):
             ResultsScreen,
             RevisionScreen,
             RunScreen,
+            TriageScreen,
             WaiverProposalScreen,
         )
         return single_row_width(self, ((), *(screen.BINDINGS for screen in screens)))
@@ -288,7 +290,7 @@ class WorkbenchApp(App[None]):
 
     async def action_quit(self) -> None:
         for screen in reversed(self.screen_stack):
-            if isinstance(screen, ExportScreen) and screen.defer_quit():
+            if isinstance(screen, (ExportScreen, TriageScreen)) and screen.defer_quit():
                 return
         await super().action_quit()
 

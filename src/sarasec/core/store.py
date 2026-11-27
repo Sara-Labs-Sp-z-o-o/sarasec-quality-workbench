@@ -9,11 +9,13 @@ import time
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 
 from platformdirs import user_data_dir
 
+from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.findings.models import RunRecord, RunStatus
 
 MIGRATIONS: tuple[str, ...] = (
@@ -106,6 +108,25 @@ MIGRATIONS: tuple[str, ...] = (
         (target_id, repository, manifest_path, base_digest, id);
     """,
     "ALTER TABLE module_revisions ADD COLUMN policy_owner TEXT;",
+    """
+    CREATE TABLE finding_triage (
+        id INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        module_key TEXT NOT NULL,
+        finding_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        repository TEXT,
+        action TEXT NOT NULL CHECK (action IN ('acknowledged', 'assigned')),
+        owner TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        expires_on TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+    CREATE INDEX finding_triage_subject ON finding_triage
+        (run_id, module_key, finding_id, fingerprint, id);
+    """,
+    "ALTER TABLE finding_triage ADD COLUMN report_identity TEXT;",
 )
 
 
@@ -264,6 +285,24 @@ class ModuleRevision:
     settings_json: str
     created_at: str
     policy_owner: str | None = None
+
+
+class TriageAction(StrEnum):
+    ACKNOWLEDGED = "acknowledged"
+    ASSIGNED = "assigned"
+
+
+@dataclass(frozen=True)
+class FindingTriage:
+    action: str
+    owner: str
+    reason: str
+    expires_on: str
+    recorded_at: str
+
+
+def _triage_report_identity(report: RunRecord) -> str:
+    return sha256_hex(canonical_json(report.model_dump(mode="json", exclude_defaults=True)))
 
 
 _MODULE_REVISIONS = """
@@ -487,12 +526,21 @@ class Store:
                 ).fetchone()
                 if existing is not None and existing[0] != record.started_at:
                     raise StoreError("Cannot change the start time of an existing run")
-                conn.execute("DELETE FROM runs WHERE run_id = ?", (record.run_id,))
+                conn.execute("DELETE FROM module_results WHERE run_id = ?", (record.run_id,))
+                conn.execute("DELETE FROM findings WHERE run_id = ?", (record.run_id,))
                 conn.execute(
                     "INSERT INTO runs (run_id, target_id, status, started_at, finished_at,"
                     " repository, head_sha, base_sha, context, profile, plan_digest,"
                     " manifest_digest, report_digest, report_json)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT(run_id) DO UPDATE SET target_id=excluded.target_id,"
+                    " status=excluded.status, finished_at=excluded.finished_at,"
+                    " repository=excluded.repository, head_sha=excluded.head_sha,"
+                    " base_sha=excluded.base_sha, context=excluded.context,"
+                    " profile=excluded.profile,"
+                    " plan_digest=excluded.plan_digest, manifest_digest=excluded.manifest_digest,"
+                    " report_digest=excluded.report_digest, report_json=excluded.report_json,"
+                    " lease_until=NULL",
                     (
                         record.run_id,
                         record.target_id,
@@ -547,6 +595,92 @@ class Store:
                 "SELECT report_json FROM runs WHERE run_id = ?", (run_id,)
             ).fetchone()
         return RunRecord.model_validate_json(row[0]) if row and row[0] else None
+
+    @staticmethod
+    def _triage_report_json(conn: sqlite3.Connection, expected: RunRecord) -> str:
+        row = conn.execute(
+            "SELECT report_json FROM runs WHERE run_id = ?", (expected.run_id,)
+        ).fetchone()
+        if not row or not row[0]:
+            raise StoreError("This run no longer has a stored report.")
+        raw: str = row[0]
+        if RunRecord.model_validate_json(raw) != expected:
+            raise StoreError("The stored report changed. Reopen the finding.")
+        return raw
+
+    def list_finding_triage(
+        self, report: RunRecord, module: str, finding_id: str, fingerprint: str
+    ) -> list[FindingTriage]:
+        with closing(self._connect()) as conn:
+            raw = self._triage_report_json(conn, report)
+            rows = conn.execute(
+                "SELECT t.action, t.owner, t.reason, t.expires_on, t.recorded_at"
+                " FROM finding_triage t JOIN runs r ON r.run_id = t.run_id"
+                " AND r.target_id = t.target_id AND r.repository IS t.repository"
+                " WHERE t.run_id = ? AND t.module_key = ? AND t.finding_id = ?"
+                " AND t.fingerprint = ? AND t.report_identity = ? AND r.report_json = ?"
+                " ORDER BY t.id DESC LIMIT 20",
+                (
+                    report.run_id,
+                    module,
+                    finding_id,
+                    fingerprint,
+                    _triage_report_identity(report),
+                    raw,
+                ),
+            ).fetchall()
+        return [FindingTriage(*row) for row in rows]
+
+    def add_finding_triage(
+        self,
+        report: RunRecord,
+        module: str,
+        finding_id: str,
+        fingerprint: str,
+        action: TriageAction,
+        *,
+        owner: str,
+        reason: str,
+        expires_on: date,
+    ) -> None:
+        owner, reason = owner.strip(), reason.strip()
+        if not (1 <= len(owner) <= 100 and owner.isprintable()):
+            raise ValueError("Enter a printable owner name of at most 100 characters.")
+        if not (1 <= len(reason) <= 500 and reason.isprintable()):
+            raise ValueError("Enter a printable reason of at most 500 characters.")
+        if expires_on < datetime.now(UTC).date():
+            raise ValueError("Choose an expiry of today or later.")
+        with closing(self._connect()) as conn:
+            raw = self._triage_report_json(conn, report)
+            if not any(
+                (result.key, finding.finding_id, finding.fingerprint)
+                == (module, finding_id, fingerprint)
+                for result in report.modules
+                for finding in result.findings
+            ):
+                raise StoreError("This finding is no longer in the stored module.")
+            inserted = conn.execute(
+                "INSERT INTO finding_triage"
+                " (run_id, module_key, finding_id, fingerprint, target_id, repository,"
+                " report_identity, action, owner, reason, expires_on, recorded_at)"
+                " SELECT run_id, ?, ?, ?, target_id, repository, ?, ?, ?, ?, ?, ? FROM runs"
+                " WHERE run_id = ? AND report_json = ? RETURNING id",
+                (
+                    module,
+                    finding_id,
+                    fingerprint,
+                    _triage_report_identity(report),
+                    action.value,
+                    owner,
+                    reason,
+                    expires_on.isoformat(),
+                    _utc_iso(),
+                    report.run_id,
+                    raw,
+                ),
+            ).fetchone()
+        if inserted is None:
+            raise StoreError("The stored report changed. Reopen the finding.")
 
     def list_runs(
         self,
