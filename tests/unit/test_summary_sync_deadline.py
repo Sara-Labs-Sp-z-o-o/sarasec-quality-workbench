@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from sarasec.core import tcp
 from sarasec.core.egress_tls import EgressTLS
 from sarasec.remote import client
 
@@ -166,14 +167,14 @@ def test_connection_attempts_spend_the_same_budget(monkeypatch: pytest.MonkeyPat
     address = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 80))
     ipv6 = (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 80, 0, 0))
     monkeypatch.setattr(client, "_addresses", lambda *_: [ipv6, address, address, address])
-    monkeypatch.setattr(client, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(tcp, "time", SimpleNamespace(monotonic=lambda: now))
 
     def make_socket(family: socket.AddressFamily, *_: object) -> Unreachable:
         if family == socket.AF_INET6:
             raise OSError("IPv6 unavailable")
         return Unreachable()
 
-    monkeypatch.setattr(client, "socket", SimpleNamespace(socket=make_socket))
+    monkeypatch.setattr(tcp, "socket", SimpleNamespace(socket=make_socket))
     with pytest.raises(TimeoutError):
         client._connect(destination, deadline=1.0)
     assert budgets == pytest.approx([1.0, 0.4])
