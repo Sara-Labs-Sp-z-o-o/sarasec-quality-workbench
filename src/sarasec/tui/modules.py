@@ -335,6 +335,8 @@ class GateConfirmationScreen(ModalScreen[str | None]):
         Binding("escape", "dismiss", "Cancel"),
         Binding("up", "move_focus", show=False, priority=True),
         Binding("down", "move_focus", show=False, priority=True),
+        Binding("pageup", "page_details(-1)", show=False, priority=True),
+        Binding("pagedown", "page_details(1)", "Scroll details", priority=True),
     ]
     CSS = """
     GateConfirmationScreen { align: center middle; }
@@ -392,6 +394,10 @@ class GateConfirmationScreen(ModalScreen[str | None]):
 
     def action_move_focus(self) -> None:
         self.focus_next()
+
+    def action_page_details(self, direction: int) -> None:
+        details = self.query_one("#gate-details", VerticalScroll)
+        details.scroll_relative(y=direction * details.scrollable_content_region.height)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "confirm-gates":

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from textual.app import ComposeResult
+from textual.containers import VerticalScroll
 from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.screen import Screen
@@ -299,6 +300,11 @@ async def test_saved_module_revision_is_local_and_restorable(
             while button.disabled or not field.has_focus:
                 await pilot.pause(0.02)
         assert screen.query_one("#gate-confirmation").region.contains_region(button.region)
+        if pilot.app.size.height == 10:
+            details = screen.query_one("#gate-details", VerticalScroll)
+            await pilot.press("pagedown")
+            assert details.scroll_target_y > 0
+            assert field.has_focus
         await pilot.press("enter", "enter")
 
     async with app.run_test(size=(100, 30)) as pilot:
@@ -338,11 +344,12 @@ async def test_saved_module_revision_is_local_and_restorable(
     async with reopened.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "enter", "m", "r")
         assert isinstance(reopened.screen, RevisionScreen)
-        assert "revision" in str(reopened.screen.query_one("#revision-preview", Static).render())
+        preview = reopened.screen.query_one("#revision-preview", Static)
         restore = reopened.screen.query_one("#restore-revision", Button)
         async with asyncio.timeout(5):
             while restore.disabled:
                 await pilot.pause(0.02)
+            assert "revision" in str(preview.render())
             restore.focus()
             await pilot.press("enter")
             while not isinstance(reopened.screen, GateConfirmationScreen):
