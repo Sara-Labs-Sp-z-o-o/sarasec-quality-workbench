@@ -221,6 +221,7 @@ jobs:
     needs: classify
     if: &tui-lane ${{ needs.classify.outputs.lane == 'tui' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps: &tui-test-steps
       - uses: actions/checkout@v4
         with:
@@ -231,7 +232,7 @@ jobs:
       - run: uv sync --locked
       - name: Run TUI and CLI smoke tests
         run: >-
-          uv run pytest --durations=10
+          uv run pytest -v --durations=10 -o faulthandler_timeout=90
           tests/test_tui.py tests/test_tui_compare.py tests/test_tui_findings.py
           tests/test_tui_plan.py tests/test_tui_plugins.py tests/test_tui_run.py
           tests/unit/test_cli.py::test_version tests/unit/test_cli.py::test_register_list_plan_roundtrip
@@ -241,6 +242,7 @@ jobs:
     needs: classify
     if: *tui-lane
     runs-on: windows-latest
+    timeout-minutes: 10
     steps: *tui-test-steps
 
   docs:
