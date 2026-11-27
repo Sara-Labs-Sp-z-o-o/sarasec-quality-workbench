@@ -6,8 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 
-LANES = runpy.run_path(str(Path(__file__).resolve().parents[2] / ".github/scripts/ci_lanes.py"))
+REPO = Path(__file__).resolve().parents[2]
+LANES = runpy.run_path(str(REPO / ".github/scripts/ci_lanes.py"))
 
 
 @pytest.mark.parametrize(
@@ -32,6 +34,16 @@ LANES = runpy.run_path(str(Path(__file__).resolve().parents[2] / ".github/script
 )
 def test_lane_allowlist(paths: list[str], lane: str) -> None:
     assert LANES["classify_paths"](paths) == lane
+
+
+def test_tui_static_preserves_the_docs_diff_check() -> None:
+    jobs = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    docs = jobs["docs"]["steps"]
+    tui = jobs["tui-static"]["steps"]
+    command = "python3 .github/scripts/ci_lanes.py docs"
+    assert any(step.get("run") == command for step in docs)
+    assert any(step.get("run") == command for step in tui)
+    assert tui[0]["with"]["fetch-depth"] == 2
 
 
 @pytest.fixture

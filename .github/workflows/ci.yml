@@ -208,7 +208,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - &check-docs
+        name: Check the PR diff and packaging README
+        run: python3 .github/scripts/ci_lanes.py docs
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
@@ -255,8 +259,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Check documentation diff for whitespace errors and conflict markers
-        run: python3 .github/scripts/ci_lanes.py docs
+      - *check-docs
 
   required:
     name: required
