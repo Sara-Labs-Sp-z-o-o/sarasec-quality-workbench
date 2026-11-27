@@ -37,6 +37,7 @@ class CoordinatorPreviewScreen(Screen[None]):
             yield Input(
                 placeholder="https://coordinator.example · Enter to validate",
                 max_length=300,
+                restrict=r"[ -~]*",
                 id="coordinator-origin",
             )
             yield Static(id="coordinator-destination", markup=False)

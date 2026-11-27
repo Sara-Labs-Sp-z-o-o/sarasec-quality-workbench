@@ -60,6 +60,8 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
         assert json.loads(preview.content.code) == summarize(run).model_dump(mode="json")
         field = app.screen.query_one("#coordinator-origin", Input)
         status = app.screen.query_one("#coordinator-destination", Static)
+        field.insert_text_at_cursor("https://coordinator.example\x1b[31m")
+        assert not field.value
         field.value = "https://secret@coordinator.example"
         await pilot.press("enter")
         assert "credentials" in str(status.content)
