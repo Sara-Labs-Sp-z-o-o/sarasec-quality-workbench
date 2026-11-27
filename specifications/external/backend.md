@@ -231,7 +231,7 @@ References: [PostHog Self-Driving](https://posthog.com/docs/self-driving), [Sign
 
 **Implemented second part:** `sarasec assist review` previews a bounded selection of deterministic diagnostic metadata and requires `--send` plus project permission to request local Ollama advice. It sends no source, diffs, paths, messages or evidence. An exact model name and expected metadata digest, local-only confirmation, scope/token/time limits and retention opt-in are required. `assist.llm_review` ingests the receipt offline as unverified `model_suggestion` evidence and preserves deterministic gates. See the [local advice contract](../../docs/DEFAULT_BUNDLE.md#local-model-advice-e-bpr10-second-part).
 
-**Implemented third part:** `sarasec signals posthog-errors` fetches one bounded issue page with a project-restricted `error_tracking:read` key. The offline PostHog check imports only issue IDs, fixed statuses and first-seen timestamps as advisory observations. Cloud LLM providers, source/diff context and self-hosted PostHog remain follow-up work. [Error tracking snapshot walkthrough](../../docs/DEFAULT_BUNDLE.md#fetch-error-tracking-issues)
+**Implemented third part:** `sarasec signals posthog-errors` fetches one bounded issue page with a project-restricted `error_tracking:read` key. The offline PostHog check imports only issue IDs, fixed statuses and first-seen timestamps as advisory observations. Self-hosted Error Tracking uses a dedicated key and binds the snapshot to the configured HTTPS origin and project. Cloud LLM providers and source/diff context remain follow-up work. [Error tracking snapshot walkthrough](../../docs/DEFAULT_BUNDLE.md#fetch-error-tracking-issues)
 
 ## 8. Runner security, data protection and operations
 

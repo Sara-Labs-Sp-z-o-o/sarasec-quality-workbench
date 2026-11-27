@@ -19,6 +19,7 @@ import typer
 
 from sarasec.core.netgrant import ci_network_restriction
 from sarasec.core.response_deadline import response_deadline
+from sarasec.remote.client import SyncError, endpoint
 
 signals_app = typer.Typer(help="Fetch sanitized advisory runtime snapshots.", no_args_is_help=True)
 MAX_BYTES = 1024 * 1024
@@ -182,20 +183,38 @@ def fetch_posthog(
     }
 
 
-def fetch_posthog_errors(project_id: int, region: Region, max_issues: int) -> dict[str, Any]:
+def fetch_posthog_errors(
+    project_id: int,
+    region: Region | None,
+    max_issues: int,
+    *,
+    self_hosted_origin: str | None = None,
+) -> dict[str, Any]:
     """Fetch and sanitize the first bounded page of PostHog error tracking issues."""
     if restriction := ci_network_restriction():
         raise FetchError(f"credentialed PostHog fetch is disabled: {restriction}")
     if not (1 <= project_id <= 2**31 and 1 <= max_issues <= 200):
         raise FetchError("invalid PostHog project or issue limit")
-    token = os.environ.get("SARASEC_POSTHOG_ERROR_KEY", "")
+    if (region is None) == (self_hosted_origin is None):
+        raise FetchError("select one PostHog destination with --region or --self-hosted-origin")
+    origin = None
+    if self_hosted_origin is not None:
+        try:
+            origin = endpoint(self_hosted_origin, allow_loopback_http=False).origin
+        except SyncError:
+            raise FetchError("self-hosted PostHog requires an HTTPS origin") from None
+        host = origin.removeprefix("https://")
+        key_env = "SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY"
+    else:
+        assert region is not None
+        host = HOSTS[region]
+        key_env = "SARASEC_POSTHOG_ERROR_KEY"
+    token = os.environ.get(key_env, "")
     if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
-        raise FetchError(
-            "set SARASEC_POSTHOG_ERROR_KEY to a project-restricted error_tracking:read key"
-        )
+        raise FetchError(f"set {key_env} to a project-restricted error_tracking:read key")
     query = urlencode({"limit": max_issues, "offset": 0})
     path = f"/api/projects/{project_id}/error_tracking/issues/?{query}"
-    raw = _get(HOSTS[region], path, token)
+    raw = _get(host, path, token)
     if len(raw) > MAX_BYTES:
         raise FetchError("PostHog response exceeds 1 MiB")
     try:
@@ -233,11 +252,12 @@ def fetch_posthog_errors(project_id: int, region: Region, max_issues: int) -> di
         "schema_version": 1,
         "kind": "error_tracking",
         "project_id": project_id,
-        "region": region.value,
+        "region": region.value if region is not None else "self_hosted",
         "fetched_at": now.isoformat(),
         "limit": max_issues,
         "capped": next_page is not None,
         "issues": issues,
+        **({"origin": origin} if origin is not None else {}),
     }
 
 
@@ -265,12 +285,17 @@ def posthog(
 @signals_app.command("posthog-errors")
 def posthog_errors(
     project_id: Annotated[int, typer.Option(min=1, max=2**31, help="Selected PostHog project ID.")],
-    region: Annotated[Region, typer.Option(help="PostHog Cloud region.")],
+    region: Annotated[Region | None, typer.Option(help="PostHog Cloud region.")] = None,
+    self_hosted_origin: Annotated[
+        str | None, typer.Option(help="HTTPS origin of a self-hosted PostHog instance.")
+    ] = None,
     max_issues: Annotated[int, typer.Option(min=1, max=200)] = 100,
 ) -> None:
     """Print one sanitized page of issues using a project-restricted error_tracking:read key."""
     try:
-        snapshot = fetch_posthog_errors(project_id, region, max_issues)
+        snapshot = fetch_posthog_errors(
+            project_id, region, max_issues, self_hosted_origin=self_hosted_origin
+        )
     except FetchError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(3) from None

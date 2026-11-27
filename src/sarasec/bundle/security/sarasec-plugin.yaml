@@ -75,9 +75,14 @@ checks:
           description: Expected PostHog project ID; zero leaves ingestion unconfigured.
         region:
           type: enum
-          choices: [us, eu]
+          choices: [us, eu, self_hosted]
           default: us
-          description: Expected PostHog Cloud region.
+          description: Expected PostHog Cloud region or self-hosted scope.
+        origin:
+          type: string
+          max_length: 300
+          default: ""
+          description: HTTPS origin required for a self-hosted error tracking snapshot.
         max_age_hours:
           type: integer
           minimum: 1

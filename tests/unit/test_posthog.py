@@ -155,6 +155,46 @@ def test_error_tracking_fetch_keeps_only_issue_metadata(monkeypatch: pytest.Monk
         parse(data, now=datetime.now(UTC))
 
 
+def test_self_hosted_error_fetch_and_origin_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    origin = "https://posthog.internal.example:8443"
+    calls = fake_fetch(
+        monkeypatch,
+        {"next": None, "results": [{"id": IDENT, "status": "active", "first_seen": None}]},
+    )
+    monkeypatch.setenv("SARASEC_POSTHOG_ERROR_KEY", TOKEN)
+    monkeypatch.delenv("SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY", raising=False)
+    args = ["signals", "posthog-errors", "--project-id", "17", "--self-hosted-origin", origin]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 3 and not calls
+
+    dedicated = "phx_synthetic_self_hosted_00000"
+    monkeypatch.setenv("SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY", dedicated)
+    assert runner.invoke(app, [*args, "--region", "eu"]).exit_code == 3
+    assert runner.invoke(app, [*args[:-1], origin + "/unexpected"]).exit_code == 3
+    assert not calls
+
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    ((host, path, token),) = calls
+    assert host == "posthog.internal.example:8443" and token == dedicated
+    assert urlsplit(path).path == "/api/projects/17/error_tracking/issues/"
+    assert dedicated not in result.output and TOKEN not in result.output
+    data = json.loads(result.stdout)
+    assert data["region"] == "self_hosted" and data["origin"] == origin
+    findings, capped = posthog_check.parse_snapshot(
+        artifact(data), 17, "self_hosted", 24, origin=origin
+    )
+    assert not capped and findings[0]["remediation_guidance"].startswith(
+        f"Review the issue in PostHog: {origin}/api/projects/17/"
+    )
+    with pytest.raises(CheckError, match="different origin"):
+        posthog_check.parse_snapshot(
+            artifact(data), 17, "self_hosted", 24, origin="https://other.internal.example"
+        )
+    with pytest.raises(CheckError, match="different project"):
+        posthog_check.parse_snapshot(artifact(data), 18, "self_hosted", 24, origin=origin)
+
+
 @pytest.mark.parametrize("rows", [[], [emission()]])
 def test_empty_and_capped_fetches_are_explicit(
     monkeypatch: pytest.MonkeyPatch, rows: list[Any]
