@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import threading
@@ -300,6 +299,10 @@ class FindingTriage:
     reason: str
     expires_on: str
     recorded_at: str
+
+
+def _triage_report_identity(report: RunRecord) -> str:
+    return sha256_hex(canonical_json(report.model_dump(mode="json", exclude_defaults=True)))
 
 
 _MODULE_REVISIONS = """
@@ -622,7 +625,7 @@ class Store:
                     module,
                     finding_id,
                     fingerprint,
-                    sha256_hex(canonical_json(json.loads(raw))),
+                    _triage_report_identity(report),
                     raw,
                 ),
             ).fetchall()
@@ -666,7 +669,7 @@ class Store:
                     module,
                     finding_id,
                     fingerprint,
-                    sha256_hex(canonical_json(json.loads(raw))),
+                    _triage_report_identity(report),
                     action.value,
                     owner,
                     reason,

@@ -123,6 +123,7 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
 
 
 def test_finding_triage_refuses_a_replaced_report(tmp_path: Path) -> None:
+    import sqlite3
     from datetime import UTC, datetime, timedelta
 
     from sarasec.core.store import StoreError
@@ -131,6 +132,11 @@ def test_finding_triage_refuses_a_replaced_report(tmp_path: Path) -> None:
     item = finding()
     run = sealed(record(module(findings=(item,)), target="demo-app"))
     store.save_run(run)
+    legacy = run.model_dump(mode="json", exclude={"checkout"})
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE runs SET report_json = ? WHERE run_id = ?", (json.dumps(legacy), run.run_id)
+        )
     subject = ("quality.ruff", item.finding_id, item.fingerprint)
     expires_on = datetime.now(UTC).date() + timedelta(days=1)
 
@@ -145,7 +151,12 @@ def test_finding_triage_refuses_a_replaced_report(tmp_path: Path) -> None:
         )
 
     acknowledge()
-    assert store.list_finding_triage(run, *subject)
+    history = store.list_finding_triage(run, *subject)
+    assert history
+    stored = store.get_run(run.run_id)
+    assert stored == run
+    store.save_run(stored)
+    assert store.list_finding_triage(stored, *subject) == history
     replacement = sealed(run.model_copy(update={"head_sha": "b" * 40}))
     assert replacement.head_sha != run.head_sha
     store.save_run(replacement)
