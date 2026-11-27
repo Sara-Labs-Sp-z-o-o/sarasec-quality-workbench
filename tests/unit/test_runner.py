@@ -307,3 +307,27 @@ def test_a_scan_record_carries_a_seal_that_verifies(demo_manifest: Path, repo: P
 
     with pytest.raises(BaselineError):
         verified(edited)
+
+
+def test_module_progress_reports_adapter_start_and_all_results(
+    demo_manifest: Path, repo: Path
+) -> None:
+    loaded = load_manifest(demo_manifest)
+    plan = build_plan(loaded.manifest, loaded.digest, "fast", Context.LOCAL)
+    key = "quality.ruff"
+    events: list[tuple[str, ModuleResult | None]] = []
+    report = execute_plan(
+        plan,
+        loaded.manifest,
+        repo,
+        {key: Fake(key, clean)},
+        policy=POLICY,
+        clock=CLOCK,
+        on_module=lambda name, result: events.append((name, result)),
+    )
+    assert [name for name, result in events if result is None] == [key]
+    assert [result for _, result in events if result is not None] == list(report.modules)
+    started = events.index((key, None))
+    name, result = events[started + 1]
+    assert name == key and result is not None and result.status is ModuleStatus.PASSED
+    assert any(result.status is ModuleStatus.INCOMPLETE for result in report.modules)

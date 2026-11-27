@@ -14,8 +14,9 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
+from textual.events import Resize
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Footer, Header, Input, Select, Static
+from textual.widgets import Button, DataTable, Header, Input, Select, Static
 
 from sarasec.config.loader import ConfigError, LoadedManifest
 from sarasec.config.schema import Manifest
@@ -32,7 +33,9 @@ from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 from sarasec.tui.export import ExportFormScroll
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.plugin_fields import PluginFieldsScreen
+from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
 
 
 class ModuleDraft:
@@ -220,7 +223,7 @@ class DiffScreen(ModalScreen[None]):
                 id="diff-text",
                 markup=False,
             )
-        yield Footer()
+        yield ShortcutFooter()
 
     def action_rollback(self) -> None:
         if not self.diff or self.rollback is None:
@@ -255,7 +258,7 @@ class DiscardScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         yield Static(f"{self.message} Y: confirm  |  N or Esc: keep editing", id="discard")
-        yield Footer()
+        yield ShortcutFooter()
 
     def action_confirm(self) -> None:
         self.dismiss(True)
@@ -300,7 +303,7 @@ class RevisionScreen(ModalScreen[int | None]):
             with VerticalScroll(id="revision-diff"):
                 yield Static(id="revision-preview", markup=False)
             yield Button("Restore", id="restore-revision", disabled=True)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if not isinstance(event.value, int):
@@ -375,7 +378,7 @@ class GateConfirmationScreen(ModalScreen[str | None]):
                 id="gate-policy-owner",
             )
             yield Button("Confirm gates", id="confirm-gates", disabled=True)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         owner = event.value.strip()
@@ -480,7 +483,7 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
                 id="plugin-message",
                 markup=False,
             )
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -546,7 +549,8 @@ class ModulesScreen(Screen[None]):
     #modules-content { height: 1fr; padding: 0 1; }
     #modules-help { height: auto; }
     #module-filter { height: 3; }
-    #module-table { height: 1fr; min-height: 3; }
+    #module-table { height: 1fr; min-height: 3; scrollbar-size-vertical: 1; }
+    #module-table .datatable--header { text-style: bold; color: $text-accent; }
     #module-status { height: auto; }
     """
 
@@ -559,6 +563,7 @@ class ModulesScreen(Screen[None]):
     ) -> None:
         super().__init__()
         self.draft = ModuleDraft(manifest, registry)
+        self._table_width: int | None = None
         self.local = local
         self.visible_keys: list[str] = []
         self.invalid_plugins = [
@@ -602,9 +607,8 @@ class ModulesScreen(Screen[None]):
                 f"revision {state.revisions[0].id}" if state.revisions else "repository manifest"
             )
             text = (
-                f"Local configuration · schema {state.base.manifest.schema_version} · {revision}"
-                " · CI uses the repository manifest\n"
-                "Ctrl+S saves draft changes. R restores a prior revision or discards the draft."
+                f"Local config · schema {state.base.manifest.schema_version} · {revision}"
+                " · CI uses repo manifest"
             )
             if state.recovery_reason:
                 text += "\n" + safe_text(state.recovery_reason)
@@ -617,13 +621,13 @@ class ModulesScreen(Screen[None]):
         with VerticalScroll(id="modules-content"):
             yield Static(self._help(), id="modules-help", markup=False)
             yield Input(placeholder="Filter modules (/ to focus)", id="module-filter")
-            yield DataTable(id="module-table", cursor_type="row")
+            yield DataTable(id="module-table", cursor_type="row", zebra_stripes=True)
             yield Static(
                 "Space: change mode | D: diff | V: validate | R: rollback | Esc: back",
                 id="module-status",
                 markup=False,
             )
-        yield Footer()
+        yield ShortcutFooter()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "save" and self.local is None:
@@ -632,11 +636,15 @@ class ModulesScreen(Screen[None]):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("Module", "Mode", "Source", "Network", "Provider / status")
         self.refresh_rows()
         table.focus()
 
-    def refresh_rows(self) -> None:
+    def on_resize(self, event: Resize) -> None:
+        if self._table_width is not None and event.size.width != self._table_width:
+            if self.query(DataTable):
+                self.refresh_rows(width=event.size.width)
+
+    def refresh_rows(self, *, width: int | None = None) -> None:
         table = self.query_one(DataTable)
         cursor = table.cursor_row
         query = self.query_one(Input).value.casefold().strip()
@@ -649,7 +657,23 @@ class ModulesScreen(Screen[None]):
                 and query in registered.check_id.casefold()
             )
         ]
-        table.clear()
+        table.clear(columns=True)
+        screen_width = width if width is not None else self.size.width
+        self._table_width = screen_width
+        compact = screen_width < COMPACT_TABLE_WIDTH
+        available = max(36, screen_width) - (8 if compact else 14)
+        widths: tuple[int, ...]
+        if compact:
+            name_width = available * 2 // 5
+            headings = table_headings("Module", "Details")
+            widths = (name_width, available - name_width)
+        else:
+            flexible = available - 27
+            name_width = flexible // 2
+            headings = table_headings("Module", "Mode", "Source", "Network", "Provider / status")
+            widths = (name_width, 10, 9, 8, flexible - name_width)
+        for heading, column_width in zip(headings, widths, strict=True):
+            table.add_column(heading, width=column_width)
         base = self.local[1].base.manifest if self.local is not None else None
         current = self.local[1].effective.manifest if self.local is not None else None
         for key in self.visible_keys:
@@ -696,7 +720,20 @@ class ModulesScreen(Screen[None]):
             provider = (
                 f"{registered.plugin.plugin_id} ({availability})" if registered else availability
             )
-            table.add_row(key, mode, source, network, provider)
+            label = Text(safe_text(key), style="bold", overflow="fold")
+            if compact:
+                details = Text(
+                    f"Mode: {safe_text(mode)} ({safe_text(source)})\n"
+                    f"Network: {safe_text(network)}\n{safe_text(provider)}",
+                    overflow="fold",
+                )
+                table.add_row(label, details, height=None)
+            else:
+                cells = (
+                    Text(safe_text(value), overflow="fold")
+                    for value in (mode, source, network, provider)
+                )
+                table.add_row(label, *cells, height=None)
         if self.visible_keys:
             table.move_cursor(row=min(cursor, len(self.visible_keys) - 1))
 

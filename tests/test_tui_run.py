@@ -5,11 +5,13 @@ import threading
 from pathlib import Path
 
 import pytest
+from tui_render_support import render_text
 
 from sarasec.baseline.load import BaselineError
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Context, Plan, build_plan
+from sarasec.core.runner import ModuleProgress
 from sarasec.core.store import Store
 from sarasec.findings.models import RunRecord, RunStatus
 from sarasec.plugins.registry import PluginRegistry
@@ -234,9 +236,11 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
             await pilot.pause(0.1)
         assert screen.finished and not screen.running
         assert "incomplete" in str(screen.query_one("#run-status", Static).render())
-        details = str(screen.query_one("#run-result", Static).render())
-        assert "quality.ruff: incomplete" in details
+        details = render_text(screen.query_one("#run-result", Static).content)
+        assert "quality.ruff" in details and "incomplete" in details
+        assert "Coverage" in details and "OTHER POLICY NOTES" in details
         assert "no adapter installed" in details
+        assert "quality.ruff: incomplete" not in details
         await pilot.pause()
         assert "incomplete" in app.export_screenshot()
         assert "Policy incomplete" in str(screen.query_one("#run-status", Static).render())
@@ -702,9 +706,12 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         head_sha: str | None = None,
         base_sha: str | None = None,
         confirmed_health_plan: str | None = None,
+        on_module: ModuleProgress | None = None,
     ) -> RunRecord:
+        assert on_module is not None
+        on_module("quality.ruff", None)
         started.set()
-        assert cancel.wait(5)
+        assert cancel.wait(10)
         return real_run(
             plan,
             manifest,
@@ -717,6 +724,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
             head_sha=head_sha,
             base_sha=base_sha,
             confirmed_health_plan=confirmed_health_plan,
+            on_module=on_module,
         )
 
     monkeypatch.setattr("sarasec.tui.run.run_local_plan", wait_for_cancel)
@@ -730,6 +738,8 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert screen.ready
+        assert screen.query_one("#run-shortcuts").region.height == 2
+        assert not screen.query("#run-key-cancel")
         screen.query_one(Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(30):
@@ -737,21 +747,94 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert started.is_set() and screen.running
+        monitor = screen.query_one("#run-progress", Static)
+        for _ in range(30):
+            if "Running: quality.ruff" in str(monitor.render()):
+                break
+            await pilot.pause(0.1)
+        assert monitor.display and "Running: quality.ruff" in str(monitor.render())
+        await pilot.pause()
+        assert screen.query_one("#run-key-cancel").display
         assert "f" not in app.active_bindings
         await pilot.press("escape", "q")
         assert app.screen is screen and app.is_running
         assert "active" in str(screen.query_one("#run-status", Static).render())
+        await pilot.click("#run-key-activity")
+        activity = screen.query_one("#run-activity", Static)
+        assert activity.display and "Started: quality.ruff" in str(activity.render())
+        assert not monitor.display
         await pilot.press("ctrl+x")
         for _ in range(50):
             if screen.finished:
                 break
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
+        await pilot.pause()
+        assert not screen.query("#run-key-cancel")
+        assert screen.query_one("#run-key-results").display
+        assert not monitor.display
+        timeline = str(activity.render())
+        assert "Cancellation requested" in timeline and "Run cancelled · report saved" in timeline
+        assert timeline.index("Cancellation requested") < timeline.index("report saved")
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is screen and not activity.display
+        assert screen.query_one("#run-result", Static).display
         assert "cancelled" in str(screen.query_one("#run-status", Static).render())
         assert screen.record is not None and screen.record.status is RunStatus.CANCELLED
         assert screen.record.verdict is not None
         assert screen.record.verdict.status is RunStatus.CANCELLED
         assert store.get_run(screen.record.run_id) == screen.record
+
+
+async def test_progress_burst_preserves_every_activity_event_before_finish(tmp_path: Path) -> None:
+    from time import monotonic
+
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunFinished, RunScreen
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    registry = PluginRegistry()
+    record = run_local_plan(plan, loaded.manifest, registry, store, tmp_path, threading.Event())
+    assert len(record.modules) > 1
+
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, registry, store)
+        await app.push_screen(screen)
+        screen.running = True
+        screen.run_started_at = monotonic()
+
+        def publish() -> None:
+            for module in record.modules:
+                screen._post_progress(module.key, None)
+                screen._post_progress(module.key, module)
+            screen.post_message(RunFinished(record, None))
+
+        # Queue the entire burst from another thread before letting Textual drain it.
+        publisher = threading.Thread(target=publish)
+        publisher.start()
+        publisher.join(timeout=5)
+        assert not publisher.is_alive()
+        assert screen.processed == 0 and not screen.finished
+
+        for _ in range(50):
+            if screen.finished:
+                break
+            await pilot.pause(0.1)
+        assert screen.finished and screen.record == record
+        assert screen.processed == len(record.modules)
+        assert screen.current_check is None
+        assert tuple(screen.recent_results) == record.modules[-5:]
+
+        activity = [line.plain.split("  ", 1)[1] for line in screen.activity]
+        assert len(activity) == 2 * len(record.modules) + 1
+        for index, module in enumerate(record.modules):
+            assert activity[2 * index] == f"Started: {module.key}"
+            assert activity[2 * index + 1].startswith(f"{module.key} · {module.status.value}")
+        assert activity[-1] == f"Run {record.status.value} · report saved"
 
 
 def test_network_enabled_plan_is_refused_before_running(tmp_path: Path) -> None:
@@ -1012,7 +1095,7 @@ async def _exercise_registered_plugin(
         record = store.get_run(rows[0][0])
         assert record is not None and record.plan_digest == plan.digest
         assert len(record.modules) == 1 and record.modules[0].key == key
-        result_text = str(screen.query_one("#run-result", Static).render())
+        result_text = render_text(screen.query_one("#run-result", Static).content)
         assert key in result_text
         assert record.modules[0].plugin is not None
         if force_refusal:

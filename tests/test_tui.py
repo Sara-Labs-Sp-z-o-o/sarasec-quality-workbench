@@ -13,12 +13,14 @@ from textual.app import ComposeResult
 from textual.geometry import Offset
 from textual.screen import Screen
 from textual.widgets import Button, Input, ListItem, Select, Static
+from tui_render_support import quit_with_ctrl_q
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
 from sarasec.tui.app import HelpScreen, WorkbenchApp
+from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.models import RegistryTargetSource
 
 
@@ -111,8 +113,7 @@ async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
         assert isinstance(app.screen, HelpScreen)
         await pilot.press("escape")
         assert not isinstance(app.screen, HelpScreen)
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        await quit_with_ctrl_q(app)
 
 
 @pytest.mark.parametrize("screen", ["help", "history"])
@@ -122,8 +123,7 @@ async def test_ctrl_q_quits_from_other_screens(tmp_path: Path, screen: str) -> N
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("down", "enter")
         await pilot.press("question_mark" if screen == "help" else "h")
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        await quit_with_ctrl_q(app)
 
 
 async def test_ctrl_q_quits_with_text_input_focused(tmp_path: Path) -> None:
@@ -138,8 +138,7 @@ async def test_ctrl_q_quits_with_text_input_focused(tmp_path: Path) -> None:
         field.focus()
         await pilot.press("q")
         assert field.value == "q"
-        await pilot.press("ctrl+q")
-        assert not app.is_running
+        await quit_with_ctrl_q(app)
 
 
 async def test_selection_reaches_profile_in_short_terminal(tmp_path: Path) -> None:
@@ -479,5 +478,30 @@ async def test_integration_network_metadata_is_visible(tmp_path: Path) -> None:
         table = screen.query_one(DataTable)
         github = table.get_row_at(screen.visible_keys.index("integrations.github_feedback"))
         artifacts = table.get_row_at(screen.visible_keys.index("integrations.ci_artifact_ingest"))
-        assert github[2:4] == ["default", "yes"]
-        assert artifacts[2:4] == ["manifest", "unknown"]
+        assert [str(cell) for cell in github[2:4]] == ["default", "yes"]
+        assert [str(cell) for cell in artifacts[2:4]] == ["manifest", "unknown"]
+
+
+async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> None:
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter")
+        targets = app.screen.query_one(ShortcutFooter)
+        assert targets.region.height == 2
+
+        await pilot.press("p")
+        plan = app.screen.query_one(ShortcutFooter)
+        await pilot.pause()
+        assert plan is not targets and plan.region.height == 2
+
+        await pilot.resize_terminal(240, 24)
+        await pilot.pause()
+        assert plan.region.height == 1
+        await pilot.press("escape")
+        assert app.screen.query_one(ShortcutFooter) is targets
+        assert targets.region.height == 1
+
+        await pilot.resize_terminal(100, 24)
+        await pilot.pause()
+        assert targets.region.height == 2
