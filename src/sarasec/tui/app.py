@@ -258,7 +258,13 @@ class WorkbenchApp(App[None]):
             registry = load_registry(self.store)
             if isinstance(self.target_source, RegistryTargetSource):
                 config = ModuleConfiguration(self.store, target.id, registry)
-                return config.load(history=destination == "modules"), registry, config
+                state = config.load(history=destination == "modules")
+                if (state.base.manifest.target.repository, state.base.path) != (
+                    target.repository,
+                    Path(target.manifest_path).resolve(),
+                ):
+                    raise ConfigError("Target registration changed. Restart the TUI to refresh.")
+                return state, registry, config
             loaded = load_manifest(Path(target.manifest_path))
             if (loaded.manifest.target.id, loaded.manifest.target.repository) != (
                 target.id,

@@ -25,9 +25,11 @@ from sarasec.plugins.registry import PluginRegistry, load_registry
 _MODULE_FIELDS = frozenset({"checks", "plugin_checks", "integrations"})
 
 
-def validate_module_configuration(manifest: Manifest, registry: PluginRegistry) -> None:
+def validate_module_configuration(
+    manifest: Manifest, registry: PluginRegistry, *, base: Manifest | None = None
+) -> None:
     for key, config in manifest.plugin_checks.items():
-        if config.mode == "off":
+        if config.mode == "off" or (base is not None and base.plugin_checks.get(key) == config):
             continue
         registered = registry.check(key)
         if registered is None or not registered.available:
@@ -83,6 +85,7 @@ class ModuleConfigurationState:
     base: LoadedManifest
     effective: LoadedManifest
     revisions: list[ModuleRevision]
+    recovery_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,43 +116,39 @@ class ModuleConfiguration:
             if self.local and Path(record.manifest_path) == base.path
             else []
         )
-        effective = self.effective(base, revisions[0]) if revisions else base
+        try:
+            effective = self.effective(base, revisions[0]) if revisions else base
+        except ConfigError as exc:
+            message = f"Saved module revision {revisions[0].id} cannot be applied. {exc}"
+            if history:
+                return ModuleConfigurationState(base, base, revisions, message)
+            raise ConfigError(f"{message} Open Modules to restore a previous revision.") from exc
         return ModuleConfigurationState(base, effective, revisions)
 
     def effective(self, base: LoadedManifest, revision: ModuleRevision | None) -> LoadedManifest:
         if revision is None:
             return base
+        return self._apply_settings(base, revision.settings_json, f"Module revision {revision.id}")
+
+    def _apply_settings(
+        self, base: LoadedManifest, settings_json: str, label: str
+    ) -> LoadedManifest:
         try:
-            fields = json.loads(revision.settings_json)
+            fields = json.loads(settings_json)
             if not isinstance(fields, dict) or fields.keys() - _MODULE_FIELDS:
                 raise ValueError
             updated = Manifest.model_validate(
                 {**base.manifest.model_dump(mode="json", exclude_unset=True), **fields}
             )
         except ValueError as exc:
-            raise ConfigError(f"Module revision {revision.id} is invalid") from exc
+            raise ConfigError(f"{label} is invalid") from exc
         if base.manifest.execution.network != "denied":
             _check_network_changes(
                 base.manifest, updated, self.registry or load_registry(self.store)
             )
         return LoadedManifest(updated, base.path, manifest_digest(updated))
 
-    def save(
-        self, base: LoadedManifest, expected_revision: int | None, draft: Manifest
-    ) -> ModuleRevision:
-        if not self.local:
-            raise ConfigError("Module settings can only be saved in a local session.")
-        record = self.store.get_target(self.target)
-        if record is None or Path(record.manifest_path) != base.path:
-            raise ConfigError("Target registration changed. Reopen Modules.")
-        if (record.id, record.repository) != (
-            base.manifest.target.id,
-            base.manifest.target.repository,
-        ):
-            raise ConfigError("Target registration changed. Reopen Modules.")
-        current = load_manifest(base.path)
-        if current.path != base.path or current.digest != base.digest:
-            raise ConfigError("The manifest changed on disk. Reopen Modules.")
+    def prepare(self, base: LoadedManifest, draft: Manifest) -> tuple[LoadedManifest, str]:
         base_json = base.manifest.model_dump(mode="json")
         draft_json = draft.model_dump(mode="json")
         if any(base_json[key] != draft_json[key] for key in base_json.keys() - _MODULE_FIELDS):
@@ -169,7 +168,29 @@ class ModuleConfiguration:
         serialized = canonical_json(settings)
         if len(serialized) > MAX_MANIFEST_BYTES:
             raise ConfigError("Module settings exceed the size limit.")
-        revision = ModuleRevision(0, serialized, "")
-        updated = self.effective(base, revision)
-        validate_module_configuration(updated.manifest, self.registry or load_registry(self.store))
-        return self.store.append_module_revision(record, base.digest, expected_revision, serialized)
+        updated = self._apply_settings(base, serialized, "Module draft")
+        validate_module_configuration(
+            updated.manifest, self.registry or load_registry(self.store), base=base.manifest
+        )
+        return updated, serialized
+
+    def save(
+        self, base: LoadedManifest, expected_revision: int | None, draft: Manifest
+    ) -> tuple[LoadedManifest, ModuleRevision]:
+        if not self.local:
+            raise ConfigError("Module settings can only be saved in a local session.")
+        record = self.store.get_target(self.target)
+        if record is None or (record.id, record.repository, Path(record.manifest_path)) != (
+            base.manifest.target.id,
+            base.manifest.target.repository,
+            base.path,
+        ):
+            raise ConfigError("Target registration changed. Reopen Modules.")
+        current = load_manifest(base.path)
+        if current.path != base.path or current.digest != base.digest:
+            raise ConfigError("The manifest changed on disk. Reopen Modules.")
+        updated, serialized = self.prepare(base, draft)
+        revision = self.store.append_module_revision(
+            record, base.digest, expected_revision, serialized
+        )
+        return updated, revision

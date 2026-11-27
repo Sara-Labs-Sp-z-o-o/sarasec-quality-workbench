@@ -502,9 +502,12 @@ class ModulesScreen(Screen[None]):
                 f"revision {state.revisions[0].id}" if state.revisions else "repository manifest"
             )
             text = (
-                f"Local configuration · schema {state.base.manifest.schema_version} · {revision}\n"
+                f"Local configuration · schema {state.base.manifest.schema_version} · {revision}"
+                " · CI uses the repository manifest\n"
                 "Ctrl+S saves draft changes. R restores a prior revision or discards the draft."
             )
+            if state.recovery_reason:
+                text += "\n" + safe_text(state.recovery_reason)
         if self.invalid_plugins:
             text += "\nUnavailable descriptors: " + safe_text(" | ".join(self.invalid_plugins))
         return text
@@ -547,10 +550,26 @@ class ModulesScreen(Screen[None]):
             )
         ]
         table.clear()
+        base = self.local[1].base.manifest if self.local is not None else None
+        current = self.local[1].effective.manifest if self.local is not None else None
         for key in self.visible_keys:
             mode, source = self.draft.mode(key)
             spec = MODULES_BY_KEY.get(key)
             registered = self.draft.registered(key)
+            if source != "draft" and base is not None and current is not None:
+                check_id = registered.check_id if registered else key
+                overridden = base.plugin_checks.get(check_id) != current.plugin_checks.get(check_id)
+                if spec is not None:
+                    overridden |= base.checks.get(spec.group, {}).get(
+                        spec.name
+                    ) != current.checks.get(spec.group, {}).get(spec.name)
+                elif key.startswith("integrations."):
+                    name = key.split(".", 1)[1]
+                    overridden = getattr(base.integrations, name) != getattr(
+                        current.integrations, name
+                    )
+                if overridden:
+                    source = "local"
             if "/" in key:
                 network = (
                     "yes"
@@ -605,11 +624,13 @@ class ModulesScreen(Screen[None]):
 
     def action_validate(self) -> None:
         try:
-            self.draft.validate()
-        except (ValidationError, ValueError) as exc:
-            message = exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else str(exc)
-            safe = "".join(c if c.isprintable() else "�" for c in message)
-            self.query_one("#module-status", Static).update(f"Invalid: {safe}")
+            if self.local is None:
+                self.draft.validate()
+            else:
+                config, state = self.local
+                config.prepare(state.base, self.draft.manifest())
+        except (ConfigError, ValidationError, ValueError) as exc:
+            self._show_error("Invalid", exc)
         else:
             self.query_one("#module-status", Static).update(
                 "Draft is valid."
@@ -679,24 +700,23 @@ class ModulesScreen(Screen[None]):
         try:
             restored = config.effective(state.base, revision)
         except ConfigError as exc:
-            self._save_error(exc)
+            self._show_error("Restore failed", exc)
             return
         self._save_revision(restored.manifest)
 
-    def _save_error(self, exc: Exception) -> None:
+    def _show_error(self, label: str, exc: Exception) -> None:
         problems = exc.problems if isinstance(exc, ConfigError) else ()
         message = safe_text(" | ".join((str(exc), *problems)))
-        self.query_one("#module-status", Static).update(f"Save failed: {message}")
+        self.query_one("#module-status", Static).update(f"{label}: {message}")
 
     def _save_revision(self, manifest: Manifest) -> None:
         assert self.local is not None
         config, state = self.local
         latest = state.revisions[0].id if state.revisions else None
         try:
-            revision = config.save(state.base, latest, manifest)
-            effective = config.effective(state.base, revision)
+            effective, revision = config.save(state.base, latest, manifest)
         except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
-            self._save_error(exc)
+            self._show_error("Save failed", exc)
             return
         self.local = (
             config,

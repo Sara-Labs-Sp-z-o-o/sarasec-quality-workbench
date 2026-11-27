@@ -310,6 +310,46 @@ async def test_modules_search_in_short_terminal(tmp_path: Path) -> None:
         assert screen.draft.mode("signals.posthog")[0] == "off"
 
 
+async def test_modules_recovers_an_incompatible_saved_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.tui.modules import ModulesScreen, RevisionScreen
+
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+    store, manifest = register_demo(tmp_path)
+    record = store.get_target("demo-app")
+    assert record is not None
+    base = load_manifest(manifest)
+    bad_revision = store.append_module_revision(record, base.digest, None, '{"target": {}}')
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "p")
+        assert "cannot be applied" in str(app.query_one("#selection", Static).render())
+        await pilot.press("m")
+        assert isinstance(app.screen, ModulesScreen)
+        assert "cannot be applied" in str(app.screen.query_one("#modules-help", Static).render())
+        await pilot.press("r")
+        assert isinstance(app.screen, RevisionScreen)
+        await pilot.click("#restore-revision")
+        assert isinstance(app.screen, ModulesScreen)
+    state = ModuleConfiguration(store, "demo-app").load(history=True)
+    assert state.effective.digest == base.digest
+    assert len(state.revisions) == 2 and state.revisions[1] == bad_revision
+
+
+async def test_target_replacement_requires_the_tui_to_refresh(tmp_path: Path) -> None:
+    store, manifest = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter")
+        replacement = manifest.with_name("replacement.yaml")
+        replacement.write_bytes(manifest.read_bytes())
+        store.register_target("demo-app", "example-org/demo-app", replacement, "base")
+        await pilot.press("m")
+        assert "Target registration changed" in str(app.query_one("#selection", Static).render())
+
+
 def test_integration_sources_distinguish_defaults_and_explicit_values(demo_manifest: Path) -> None:
     from sarasec.tui.modules import ModuleDraft
 
