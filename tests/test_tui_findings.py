@@ -211,7 +211,10 @@ def test_regression_waiver_proposal_respects_occurrence_replacement(
     assert can_propose_waiver("quality.ruff", classified, run) is not replaced
     legacy = run.model_dump(mode="json")
     del legacy["verdict"]["blocking"][0]["occurrences_replaced"]
-    assert not can_propose_waiver("quality.ruff", classified, type(run).model_validate(legacy))
+    reopened = type(run).model_validate(legacy)
+    assert not can_propose_waiver("quality.ruff", classified, reopened)
+    # A legacy verdict must round-trip unchanged to preserve its original digest.
+    assert reopened.model_dump(mode="json")["verdict"] == legacy["verdict"]
 
 
 async def test_empty_and_interrupted_runs_are_not_reported_as_clean(tmp_path: Path) -> None:
