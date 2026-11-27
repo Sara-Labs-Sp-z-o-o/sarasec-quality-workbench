@@ -576,7 +576,7 @@ def test_appcontainer_reaps_detached_descendants(
         "import os, time\n"
         "from pathlib import Path\n"
         "(Path(os.environ['TMPDIR']) / 'child-started').touch()\n"
-        "time.sleep(35)\n"
+        "time.sleep(90)\n"
     )
     (package / "probe.py").write_text(
         f"""
@@ -611,14 +611,14 @@ if {status.value!r} == "output_limit":
     expire = threading.Event()
     if status is executor.ExecStatus.TIMEOUT:
         clock = SimpleNamespace(
-            monotonic=lambda: time.monotonic() + (60 if expire.is_set() else 0),
+            monotonic=lambda: time.monotonic() + (120 if expire.is_set() else 0),
             sleep=time.sleep,
         )
         monkeypatch.setattr(executor, "time", clock)
     spec = executor.CommandSpec(
         (sys.executable, "probe.py"),
         checkout,
-        timeout_s=30,
+        timeout_s=60,
         max_output_bytes=4096,
         windows_bundle_check=WindowsBundleCheck(package, Path("probe.py"), "process_tree_probe"),
     )
@@ -637,7 +637,9 @@ if {status.value!r} == "output_limit":
         monkeypatch.setattr(executor, "disposable_profile", keep_profile)
         run = worker.submit(executor.run_command, spec, executor.CommandPolicy(frozenset()), cancel)
         ready = profile.workspace / "ready"
-        deadline = time.monotonic() + 25
+        # Staging and interpreter startup can be slow on Windows CI. Trigger each outcome
+        # only after the detached probe is ready, while keeping setup bounded.
+        deadline = time.monotonic() + 50
         while True:
             try:
                 pid = ready.read_text(encoding="ascii")

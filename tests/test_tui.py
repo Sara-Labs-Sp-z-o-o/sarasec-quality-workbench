@@ -290,7 +290,17 @@ async def test_saved_module_revision_is_local_and_restorable(
     base_plan = cli_plan("--manifest", str(manifest))
     app = WorkbenchApp(RegistryTargetSource(store))
 
+    async def wait_for_view(
+        pilot: Pilot[None], view: type[GateConfirmationScreen | RevisionScreen], selector: str
+    ) -> None:
+        async with asyncio.timeout(5):
+            screen = pilot.app.screen
+            while not (isinstance(screen, view) and screen.is_mounted and screen.query(selector)):
+                await pilot.pause(0.02)
+                screen = pilot.app.screen
+
     async def confirm(pilot: Pilot[None], owner: str) -> None:
+        await wait_for_view(pilot, GateConfirmationScreen, "#confirm-gates")
         screen = pilot.app.screen
         assert isinstance(screen, GateConfirmationScreen)
         field = screen.query_one("#gate-policy-owner", Input)
@@ -309,13 +319,13 @@ async def test_saved_module_revision_is_local_and_restorable(
 
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "enter", "m", "space", "ctrl+s")
+        await wait_for_view(pilot, GateConfirmationScreen, "#confirm-gates")
         assert isinstance(app.screen, GateConfirmationScreen)
         assert "quality.ruff" in str(app.screen.query_one(Static).render())
         assert app.screen.query_one("#confirm-gates", Button).disabled
         await pilot.press("escape")
         assert not config.load().revisions
         await pilot.press("ctrl+s")
-        assert isinstance(app.screen, GateConfirmationScreen)
         await confirm(pilot, "[/Quality Team]")
         screen = app.screen
         assert isinstance(screen, ModulesScreen)
@@ -343,6 +353,7 @@ async def test_saved_module_revision_is_local_and_restorable(
     reopened = WorkbenchApp(RegistryTargetSource(store))
     async with reopened.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "enter", "m", "r")
+        await wait_for_view(pilot, RevisionScreen, "#restore-revision")
         assert isinstance(reopened.screen, RevisionScreen)
         preview = reopened.screen.query_one("#revision-preview", Static)
         restore = reopened.screen.query_one("#restore-revision", Button)
@@ -352,8 +363,7 @@ async def test_saved_module_revision_is_local_and_restorable(
             assert "revision" in str(preview.render())
             restore.focus()
             await pilot.press("enter")
-            while not isinstance(reopened.screen, GateConfirmationScreen):
-                await pilot.pause(0.02)
+        await wait_for_view(pilot, GateConfirmationScreen, "#confirm-gates")
         await pilot.resize_terminal(80, 10)
         await confirm(pilot, "Local Maintainer")
         assert isinstance(reopened.screen, ModulesScreen)
@@ -426,12 +436,22 @@ async def test_modules_recovers_an_incompatible_saved_revision(
         await pilot.press("down", "enter", "p")
         assert "cannot be applied" in str(app.query_one("#selection", Static).render())
         await pilot.press("m")
-        assert isinstance(app.screen, ModulesScreen)
-        assert "cannot be applied" in str(app.screen.query_one("#modules-help", Static).render())
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, ModulesScreen) or not app.screen.is_mounted:
+                await pilot.pause(0.02)
+        modules = app.screen
+        assert "cannot be applied" in str(modules.query_one("#modules-help", Static).render())
         await pilot.press("r")
-        assert isinstance(app.screen, RevisionScreen)
-        await pilot.click("#restore-revision")
-        assert isinstance(app.screen, ModulesScreen)
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, RevisionScreen) or not app.screen.is_mounted:
+                await pilot.pause(0.02)
+            restore = app.screen.query_one("#restore-revision", Button)
+            while restore.disabled or not restore.is_on_screen:
+                await pilot.pause(0.02)
+            assert await pilot.click(restore)
+            status = modules.query_one("#module-status", Static)
+            while app.screen is not modules or "Saved local revision" not in str(status.render()):
+                await pilot.pause(0.02)
     state = ModuleConfiguration(store, "demo-app").load(history=True)
     assert state.effective.digest == base.digest
     assert len(state.revisions) == 2 and state.revisions[1] == bad_revision

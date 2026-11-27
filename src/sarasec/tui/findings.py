@@ -32,6 +32,7 @@ from sarasec.tui.tables import (
     table_headings,
     table_row,
 )
+from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 
@@ -171,7 +172,7 @@ def render_finding(module: str, finding: Finding) -> Text:
     text.append(clean(f.finding_id) + "\n")
     text.append("FINGERPRINT ", style="dim")
     text.append(clean(f.fingerprint) + "\n\n", style="dim")
-    text.append("Read-only · Esc: back", style="dim")
+    text.append("Esc: back", style="dim")
     return text
 
 
@@ -338,7 +339,7 @@ class HistoryScreen(Screen[None]):
     def _open_run(self, index: int | None) -> None:
         run_id = self._selected_run_id(index)
         if run_id is not None and (record := self._read_run(run_id)) is not None:
-            self.app.push_screen(ResultsScreen(record))
+            self.app.push_screen(ResultsScreen(record, store=self.store))
 
     def action_pin_reference(self) -> None:
         run_id = self._selected_run_id(self.query_one("#history-list", ListView).index)
@@ -371,7 +372,7 @@ class HistoryScreen(Screen[None]):
             self._show_status("The two reports refer to different repositories.")
             return
         self.query_one("#history-status", Static).display = False
-        self.app.push_screen(ComparisonScreen(reference, selected))
+        self.app.push_screen(ComparisonScreen(reference, selected, store=self.store))
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -393,10 +394,13 @@ class ComparisonScreen(Screen[None]):
     #compare-overview, #compare-differences { margin-bottom: 1; }
     """
 
-    def __init__(self, reference: RunRecord, selected: RunRecord) -> None:
+    def __init__(
+        self, reference: RunRecord, selected: RunRecord, *, store: Store | None = None
+    ) -> None:
         super().__init__()
         self.reference = reference
         self.selected = selected
+        self.store = store
 
     @staticmethod
     def _run_summary(label: str, run: RunRecord) -> Text:
@@ -528,10 +532,10 @@ class ComparisonScreen(Screen[None]):
         self.app.push_screen(ComparisonChangesScreen(self.reference, self.selected))
 
     def action_open_selected(self) -> None:
-        self.app.push_screen(ResultsScreen(self.selected))
+        self.app.push_screen(ResultsScreen(self.selected, store=self.store))
 
     def action_open_reference(self) -> None:
-        self.app.push_screen(ResultsScreen(self.reference))
+        self.app.push_screen(ResultsScreen(self.reference, store=self.store))
 
     def action_finding_counts(self) -> None:
         self.app.push_screen(FindingCountsScreen(self.reference, self.selected))
@@ -772,9 +776,12 @@ class ResultsScreen(Screen[None]):
     #findings-list ListItem { padding: 0; }
     """
 
-    def __init__(self, record: RunRecord, *, advisory: bool = False) -> None:
+    def __init__(
+        self, record: RunRecord, *, advisory: bool = False, store: Store | None = None
+    ) -> None:
         super().__init__()
         self.record = record
+        self.store = store
         self.advisory = advisory
         self.advisory_modules = tuple(m for m in record.modules if m.mode == Mode.ADVISORY)
         self.modules = (
@@ -977,7 +984,7 @@ class ResultsScreen(Screen[None]):
         self.app.push_screen(CoordinatorPreviewScreen(self.record))
 
     def action_show_advisories(self) -> None:
-        self.app.push_screen(ResultsScreen(self.record, advisory=True))
+        self.app.push_screen(ResultsScreen(self.record, advisory=True, store=self.store))
 
     def action_search_findings(self) -> None:
         search = self.query_one("#findings-search", Input)
@@ -1041,7 +1048,9 @@ class ResultsScreen(Screen[None]):
         if index is not None and index < len(self.findings):
             module, finding = self.findings[index]
             self.app.push_screen(
-                FindingScreen(module, finding, self.record, advisory=self.advisory)
+                FindingScreen(
+                    module, finding, self.record, advisory=self.advisory, store=self.store
+                )
             )
 
     def action_back(self) -> None:
@@ -1064,6 +1073,7 @@ class FindingScreen(Screen[None]):
         Binding("q", "back", "Back"),
         Binding("e", "export_run", "Export run"),
         Binding("w", "propose_waiver", "Waiver proposal"),
+        Binding("t", "triage", "Triage"),
     ]
     CSS = """
     #finding-content { height: 1fr; padding: 0 1; }
@@ -1071,13 +1081,20 @@ class FindingScreen(Screen[None]):
     """
 
     def __init__(
-        self, module: str, finding: Finding, record: RunRecord, *, advisory: bool = False
+        self,
+        module: str,
+        finding: Finding,
+        record: RunRecord,
+        *,
+        advisory: bool = False,
+        store: Store | None = None,
     ) -> None:
         super().__init__()
         self.module = module
         self.finding = finding
         self.record = record
         self.advisory = advisory
+        self.store = store
         self.waiver_eligible = not advisory and can_propose_waiver(module, finding, record)
 
     def compose(self) -> ComposeResult:
@@ -1096,7 +1113,13 @@ class FindingScreen(Screen[None]):
         self.app.push_screen(ExportScreen(self.record))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "triage":
+            return self.store is not None
         return action != "propose_waiver" or self.waiver_eligible
+
+    def action_triage(self) -> None:
+        if self.store is not None:
+            self.app.push_screen(TriageScreen(self.store, self.record, self.module, self.finding))
 
     def action_propose_waiver(self) -> None:
         if self.waiver_eligible:
