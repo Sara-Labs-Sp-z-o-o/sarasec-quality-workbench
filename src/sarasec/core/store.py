@@ -111,8 +111,11 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE TABLE finding_triage (
         id INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        module_key TEXT NOT NULL,
         finding_id TEXT NOT NULL,
         fingerprint TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        repository TEXT,
         action TEXT NOT NULL CHECK (action IN ('acknowledged', 'assigned')),
         owner TEXT NOT NULL,
         reason TEXT NOT NULL,
@@ -120,7 +123,7 @@ MIGRATIONS: tuple[str, ...] = (
         recorded_at TEXT NOT NULL
     );
     CREATE INDEX finding_triage_subject ON finding_triage
-        (run_id, finding_id, fingerprint, id);
+        (run_id, module_key, finding_id, fingerprint, id);
     """,
 )
 
@@ -517,12 +520,21 @@ class Store:
                 ).fetchone()
                 if existing is not None and existing[0] != record.started_at:
                     raise StoreError("Cannot change the start time of an existing run")
-                conn.execute("DELETE FROM runs WHERE run_id = ?", (record.run_id,))
+                conn.execute("DELETE FROM module_results WHERE run_id = ?", (record.run_id,))
+                conn.execute("DELETE FROM findings WHERE run_id = ?", (record.run_id,))
                 conn.execute(
                     "INSERT INTO runs (run_id, target_id, status, started_at, finished_at,"
                     " repository, head_sha, base_sha, context, profile, plan_digest,"
                     " manifest_digest, report_digest, report_json)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " ON CONFLICT(run_id) DO UPDATE SET target_id=excluded.target_id,"
+                    " status=excluded.status, finished_at=excluded.finished_at,"
+                    " repository=excluded.repository, head_sha=excluded.head_sha,"
+                    " base_sha=excluded.base_sha, context=excluded.context,"
+                    " profile=excluded.profile,"
+                    " plan_digest=excluded.plan_digest, manifest_digest=excluded.manifest_digest,"
+                    " report_digest=excluded.report_digest, report_json=excluded.report_json,"
+                    " lease_until=NULL",
                     (
                         record.run_id,
                         record.target_id,
@@ -579,20 +591,24 @@ class Store:
         return RunRecord.model_validate_json(row[0]) if row and row[0] else None
 
     def list_finding_triage(
-        self, run_id: str, finding_id: str, fingerprint: str
+        self, run_id: str, module: str, finding_id: str, fingerprint: str
     ) -> list[FindingTriage]:
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT action, owner, reason, expires_on, recorded_at FROM finding_triage"
-                " WHERE run_id = ? AND finding_id = ? AND fingerprint = ?"
-                " ORDER BY id DESC LIMIT 20",
-                (run_id, finding_id, fingerprint),
+                "SELECT t.action, t.owner, t.reason, t.expires_on, t.recorded_at"
+                " FROM finding_triage t JOIN runs r ON r.run_id = t.run_id"
+                " AND r.target_id = t.target_id AND r.repository IS t.repository"
+                " WHERE t.run_id = ? AND t.module_key = ? AND t.finding_id = ?"
+                " AND t.fingerprint = ?"
+                " ORDER BY t.id DESC LIMIT 20",
+                (run_id, module, finding_id, fingerprint),
             ).fetchall()
         return [FindingTriage(*row) for row in rows]
 
     def add_finding_triage(
         self,
         run_id: str,
+        module: str,
         finding_id: str,
         fingerprint: str,
         action: TriageAction,
@@ -609,24 +625,41 @@ class Store:
         if expires_on < datetime.now(UTC).date():
             raise ValueError("Choose an expiry of today or later.")
         with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT report_json FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if not row or not row[0]:
+                raise StoreError("This run no longer has a stored report.")
+            raw = row[0]
+            report = RunRecord.model_validate_json(raw)
+            if not any(
+                (result.key, finding.finding_id, finding.fingerprint)
+                == (module, finding_id, fingerprint)
+                for result in report.modules
+                for finding in result.findings
+            ):
+                raise StoreError("This finding is no longer in the stored module.")
             inserted = conn.execute(
                 "INSERT INTO finding_triage"
-                " (run_id, finding_id, fingerprint, action, owner, reason, expires_on, recorded_at)"
-                " SELECT run_id, finding_id, fingerprint, ?, ?, ?, ?, ? FROM findings"
-                " WHERE run_id = ? AND finding_id = ? AND fingerprint = ? RETURNING id",
+                " (run_id, module_key, finding_id, fingerprint, target_id, repository,"
+                " action, owner, reason, expires_on, recorded_at)"
+                " SELECT run_id, ?, ?, ?, target_id, repository, ?, ?, ?, ?, ? FROM runs"
+                " WHERE run_id = ? AND report_json = ? RETURNING id",
                 (
+                    module,
+                    finding_id,
+                    fingerprint,
                     action.value,
                     owner,
                     reason,
                     expires_on.isoformat(),
                     _utc_iso(),
                     run_id,
-                    finding_id,
-                    fingerprint,
+                    raw,
                 ),
             ).fetchone()
         if inserted is None:
-            raise StoreError("This finding is no longer in the stored run.")
+            raise StoreError("The stored report changed. Reopen the finding.")
 
     def list_runs(
         self,

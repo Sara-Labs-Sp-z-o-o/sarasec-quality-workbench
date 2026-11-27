@@ -1082,7 +1082,9 @@ class FindingScreen(Screen[None]):
 
     def action_triage(self) -> None:
         if self.store is not None:
-            self.app.push_screen(TriageScreen(self.store, self.record.run_id, self.finding))
+            self.app.push_screen(
+                TriageScreen(self.store, self.record.run_id, self.module, self.finding)
+            )
 
     def action_propose_waiver(self) -> None:
         if self.waiver_eligible:

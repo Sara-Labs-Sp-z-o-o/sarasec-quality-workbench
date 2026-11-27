@@ -135,7 +135,10 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(tmp_pa
         screen = app.screen
         assert isinstance(screen, TriageScreen)
         screen.query_one("#triage-action", Select).value = TriageAction.ASSIGNED
-        screen.query_one("#triage-owner", Input).value = "[Quality Team]"
+        owner = screen.query_one("#triage-owner", Input)
+        owner.value = "[Quality Team]x"
+        owner.focus()
+        await pilot.press("end", "backspace")
         screen.query_one("#triage-reason", Input).value = "Confirm the failing case."
         await pilot.click("#triage-save")
         history = str(screen.query_one("#triage-history", Static).render())
@@ -145,8 +148,14 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(tmp_pa
         assert "Confirm the failing case." in str(
             app.screen.query_one("#triage-history", Static).render()
         )
-    records = store.list_finding_triage(run.run_id, item.finding_id, item.fingerprint)
+    subject = (run.run_id, "quality.ruff", item.finding_id, item.fingerprint)
+    records = store.list_finding_triage(*subject)
     assert len(records) == 1 and records[0].owner == "[Quality Team]"
+    assert not store.list_finding_triage(
+        run.run_id, "security.sast", item.finding_id, item.fingerprint
+    )
+    store.save_run(run)
+    assert store.list_finding_triage(*subject) == records
     assert store.get_run(run.run_id) == run
 
 

@@ -29,10 +29,10 @@ class TriageScreen(Screen[None]):
     #triage-content Static { height: auto; }
     """
 
-    def __init__(self, store: Store, run_id: str, finding: Finding) -> None:
+    def __init__(self, store: Store, run_id: str, module: str, finding: Finding) -> None:
         super().__init__()
         self.store = store
-        self.subject = (run_id, finding.finding_id, finding.fingerprint)
+        self.subject = (run_id, module, finding.finding_id, finding.fingerprint)
         self.rule_id = finding.rule_id
 
     def compose(self) -> ComposeResult:
