@@ -211,7 +211,9 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
         assert isinstance(app.screen, TriageScreen)
         reopened = app.screen.query_one("#triage-history", Static)
         await until(
-            pilot, lambda: "Confirm the failing case." in str(reopened.render()), "reopened decision"
+            pilot,
+            lambda: "Confirm the failing case." in str(reopened.render()),
+            "reopened decision",
         )
 
     subject = ("quality.ruff", item.finding_id, item.fingerprint)
