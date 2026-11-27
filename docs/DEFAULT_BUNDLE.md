@@ -195,7 +195,7 @@ plugin_checks:
     settings: {base_url: "http://127.0.0.1:8080"}
 ```
 
-The grant (environments, hosts and budgets) is handed to the check in the `SARASEC_NETWORK_GRANT` environment variable and enforced by the host (next section). The TUI still refuses to launch a check with network access; use the CLI.
+The grant (environments, hosts and budgets) is handed to the check in the `SARASEC_NETWORK_GRANT` environment variable and enforced by the host (next section). The TUI can launch the bundled service health check after you review its destination and confirm the request. Other network-enabled checks use the CLI.
 
 ### What the host enforces
 

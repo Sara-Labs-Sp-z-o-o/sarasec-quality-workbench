@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Static
 
@@ -79,17 +79,20 @@ def service_health_scope(
         )
     ):
         raise ValueError("The health endpoint is outside the authorized network scope.")
-    return HealthScope(plan.digest, ("One read-only status request", *preview_lines(preview)))
+    summary = preview_lines(preview)
+    return HealthScope(plan.digest, (request, *summary[:2]))
 
 
 class HealthConfirmationScreen(ModalScreen[bool]):
-    AUTO_FOCUS = "#cancel-health"
+    AUTO_FOCUS = "#health-details"
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
     CSS = """
     HealthConfirmationScreen { align: center middle; }
-    #health-confirmation { width: 90%; height: auto; max-height: 90%;
-                           padding: 1 2; border: solid $accent; background: $surface; }
-    #health-confirmation Static, #health-actions { height: auto; }
+    #health-confirmation { width: 90%; height: 90%; max-height: 18;
+                           padding: 0 1; border: solid $accent; background: $surface; }
+    #health-details { height: 1fr; min-height: 1; }
+    #health-scope { height: auto; }
+    #health-actions { height: 3; }
     """
 
     def __init__(self, scope: HealthScope) -> None:
@@ -97,13 +100,13 @@ class HealthConfirmationScreen(ModalScreen[bool]):
         self.scope = scope
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(id="health-confirmation"):
-            yield Static("Confirm the service health request", markup=False)
-            yield Static(
-                "\n".join(safe_text(line) for line in self.scope.lines),
-                id="health-scope",
-                markup=False,
-            )
+        with Vertical(id="health-confirmation"):
+            with VerticalScroll(id="health-details"):
+                yield Static(
+                    "\n".join(safe_text(line) for line in self.scope.lines),
+                    id="health-scope",
+                    markup=False,
+                )
             with Horizontal(id="health-actions"):
                 yield Button("Cancel", id="cancel-health")
                 yield Button("Run GET /health", id="confirm-health", variant="primary")

@@ -773,6 +773,7 @@ async def test_service_health_requires_a_destination_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import yaml
+    from textual.containers import VerticalScroll
     from textual.widgets import Input, Static
 
     from sarasec.plugins.package import package_digest
@@ -791,14 +792,15 @@ async def test_service_health_requires_a_destination_confirmation(
     body["target"]["environments"] = ["isolated_test"]
     body["execution"].update(network="allowed", default_profile="health")
     body["profiles"]["health"] = [check]
+    host = "health." + ".".join(("a" * 60, "b" * 60, "c" * 60)) + ".test"
     body["network_tests"].update(
         allowed_environments=["isolated_test"],
-        allowed_hosts=["health.test:8080"],
+        allowed_hosts=[f"{host}:8080"],
         max_requests=1,
     )
     body["plugin_checks"][check] = {
         "mode": "advisory",
-        "settings": {"base_url": "http://health.test:8080"},
+        "settings": {"base_url": f"http://{host}:8080"},
     }
     path = tmp_path / "manifest.yaml"
     path.write_text(yaml.safe_dump(body), encoding="utf-8")
@@ -839,7 +841,7 @@ async def test_service_health_requires_a_destination_confirmation(
 
     monkeypatch.setattr(RunScreen, "run_in_background", record_launch)
     app = WorkbenchApp(RegistryTargetSource(store))
-    async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test(size=(80, 10)) as pilot:
         await pilot.press("down", "enter", "r")
         screen = app.screen
         assert isinstance(screen, RunScreen)
@@ -849,9 +851,15 @@ async def test_service_health_requires_a_destination_confirmation(
         await pilot.press("ctrl+enter")
         confirmation = app.screen
         assert isinstance(confirmation, HealthConfirmationScreen)
+        details = confirmation.query_one("#health-details", VerticalScroll)
+        assert confirmation.focused is details and details.scroll_y == 0
+        assert details.max_scroll_y > 0
         displayed = str(confirmation.query_one("#health-scope", Static).render())
-        assert "GET http://health.test:8080/health" in displayed
+        assert displayed.startswith(f"GET http://{host}:8080/health")
         assert "isolated_test" in displayed and "1 requests" in displayed
+        await pilot.press("pagedown")
+        await pilot.pause(0.25)
+        assert details.scroll_y > 0
         assert not approved
         await pilot.press("escape")
         assert app.screen_stack[-1] is screen and not approved
