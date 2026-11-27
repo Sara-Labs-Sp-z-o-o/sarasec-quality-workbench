@@ -1,5 +1,6 @@
 """Exercise the TUI with real synthetic registry entries and keyboard input."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -207,6 +208,65 @@ async def test_modules_preview_navigation_and_rollback(tmp_path: Path) -> None:
     assert manifest.read_bytes() == original
 
 
+async def test_saved_module_revision_is_local_and_restorable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.tui.modules import ModulesScreen, RevisionScreen
+
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+    store, manifest = register_demo(tmp_path)
+    monkeypatch.setenv("SARASEC_HOME", str(store.home))
+    original = manifest.read_bytes()
+    target = "demo-app"
+    runner = CliRunner()
+
+    def cli_plan(*selection: str) -> dict[str, object]:
+        result = runner.invoke(cli_app, ["plan", "--json", *selection])
+        assert result.exit_code == 0, result.output
+        return dict(json.loads(result.output))
+
+    base_plan = cli_plan("--manifest", str(manifest))
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "m", "space", "ctrl+s")
+        screen = app.screen
+        assert isinstance(screen, ModulesScreen)
+        assert not screen.draft.diff()
+        assert "Saved local revision" in str(screen.query_one("#module-status", Static).render())
+        first_mode = screen.draft.mode("quality.ruff")[0]
+        await pilot.press("space", "ctrl+s", "escape")
+
+    config = ModuleConfiguration(store, target)
+    state = config.load(history=True)
+    newest, oldest = state.revisions
+    local_plan = cli_plan("--target", target)
+    assert local_plan["manifest_digest"] == state.effective.digest
+    assert local_plan["manifest_digest"] != base_plan["manifest_digest"]
+    assert cli_plan("--manifest", str(manifest)) == base_plan
+    assert (
+        cli_plan("--target", target, "--context", "pull_request")["manifest_digest"]
+        == (base_plan["manifest_digest"])
+    )
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: True)
+    assert cli_plan("--target", target)["manifest_digest"] == base_plan["manifest_digest"]
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+
+    reopened = WorkbenchApp(RegistryTargetSource(store))
+    async with reopened.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "m", "r")
+        assert isinstance(reopened.screen, RevisionScreen)
+        assert "revision" in str(reopened.screen.query_one("#revision-preview", Static).render())
+        await pilot.click("#restore-revision")
+        assert isinstance(reopened.screen, ModulesScreen)
+        assert reopened.screen.draft.mode("quality.ruff")[0] == first_mode
+    restored, *previous = config.load(history=True).revisions
+    assert previous == [newest, oldest]
+    assert restored.id > newest.id
+    assert restored.settings_json == oldest.settings_json
+    assert manifest.read_bytes() == original
+
+
 def test_module_draft_respects_schema_modes_and_integrations(demo_manifest: Path) -> None:
     from sarasec.core.modules import INTEGRATIONS, MODULES
     from sarasec.tui.modules import ModuleDraft
@@ -248,6 +308,71 @@ async def test_modules_search_in_short_terminal(tmp_path: Path) -> None:
         assert screen.draft.mode("signals.posthog")[0] == "advisory"
         await pilot.press("space")
         assert screen.draft.mode("signals.posthog")[0] == "off"
+
+
+async def test_modules_recovers_an_incompatible_saved_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.tui.modules import ModulesScreen, RevisionScreen
+
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+    store, manifest = register_demo(tmp_path)
+    record = store.get_target("demo-app")
+    assert record is not None
+    base = load_manifest(manifest)
+    bad_revision = store.append_module_revision(record, base.digest, None, '{"target": {}}')
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "p")
+        assert "cannot be applied" in str(app.query_one("#selection", Static).render())
+        await pilot.press("m")
+        assert isinstance(app.screen, ModulesScreen)
+        assert "cannot be applied" in str(app.screen.query_one("#modules-help", Static).render())
+        await pilot.press("r")
+        assert isinstance(app.screen, RevisionScreen)
+        await pilot.click("#restore-revision")
+        assert isinstance(app.screen, ModulesScreen)
+    state = ModuleConfiguration(store, "demo-app").load(history=True)
+    assert state.effective.digest == base.digest
+    assert len(state.revisions) == 2 and state.revisions[1] == bad_revision
+
+
+async def test_target_replacement_requires_the_tui_to_refresh(tmp_path: Path) -> None:
+    store, manifest = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter")
+        replacement = manifest.with_name("replacement.yaml")
+        replacement.write_bytes(manifest.read_bytes())
+        store.register_target("demo-app", "example-org/demo-app", replacement, "base")
+        await pilot.press("m")
+        assert "Target registration changed" in str(app.query_one("#selection", Static).render())
+
+
+def test_save_preserves_a_local_override_from_a_removed_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.tui.modules import ModuleDraft
+
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+    store, manifest = register_demo(tmp_path)
+    record = store.get_target("demo-app")
+    assert record is not None
+    store.append_module_revision(
+        record,
+        load_manifest(manifest).digest,
+        None,
+        '{"plugin_checks":{"example.plugin/check":{"mode":"audit","settings":{"limit":3}}}}',
+    )
+    config = ModuleConfiguration(store, "demo-app")
+    state = config.load(history=True)
+    draft = ModuleDraft(state.effective.manifest)
+    draft.cycle("quality.ruff")
+    updated, revision = config.save(state, draft.manifest())
+    assert updated.manifest.plugin_checks["example.plugin/check"].settings == {"limit": 3}
+    assert config.load().revisions == [revision]
 
 
 def test_integration_sources_distinguish_defaults_and_explicit_values(demo_manifest: Path) -> None:
