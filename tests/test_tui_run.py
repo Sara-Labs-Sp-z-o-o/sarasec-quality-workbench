@@ -507,7 +507,15 @@ async def test_baseline_store_failure_is_visible(
     monkeypatch.setattr(store, "list_runs", fail)
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 24)) as pilot:
-        await pilot.press("down", "enter", "r")
+        await _until(
+            pilot,
+            lambda: bool(app.query("#targets ListItem")) and app.query_one("#targets").has_focus,
+            "the target list to be ready",
+        )
+        await pilot.press("down", "enter")
+        await _until(pilot, lambda: app.selected_target is not None, "selection to be set")
+        await pilot.press("r")
+        await _until(pilot, lambda: isinstance(app.screen, RunScreen), "the run screen")
         assert isinstance(app.screen, RunScreen)
         screen = app.screen
         for _ in range(50):
