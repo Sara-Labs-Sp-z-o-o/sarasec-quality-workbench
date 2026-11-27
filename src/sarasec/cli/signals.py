@@ -194,7 +194,7 @@ def fetch_posthog_errors(project_id: int, region: Region, max_issues: int) -> di
             "set SARASEC_POSTHOG_ERROR_KEY to a project-restricted error_tracking:read key"
         )
     query = urlencode({"limit": max_issues, "offset": 0})
-    path = f"/api/environments/{project_id}/error_tracking/issues/?{query}"
+    path = f"/api/projects/{project_id}/error_tracking/issues/?{query}"
     raw = _get(HOSTS[region], path, token)
     if len(raw) > MAX_BYTES:
         raise FetchError("PostHog response exceeds 1 MiB")

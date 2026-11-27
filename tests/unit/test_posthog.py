@@ -135,7 +135,7 @@ def test_error_tracking_fetch_keeps_only_issue_metadata(monkeypatch: pytest.Monk
     assert TOKEN not in result.output and "private" not in result.output
     ((host, path, token),) = calls
     assert host == "eu.posthog.com" and token == TOKEN
-    assert urlsplit(path).path == "/api/environments/17/error_tracking/issues/"
+    assert urlsplit(path).path == "/api/projects/17/error_tracking/issues/"
     assert parse_qs(urlsplit(path).query) == {"limit": ["100"], "offset": ["0"]}
     data = json.loads(result.stdout)
     assert data["kind"] == "error_tracking"
@@ -147,7 +147,7 @@ def test_error_tracking_fetch_keeps_only_issue_metadata(monkeypatch: pytest.Monk
     assert capped and len(findings) == 2
     assert all(finding["category"] == "runtime_signal" for finding in findings)
     assert (
-        "https://eu.posthog.com/api/environments/17/error_tracking/issues/"
+        "https://eu.posthog.com/api/projects/17/error_tracking/issues/"
         in (findings[0]["remediation_guidance"])
     )
     data["issues"][0]["description"] = private
@@ -562,9 +562,18 @@ def test_error_tracking_page_ingests_as_offline_advisory(tmp_path: Path, capped:
     module = module_of(record)
     assert module.status is (ModuleStatus.INCOMPLETE if capped else ModuleStatus.FINDINGS)
     assert module.findings[0].rule_id == "posthog.error_tracking_issue"
+    if capped:
+        assert module.note and "more error tracking issues" in module.note
     evaluated = evaluate(record, manifest("signals.posthog", settings, mode="advisory"))
     assert evaluated.verdict and not evaluated.verdict.blocking
     assert evaluated.status is (RunStatus.INCOMPLETE if capped else RunStatus.PASSED)
+
+
+def test_snapshot_rejects_duplicate_json_members() -> None:
+    raw = b'{"issues":[{"status":"unexpected text","status":"active"}]}'
+    with pytest.raises(CheckError, match="duplicate JSON fields") as error:
+        posthog_check.parse_snapshot(Artifact("posthog.json", raw, "0" * 64), 17, "eu", 24)
+    assert "unexpected text" not in str(error.value)
 
 
 def test_alias_is_offline_in_pr_plans_and_cannot_gate(tmp_path: Path) -> None:

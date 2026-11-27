@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -47,6 +48,13 @@ def _uuid(value: object) -> str:
         raise CheckError("PostHog snapshot contains an invalid ID") from None
 
 
+def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise CheckError("PostHog snapshot contains duplicate JSON fields")
+    return fields
+
+
 def parse_snapshot(
     artifact: _bundle.Artifact,
     project_id: int,
@@ -67,7 +75,10 @@ def _parse_snapshot(
     max_age_hours: int,
     now: datetime | None,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
-    data = _bundle.parse_json(artifact)
+    try:
+        data = json.loads(artifact.data.decode("utf-8"), object_pairs_hook=_unique_members)
+    except (ValueError, RecursionError):
+        raise CheckError("PostHog snapshot is not valid UTF-8 JSON") from None
     if not isinstance(data, dict):
         raise CheckError("not a minimal SaraSec PostHog snapshot (unexpected or missing fields)")
     issue_page = data.get("kind") == "error_tracking"
@@ -159,9 +170,7 @@ def _issue_findings(
         if ident in seen or (first_seen is not None and first_seen > fetched):
             raise CheckError("PostHog snapshot contains duplicate or future-dated issues")
         seen.add(ident)
-        source = (
-            f"https://{HOSTS[region]}/api/environments/{project_id}/error_tracking/issues/{ident}/"
-        )
+        source = f"https://{HOSTS[region]}/api/projects/{project_id}/error_tracking/issues/{ident}/"
         found = _bundle.finding(
             "posthog.error_tracking_issue",
             "info",
@@ -183,28 +192,31 @@ def run(config: dict[str, Any]) -> Result:
     project_id = config["project_id"]
     snapshot = config["snapshot"]
     if not project_id or not snapshot:
-        return Result(
-            detail="not configured: set project_id, region and snapshot (sarasec signals posthog)"
-        )
+        return Result(detail="not configured: set project_id, region and snapshot")
     if any(char in snapshot for char in "*?["):
         raise CheckError("PostHog snapshot must be one literal repository-relative path")
     artifacts = _bundle.find_artifacts([snapshot])
     if artifacts.missing or len(artifacts.found) != 1:
-        return Result(detail="PostHog snapshot missing; fetch one with sarasec signals posthog")
+        return Result(
+            detail="PostHog snapshot missing; use sarasec signals posthog or posthog-errors"
+        )
     artifact = artifacts.found[0]
     findings, capped, issue_page = _parse_snapshot(
         artifact, project_id, config["region"], config["max_age_hours"], None
     )
     scope = "error tracking page" if issue_page else "scout window"
+    detail = f"One PostHog {scope}; {len(findings)} observations; no static code analysis"
+    if capped:
+        detail = (
+            "PostHog reports more error tracking issues; coverage is partial"
+            if issue_page
+            else "PostHog snapshot reached its row cap; window may be incomplete"
+        )
     return Result(
         findings=findings,
         analyzed=0 if capped else 1,
         unit="pages" if issue_page else "windows",
-        detail=(
-            f"PostHog snapshot reached its row cap; {scope} may be incomplete"
-            if capped
-            else f"One PostHog {scope}; {len(findings)} observations; no static code analysis"
-        ),
+        detail=detail,
         versions={"posthog-snapshot": artifacts.fingerprint()},
     )
 
