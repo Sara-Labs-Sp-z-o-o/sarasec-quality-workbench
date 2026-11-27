@@ -13,7 +13,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Static
+from textual.widgets import Button, Header, Input, Label, Static
 
 from sarasec.config.schema import PLUGIN_CHECK_ID, Waiver
 from sarasec.core.modules import MODULES_BY_KEY
@@ -21,6 +21,7 @@ from sarasec.core.text import safe_text
 from sarasec.findings.export import ExportError
 from sarasec.findings.models import BaselineRelation, Finding, RunRecord
 from sarasec.tui.export import ExportFormScroll, write_text_export
+from sarasec.tui.footer import ShortcutFooter
 
 DEFAULT_WAIVER_FILENAME = "sarasec-waiver-proposal.yaml"
 
@@ -94,7 +95,7 @@ class WaiverProposalScreen(Screen[None]):
                 yield Button("Save proposal", id="waiver-save", disabled=True)
             yield Static(id="waiver-status", markup=False)
             yield Static(id="waiver-yaml", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def _proposal(self) -> str:
         expiry = self.query_one("#waiver-expiry", Input).value

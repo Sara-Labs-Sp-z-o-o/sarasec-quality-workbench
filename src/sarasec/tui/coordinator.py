@@ -10,11 +10,12 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Input, Label, Static
+from textual.widgets import Header, Input, Label, Static
 
 from sarasec.findings.models import RunRecord
 from sarasec.remote.client import SyncError, endpoint
 from sarasec.remote.summary import SummaryError, summarize
+from sarasec.tui.footer import ShortcutFooter
 
 
 class CoordinatorPreviewScreen(Screen[None]):
@@ -42,7 +43,7 @@ class CoordinatorPreviewScreen(Screen[None]):
             )
             yield Static(id="coordinator-destination", markup=False)
             yield Static("Checking the stored run…", id="coordinator-summary", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self._prepare_summary()

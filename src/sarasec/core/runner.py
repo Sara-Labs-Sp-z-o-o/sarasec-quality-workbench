@@ -36,6 +36,7 @@ from sarasec.findings.normalizer import normalize_findings
 from sarasec.findings.redaction import redact
 
 Clock = Callable[[], str]
+ModuleProgress = Callable[[str, ModuleResult | None], None]
 
 
 def utc_now() -> str:
@@ -249,7 +250,9 @@ def execute_plan(
     clock: Clock = utc_now,
     run_id: str | None = None,
     on_start: Callable[[str, str], None] | None = None,
+    on_module: ModuleProgress | None = None,
 ) -> RunRecord:
+    """Run a plan. Report adapter starts with None and handled entries with their result."""
     cancel = cancel or threading.Event()
     run_id = run_id or new_run_id()
     started_at = clock()
@@ -297,6 +300,8 @@ def execute_plan(
                     )
                 )
             else:
+                if on_module is not None:
+                    on_module(entry.key, None)
                 modules_run += 1
                 module, tree_digest = _run_module(
                     entry,
@@ -310,12 +315,17 @@ def execute_plan(
                     before=tree_digest,
                 )
                 modules.append(module)
+            if on_module is not None:
+                on_module(entry.key, modules[-1])
     except KeyboardInterrupt:
         cancel.set()
         done = {m.key for m in modules}
         for entry in plan.entries:
             if entry.key not in done:
-                modules.append(_static_result(entry, ModuleStatus.CANCELLED, "interrupted"))
+                module = _static_result(entry, ModuleStatus.CANCELLED, "interrupted")
+                modules.append(module)
+                if on_module is not None:
+                    on_module(entry.key, module)
 
     final = tuple(modules)
     unsealed = RunRecord(

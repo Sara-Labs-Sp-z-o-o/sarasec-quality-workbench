@@ -6,7 +6,6 @@ import sqlite3
 from collections import Counter
 
 from pydantic import ValidationError
-from rich import box
 from rich.console import Group
 from rich.table import Table
 from rich.text import Text
@@ -15,14 +14,24 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
+from textual.widgets import Header, Input, Label, ListItem, ListView, Static
 
+from sarasec.core.modules import Mode
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
 from sarasec.findings.redaction import redact
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
+from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.tables import (
+    COMPACT_TABLE_WIDTH,
+    ResponsiveTable,
+    report_table,
+    table_grid,
+    table_headings,
+    table_row,
+)
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 
@@ -41,42 +50,42 @@ def status_style(status: str) -> str:
     return "dim"
 
 
-def render_modules(modules: tuple[ModuleResult, ...]) -> Text:
-    """Align short check names in columns without truncating long ones."""
-    text = Text()
-    text.append("\nMODULE RESULTS\n", style="bold cyan")
+def render_modules(modules: tuple[ModuleResult, ...]) -> Group:
+    """Use one module report on the run and stored Results screens."""
+    heading = Text("MODULE RESULTS", style="bold cyan")
     if not modules:
-        text.append("No module results were recorded.\n")
-        return text
-    names = [clean(module.key) for module in modules]
-    name_width = min(max(5, *(Text(name).cell_len for name in names)), 28)
-    status_width = max(6, *(len(module.status.value) for module in modules))
-    text.append(
-        f"{'CHECK':<{name_width}}  {'STATUS':<{status_width}}  FINDINGS  COVERAGE\n",
-        style="dim",
-    )
-    for module, name in zip(modules, names, strict=True):
-        name_cells = Text(name).cell_len
-        if name_cells > name_width:
-            # Keep the full name readable; place the values on the following line.
-            text.append(name + "\n", style="bold")
-            text.append(" " * name_width)
+        return Group(heading, Text("No module results were recorded."))
+
+    def build(compact: bool) -> Table:
+        table = report_table()
+        table.add_column("Check", ratio=4, overflow="fold")
+        if compact:
+            table.add_column("Outcome", ratio=6, overflow="fold")
         else:
-            text.append(name, style="bold")
-            text.append(" " * (name_width - name_cells))
-        text.append("  ")
-        state = clean(module.status.value)
-        text.append(state, style=status_style(module.status.value))
-        text.append(" " * (status_width - len(state)))
-        coverage = (
-            f"analyzed {module.coverage.analyzed} {clean(module.coverage.unit)}"
-            if module.coverage
-            else "not reported"
-        )
-        text.append(f"  {len(module.findings):<8}  {coverage}\n")
-        if module.note:
-            text.append(f"  {clean(module.note)}\n", style="yellow")
-    return text
+            table.add_column("Status", ratio=2, min_width=14, overflow="fold")
+            table.add_column("Findings", width=8, justify="right")
+            table.add_column("Coverage and notes", ratio=4, overflow="fold")
+        for module in modules:
+            check = Text(clean(module.key), style="bold")
+            state = Text(module.status.value, style=status_style(module.status.value))
+            coverage = Text(
+                f"analyzed {module.coverage.analyzed} {clean(module.coverage.unit)}"
+                if module.coverage
+                else "not reported"
+            )
+            if module.note:
+                coverage.append(f"\n{clean(module.note)}", style="yellow")
+            count = str(len(module.findings))
+            if compact:
+                outcome = state.copy()
+                outcome.append(f" · {count} findings\nCoverage: ")
+                outcome.append_text(coverage)
+                table.add_row(check, outcome)
+            else:
+                table.add_row(check, state, count, coverage)
+        return table
+
+    return Group(heading, ResponsiveTable(build))
 
 
 def finding_column_widths(findings: list[tuple[str, Finding]]) -> tuple[int, int, int, int]:
@@ -90,12 +99,32 @@ def finding_column_widths(findings: list[tuple[str, Finding]]) -> tuple[int, int
 
 def finding_table(widths: tuple[int, int, int, int], *cells: Text) -> Table:
     """Keep cells aligned and wrap long rule IDs and paths without dropping data."""
-    table = Table.grid(padding=(0, 1), pad_edge=False, expand=True)
+    table = table_grid()
     for width in widths:
         table.add_column(width=width, overflow="fold")
     table.add_column(ratio=1, min_width=8, overflow="fold")
     table.add_row(*cells)
     return table
+
+
+def _finding_row(widths: tuple[int, int, int, int], cells: tuple[Text, ...]) -> ResponsiveTable:
+    def render(compact: bool) -> Table | Text:
+        if not compact:
+            return finding_table(widths, *cells)
+        severity, baseline, rule, path, message = cells
+        row = Text(overflow="fold")
+        row.append_text(severity)
+        row.append(" · ")
+        row.append_text(rule)
+        row.append(" · ")
+        row.append_text(baseline)
+        row.append("\n")
+        row.append_text(path)
+        row.append("\n")
+        row.append_text(message)
+        return row
+
+    return ResponsiveTable(render)
 
 
 def clean_block(value: str | None) -> str:
@@ -165,8 +194,12 @@ class HistoryScreen(Screen[None]):
     ]
     CSS = """
     #history-content { height: 1fr; padding: 0 1; }
-    #history-title, #history-status { height: auto; }
-    #history-list { height: 1fr; min-height: 3; border: solid $primary; }
+    #history-title, #history-status, #history-columns { height: auto; }
+    #history-list ListItem { padding: 0; }
+    #history-list ListItem Label, #findings-list ListItem Static { width: 1fr; }
+    #history-list { height: 1fr; min-height: 3; scrollbar-size-vertical: 1;
+                    scrollbar-gutter: stable; }
+    #history-columns { padding-right: 1; }
     """
 
     def __init__(self, store: Store, target_id: str) -> None:
@@ -188,8 +221,12 @@ class HistoryScreen(Screen[None]):
                 markup=False,
             )
             yield Static("Loading runs…", id="history-status", markup=False)
+            yield Static(
+                table_row((4, 3, 4), *table_headings("Started", "Status", "Run ID")),
+                id="history-columns",
+            )
             yield ListView(id="history-list")
-        yield Footer()
+        yield ShortcutFooter()
 
     async def on_mount(self) -> None:
         await self._load_page(0)
@@ -210,6 +247,7 @@ class HistoryScreen(Screen[None]):
         status = self.query_one("#history-status", Static)
         listing = self.query_one("#history-list", ListView)
         await listing.clear()
+        self.query_one("#history-columns", Static).display = bool(visible)
         if not visible:
             status.update(
                 "No stored runs for this target yet." if page == 0 else "No runs on this page."
@@ -221,7 +259,14 @@ class HistoryScreen(Screen[None]):
             listing.display = True
             items = [
                 ListItem(
-                    Label(f"{clean(started)}  |  {clean(state)}  |  {clean(run_id)}", markup=False)
+                    Label(
+                        table_row(
+                            (4, 3, 4),
+                            Text(clean(started)),
+                            Text(clean(state), style=status_style(state)),
+                            Text(clean(run_id)),
+                        )
+                    )
                 )
                 for run_id, _target_id, state, started in visible
             ]
@@ -332,9 +377,6 @@ class HistoryScreen(Screen[None]):
         self.app.pop_screen()
 
 
-COMPARISON_COMPACT_WIDTH = 76
-
-
 class ComparisonScreen(Screen[None]):
     """Compare what two runs recorded, without reevaluating policy."""
 
@@ -391,7 +433,7 @@ class ComparisonScreen(Screen[None]):
         selected = self._run_summary("Selected", self.selected)
         if compact:
             return Group(reference, Text(), selected)
-        table = Table.grid(padding=(0, 1), expand=True)
+        table = table_grid()
         table.add_column(ratio=1, overflow="fold")
         table.add_column(ratio=1, overflow="fold")
         table.add_row(reference, selected)
@@ -413,7 +455,7 @@ class ComparisonScreen(Screen[None]):
         return Text(f"Changed: {', '.join(changed)}", style="yellow") if changed else Text()
 
     def _module_table(self, *, compact: bool = False) -> Table:
-        table = Table(box=box.HORIZONTALS, expand=True, show_lines=True, padding=(0, 1))
+        table = report_table()
         table.add_column("Check", ratio=3, overflow="fold")
         if compact:
             table.add_column("Recorded outcomes", ratio=5, overflow="fold")
@@ -466,7 +508,7 @@ class ComparisonScreen(Screen[None]):
                 yield Static(self._module_table(compact=True), id="compare-modules")
             else:
                 yield Static("Neither report contains check results.", markup=False)
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#comparison-content", VerticalScroll).focus()
@@ -476,7 +518,7 @@ class ComparisonScreen(Screen[None]):
         self._layout_for(event.size.width)
 
     def _layout_for(self, width: int) -> None:
-        compact = width < COMPARISON_COMPACT_WIDTH
+        compact = width < COMPACT_TABLE_WIDTH
         for overview in self.query("#compare-overview").results(Static):
             overview.update(self._overview(compact=compact))
         for modules in self.query("#compare-modules").results(Static):
@@ -609,7 +651,7 @@ class ComparisonChangesScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="comparison-changes"):
             yield Static(self._details(), id="compare-change-details")
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#comparison-changes", VerticalScroll).focus()
@@ -639,17 +681,10 @@ class FindingCountsScreen(Screen[None]):
         after_severity = Counter(finding.severity for finding in after)
         before_relation = Counter(finding.baseline_relation for finding in before)
         after_relation = Counter(finding.baseline_relation for finding in after)
-        table = Table.grid(padding=(0, 1), expand=True)
-        table.add_column(ratio=2, overflow="fold")
-        table.add_column(ratio=1, justify="right", overflow="fold")
-        table.add_column(ratio=1, justify="right", overflow="fold")
-        reference_label = "Ref." if compact else "Reference"
-        selected_label = "Sel." if compact else "Selected"
-        table.add_row(
-            Text("Findings", style="bold cyan"),
-            Text(reference_label, style="bold cyan"),
-            Text(selected_label, style="bold cyan"),
-        )
+        table = report_table(separate_rows=False)
+        table.add_column("Findings", ratio=2, overflow="fold")
+        table.add_column("Ref." if compact else "Reference", ratio=1, justify="right")
+        table.add_column("Sel." if compact else "Selected", ratio=1, justify="right")
         table.add_row(
             Text("Total", style="bold"), self._count(len(before)), self._count(len(after))
         )
@@ -694,7 +729,7 @@ class FindingCountsScreen(Screen[None]):
                 id="counts-context",
             )
             yield Static(self._counts_table(compact=True), id="compare-finding-counts")
-        yield Footer()
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#finding-counts-content", VerticalScroll).focus()
@@ -705,7 +740,7 @@ class FindingCountsScreen(Screen[None]):
 
     def _layout_for(self, width: int) -> None:
         for table in self.query("#compare-finding-counts").results(Static):
-            table.update(self._counts_table(compact=width < COMPARISON_COMPACT_WIDTH))
+            table.update(self._counts_table(compact=width < COMPACT_TABLE_WIDTH))
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -721,6 +756,7 @@ class ResultsScreen(Screen[None]):
         Binding("slash", "search_findings", "Search"),
         Binding("e", "export_run", "Export"),
         Binding("s", "preview_coordinator", "Coordinator preview"),
+        Binding("a", "show_advisories", "Advisories"),
         Binding("c", "clear_search", "Clear search"),
         Binding("left_square_bracket", "previous_page", "Previous page"),
         Binding("right_square_bracket", "next_page", "Next page"),
@@ -732,14 +768,22 @@ class ResultsScreen(Screen[None]):
     #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
     #findings-list { height: 1fr; min-height: 5; }
     #findings-search { height: 3; }
-    #findings-columns { height: auto; }
+    #findings-columns { height: auto; padding-right: 1; }
     #findings-list ListItem { padding: 0; }
     """
 
-    def __init__(self, record: RunRecord) -> None:
+    def __init__(self, record: RunRecord, *, advisory: bool = False) -> None:
         super().__init__()
         self.record = record
-        self.all_findings = [(m.key, f) for m in record.modules for f in m.findings]
+        self.advisory = advisory
+        self.advisory_modules = tuple(m for m in record.modules if m.mode == Mode.ADVISORY)
+        self.modules = (
+            self.advisory_modules
+            if advisory
+            else tuple(m for m in record.modules if m.mode != Mode.ADVISORY)
+        )
+        self.findings_label = "ADVISORY FINDINGS" if advisory else "FINDINGS"
+        self.all_findings = [(m.key, f) for m in self.modules for f in m.findings]
         self.finding_count = len(self.all_findings)
         self.matches = self.all_findings[:]
         self.findings: list[tuple[str, Finding]] = []
@@ -753,16 +797,24 @@ class ResultsScreen(Screen[None]):
             with VerticalScroll(id="results-context"):
                 yield from self._compose_context()
             with Vertical(id="findings-pane"):
-                yield Static("FINDINGS", id="findings-heading", markup=False)
+                yield Static(self.findings_label, id="findings-heading", markup=False)
                 yield Input(
                     placeholder="Search findings · Enter applies · empty clears",
                     id="findings-search",
                 )
                 yield Static("", id="findings-columns", markup=False)
                 yield ListView(id="findings-list")
-        yield Footer()
+        yield ShortcutFooter()
 
     def _compose_context(self) -> ComposeResult:
+        if self.advisory:
+            heading = Text("ADVISORY RESULTS  ", style="bold cyan")
+            heading.append(clean(self.record.target_id) + "\n", style="bold")
+            heading.append(f"Run: {clean(self.record.run_id)}\n")
+            heading.append("Model suggestions and runtime observations for human review.")
+            yield Static(heading, id="results-summary", markup=False)
+            yield Static(render_modules(self.modules), id="results-modules", markup=False)
+            return
         verdict = self.record.verdict
         policy = (
             f"{clean(verdict.status.value)} (exit {verdict.exit_code})"
@@ -783,8 +835,9 @@ class ResultsScreen(Screen[None]):
         summary.append(
             policy, style="yellow" if verdict is None else status_style(verdict.status.value)
         )
+        count_label = "Check findings" if self.advisory_modules else "Findings"
         summary.append(
-            f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
+            f"\nStarted: {clean(self.record.started_at)}  |  {count_label}: {self.finding_count}\n"
         )
         checkout = self.record.checkout
         if checkout is not None:
@@ -820,7 +873,7 @@ class ResultsScreen(Screen[None]):
                 for reason in verdict.incomplete:
                     details.append(f"  • {clean(reason)}\n")
             yield Static(details, id="policy-context", markup=False)
-        yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
+        yield Static(render_modules(self.modules), id="results-modules", markup=False)
 
     async def on_mount(self) -> None:
         self.query_one("#findings-search", Input).display = False
@@ -833,16 +886,28 @@ class ResultsScreen(Screen[None]):
         self.findings = self.matches[start : start + self.page_size]
         heading = self.query_one("#findings-heading", Static)
         if not self.all_findings:
-            heading.update("No findings recorded. Check module statuses and coverage above.")
+            message = (
+                "No advisory findings recorded. Check advisory module coverage above."
+                if self.advisory
+                else "No findings recorded for the quality and security checks."
+                if self.advisory_modules
+                else "No findings recorded. Check module statuses and coverage above."
+            )
         elif not self.matches:
-            heading.update("No findings match the search. Press / to change it or C to clear it.")
+            message = "No findings match the search. Press / to change it or C to clear it."
         else:
             last = start + len(self.findings)
             suffix = f" · search: {clean(self.search_query)}" if self.search_query else ""
-            heading.update(
-                f"FINDINGS · {start + 1}–{last} of {len(self.matches)}"
+            message = (
+                f"{self.findings_label} · {start + 1}–{last} of {len(self.matches)}"
                 f" (total: {self.finding_count}){suffix}"
             )
+        if not self.advisory and self.advisory_modules:
+            count = sum(len(module.findings) for module in self.advisory_modules)
+            message = f"A · Advisory results ({count})  |  {message}"
+            heading.update(Text(message, no_wrap=True, overflow="ellipsis"))
+        else:
+            heading.update(message)
         listing.display = bool(self.findings)
         items: list[ListItem] = []
         columns = self.query_one("#findings-columns", Static)
@@ -850,11 +915,14 @@ class ResultsScreen(Screen[None]):
         if self.findings:
             widths = finding_column_widths(self.findings)
             columns.update(
-                finding_table(
-                    widths,
-                    *(
-                        Text(name, style="dim")
-                        for name in ("SEVERITY", "BASELINE", "RULE", "LOCATION", "MESSAGE")
+                ResponsiveTable(
+                    lambda compact: (
+                        Text("Finding", style="bold cyan")
+                        if compact
+                        else finding_table(
+                            widths,
+                            *table_headings("Severity", "Baseline", "Rule", "Location", "Message"),
+                        )
                     ),
                 )
             )
@@ -872,7 +940,7 @@ class ResultsScreen(Screen[None]):
                     Text(location(finding)),
                     Text(clean(finding.message)),
                 )
-                items.append(ListItem(Static(finding_table(widths, *cells), markup=False)))
+                items.append(ListItem(Static(_finding_row(widths, cells))))
         if items:
             await listing.extend(items)
             listing.index = 0
@@ -888,6 +956,10 @@ class ResultsScreen(Screen[None]):
             return bool(self.findings) and not editing
         if action == "export_run":
             return not editing
+        if action == "show_advisories":
+            return bool(self.advisory_modules) and not self.advisory and not editing
+        if action == "preview_coordinator":
+            return not self.advisory and not editing
         if action == "search_findings":
             return bool(self.all_findings) and not editing
         if action == "clear_search":
@@ -903,6 +975,9 @@ class ResultsScreen(Screen[None]):
 
     def action_preview_coordinator(self) -> None:
         self.app.push_screen(CoordinatorPreviewScreen(self.record))
+
+    def action_show_advisories(self) -> None:
+        self.app.push_screen(ResultsScreen(self.record, advisory=True))
 
     def action_search_findings(self) -> None:
         search = self.query_one("#findings-search", Input)
@@ -965,7 +1040,9 @@ class ResultsScreen(Screen[None]):
     def _open_finding(self, index: int | None) -> None:
         if index is not None and index < len(self.findings):
             module, finding = self.findings[index]
-            self.app.push_screen(FindingScreen(module, finding, self.record))
+            self.app.push_screen(
+                FindingScreen(module, finding, self.record, advisory=self.advisory)
+            )
 
     def action_back(self) -> None:
         search = self.query_one("#findings-search", Input)
@@ -993,20 +1070,24 @@ class FindingScreen(Screen[None]):
     #finding-detail { height: auto; }
     """
 
-    def __init__(self, module: str, finding: Finding, record: RunRecord) -> None:
+    def __init__(
+        self, module: str, finding: Finding, record: RunRecord, *, advisory: bool = False
+    ) -> None:
         super().__init__()
         self.module = module
         self.finding = finding
         self.record = record
-        self.waiver_eligible = can_propose_waiver(module, finding, record)
+        self.advisory = advisory
+        self.waiver_eligible = not advisory and can_propose_waiver(module, finding, record)
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="finding-content"):
-            yield Static(
-                render_finding(self.module, self.finding), id="finding-detail", markup=False
-            )
-        yield Footer()
+            detail = render_finding(self.module, self.finding)
+            if self.advisory:
+                detail = Text("ADVISORY · HUMAN REVIEW\n\n", style="bold cyan").append_text(detail)
+            yield Static(detail, id="finding-detail", markup=False)
+        yield ShortcutFooter()
 
     def on_mount(self) -> None:
         self.query_one("#finding-content", VerticalScroll).focus()
