@@ -1,5 +1,6 @@
 """Exercise stored results and finding navigation using synthetic data."""
 
+import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -7,7 +8,8 @@ from typing import Any
 
 import pytest
 import yaml
-from policy_support import finding, module, record
+from policy_support import finding, module, record, sealed
+from rich.syntax import Syntax
 from textual.containers import VerticalScroll
 from textual.widgets import Button, Input, ListView, Static
 
@@ -18,6 +20,7 @@ from sarasec.core.store import Store
 from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, Severity
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
+from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.models import RegistryTargetSource
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
@@ -31,6 +34,41 @@ def app_with_target(tmp_path: Path) -> tuple[WorkbenchApp, Store]:
         loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
     )
     return WorkbenchApp(RegistryTargetSource(store)), store
+
+
+async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) -> None:
+    from sarasec.remote.summary import summarize
+
+    app, store = app_with_target(tmp_path)
+    sensitive_path = "src/sensitive.py"
+    run = sealed(
+        record(
+            module(findings=(finding(path=sensitive_path),)),
+            target="demo-app",
+            repository="example-org/demo-app",
+            head="a" * 40,
+        ).model_copy(update={"run_id": "a" * 32})
+    )
+    store.save_run(run)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "s")
+        assert isinstance(app.screen, CoordinatorPreviewScreen)
+        await app.workers.wait_for_complete()
+        preview = app.screen.query_one("#coordinator-summary", Static)
+        assert isinstance(preview.content, Syntax)
+        assert sensitive_path not in preview.content.code
+        assert json.loads(preview.content.code) == summarize(run).model_dump(mode="json")
+        field = app.screen.query_one("#coordinator-origin", Input)
+        status = app.screen.query_one("#coordinator-destination", Static)
+        field.value = "https://secret@coordinator.example"
+        await pilot.press("enter")
+        assert "credentials" in str(status.content)
+        assert "secret" not in str(status.content)
+        field.value = "https://coordinator.example"
+        await pilot.press("enter")
+        assert "https://coordinator.example:443" in str(status.content)
+        await pilot.press("escape")
+        assert isinstance(app.screen, ResultsScreen)
 
 
 async def test_history_scopes_runs_and_opens_finding_in_narrow_terminal(tmp_path: Path) -> None:

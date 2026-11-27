@@ -21,6 +21,7 @@ from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
 from sarasec.findings.redaction import redact
+from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
@@ -719,6 +720,7 @@ class ResultsScreen(Screen[None]):
         Binding("enter", "open_finding", "Open finding", priority=True),
         Binding("slash", "search_findings", "Search"),
         Binding("e", "export_run", "Export"),
+        Binding("s", "preview_coordinator", "Coordinator preview"),
         Binding("c", "clear_search", "Clear search"),
         Binding("left_square_bracket", "previous_page", "Previous page"),
         Binding("right_square_bracket", "next_page", "Next page"),
@@ -898,6 +900,9 @@ class ResultsScreen(Screen[None]):
 
     def action_export_run(self) -> None:
         self.app.push_screen(ExportScreen(self.record))
+
+    def action_preview_coordinator(self) -> None:
+        self.app.push_screen(CoordinatorPreviewScreen(self.record))
 
     def action_search_findings(self) -> None:
         search = self.query_one("#findings-search", Input)
