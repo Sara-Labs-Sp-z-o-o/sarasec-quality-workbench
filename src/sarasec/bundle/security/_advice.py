@@ -12,6 +12,9 @@ from typing import Any
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}\Z")
 ADVICE_MAX = 320
+LOCAL_PROVIDER = "ollama_local"
+OPENAI_PROVIDER = "openai"
+OPENAI_MODEL = "gpt-6-luna"
 FIELDS = {
     "schema_version",
     "kind",
@@ -70,12 +73,23 @@ def path(value: Any, *, artifact: bool = True) -> str:
 
 
 def policy(config: dict[str, Any]) -> None:
-    if (
-        MODEL.fullmatch(config["model"]) is None
-        or ":cloud" in config["model"].lower()
-        or HEX.fullmatch(config["model_digest"]) is None
-    ):
-        raise AdviceError("configure an explicit local model name and full model digest")
+    provider = config.get("provider", LOCAL_PROVIDER)
+    if provider == LOCAL_PROVIDER:
+        if (
+            MODEL.fullmatch(config["model"]) is None
+            or ":cloud" in config["model"].lower()
+            or HEX.fullmatch(config["model_digest"]) is None
+        ):
+            raise AdviceError("configure an explicit local model name and full model digest")
+    elif provider == OPENAI_PROVIDER:
+        if config["model"] != OPENAI_MODEL or config["model_digest"]:
+            raise AdviceError(f"select OpenAI model {OPENAI_MODEL} and omit model_digest")
+        if openai_cost(config["max_input_tokens"], config["max_output_tokens"]) > config.get(
+            "max_cost_micro_usd", 0
+        ):
+            raise AdviceError("the estimated OpenAI reservation exceeds max_cost_micro_usd")
+    else:
+        raise AdviceError("unsupported advice provider")
     if not config["allowed_modules"]:
         raise AdviceError("select allowed_modules for advisory review")
     if config["max_input_tokens"] + config["max_output_tokens"] > config["max_total_tokens"]:
@@ -84,6 +98,18 @@ def policy(config: dict[str, Any]) -> None:
     path(config["receipt"])
     if config["source_report"] == config["receipt"]:
         raise AdviceError("source_report and receipt must be different files")
+
+
+def openai_cost(input_tokens: int, output_tokens: int) -> int:
+    """Estimated microdollars at standard pricing, rounded up with cache-write headroom."""
+    return (125 * input_tokens + 500 * output_tokens + 999) // 1000
+
+
+def limits(config: dict[str, Any]) -> dict[str, Any]:
+    values = {key: config[key] for key in LIMITS}
+    if config.get("provider") == OPENAI_PROVIDER:
+        values["max_cost_micro_usd"] = config["max_cost_micro_usd"]
+    return values
 
 
 def scope(source: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -196,14 +222,15 @@ def validate_receipt(
         raise AdviceError("invalid advice receipt fields")
     if type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1:
         raise AdviceError("unsupported advice receipt version")
-    if receipt["kind"] != "model_suggestion" or receipt["provider"] != "ollama_local":
+    provider = config.get("provider", LOCAL_PROVIDER)
+    if receipt["kind"] != "model_suggestion" or receipt["provider"] != provider:
         raise AdviceError("unsupported advice receipt kind or provider")
     for key in ("target_id", "repository"):
         if receipt[key] != source.get(key):
             raise AdviceError("advice receipt belongs to a different target")
-    for key in ("model", "model_digest"):
-        if receipt[key] != config[key]:
-            raise AdviceError("advice receipt does not match the selected model")
+    expected_digest = config["model_digest"] if provider == LOCAL_PROVIDER else None
+    if receipt["model"] != config["model"] or receipt["model_digest"] != expected_digest:
+        raise AdviceError("advice receipt does not match the selected model")
     if (
         receipt["source_sha256"] != source_sha256
         or receipt["source_run"] != source.get("run_id")
@@ -212,7 +239,7 @@ def validate_receipt(
         raise AdviceError("advice receipt does not match the source report")
     if canonical(receipt["scope"]) != canonical(selected) or canonical(
         receipt["limits"]
-    ) != canonical({k: config[k] for k in LIMITS}):
+    ) != canonical(limits(config)):
         raise AdviceError("advice receipt does not match the configured scope or limits")
     try:
         created = datetime.fromisoformat(text(receipt["created_at"], 40).replace("Z", "+00:00"))

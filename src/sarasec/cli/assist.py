@@ -1,4 +1,4 @@
-"""Explicit preview/generation of source-free local model advice receipts."""
+"""Explicit preview and generation of source-free model advice receipts."""
 
 from pathlib import Path
 from typing import Annotated
@@ -11,9 +11,7 @@ from sarasec.config.loader import ConfigError, load_manifest
 from sarasec.plugins.config import CheckConfigError
 from sarasec.plugins.descriptor import DescriptorError
 
-assist_app = typer.Typer(
-    help="Preview or request optional local model advice.", no_args_is_help=True
-)
+assist_app = typer.Typer(help="Preview or request optional model advice.", no_args_is_help=True)
 
 
 @assist_app.command("review")
@@ -23,18 +21,22 @@ def review(
         Path, typer.Option(help="Checkout holding the selected report artifact.")
     ] = Path("."),
     send: Annotated[
-        bool, typer.Option("--send", help="Send the previewed metadata to approved local Ollama.")
+        bool, typer.Option("--send", help="Send diagnostic metadata to the configured provider.")
     ] = False,
+    confirm_preview: Annotated[
+        str | None,
+        typer.Option(help="Current preview digest required to send metadata to a cloud provider."),
+    ] = None,
 ) -> None:
     """Preview by default; --send emits an unverified advice receipt on stdout.
 
     No source, paths, source ranges, messages or evidence enter the model request. No
-    downloads, remote/cloud providers, tools or fixes. Ingestion requires retention opt-in.
+    downloads, tools or fixes. Ingestion requires retention opt-in.
     """
     try:
         config, source, raw, selected, request = ollama.prepare(load_manifest(manifest), repo)
         result = (
-            ollama.generate(config, source, raw, selected, request)
+            ollama.generate(config, source, raw, selected, request, confirmation=confirm_preview)
             if send
             else ollama.preview(config, selected, request)
         )

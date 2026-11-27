@@ -31,6 +31,8 @@ def run(config: dict[str, Any]) -> Result:
     except _advice.AdviceError as exc:
         raise CheckError(str(exc)) from None
     findings = []
+    provider = config.get("provider", _advice.LOCAL_PROVIDER)
+    model_identity = config["model_digest"] or f"{provider}:{config['model']}"
     for item in advice:
         anchor = selected[item["ref"]]
         span = anchor["span"]
@@ -43,10 +45,10 @@ def run(config: dict[str, Any]) -> Result:
             end_line=span["line_end"] if span else None,
             category="model_suggestion",
             confidence="low",
-            context=f"{config['model_digest']}:{anchor['module']}:{anchor['fingerprint']}",
+            context=f"{model_identity}:{anchor['module']}:{anchor['fingerprint']}",
             diagnostic=anchor["fingerprint"],
             guidance=(
-                f"ollama_local model {config['model']}. Human review required. "
+                f"{provider} model {config['model']}. Human review required. "
                 "Advice cannot waive findings or authorize a fix."
             ),
         )
@@ -61,7 +63,7 @@ def run(config: dict[str, Any]) -> Result:
         detail="Unverified model advice only; absence of advice does not establish correctness",
         versions={
             "advice-receipt": artifacts.fingerprint(),
-            "advice-model": config["model_digest"],
+            "advice-model": model_identity,
         },
     )
 
