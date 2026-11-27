@@ -350,6 +350,31 @@ async def test_target_replacement_requires_the_tui_to_refresh(tmp_path: Path) ->
         assert "Target registration changed" in str(app.query_one("#selection", Static).render())
 
 
+def test_save_preserves_a_local_override_from_a_removed_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.tui.modules import ModuleDraft
+
+    monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
+    store, manifest = register_demo(tmp_path)
+    record = store.get_target("demo-app")
+    assert record is not None
+    store.append_module_revision(
+        record,
+        load_manifest(manifest).digest,
+        None,
+        '{"plugin_checks":{"example.plugin/check":{"mode":"audit","settings":{"limit":3}}}}',
+    )
+    config = ModuleConfiguration(store, "demo-app")
+    state = config.load(history=True)
+    draft = ModuleDraft(state.effective.manifest)
+    draft.cycle("quality.ruff")
+    updated, revision = config.save(state, draft.manifest())
+    assert updated.manifest.plugin_checks["example.plugin/check"].settings == {"limit": 3}
+    assert config.load().revisions == [revision]
+
+
 def test_integration_sources_distinguish_defaults_and_explicit_values(demo_manifest: Path) -> None:
     from sarasec.tui.modules import ModuleDraft
 

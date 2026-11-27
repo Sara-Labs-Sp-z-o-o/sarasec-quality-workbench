@@ -26,10 +26,12 @@ _MODULE_FIELDS = frozenset({"checks", "plugin_checks", "integrations"})
 
 
 def validate_module_configuration(
-    manifest: Manifest, registry: PluginRegistry, *, base: Manifest | None = None
+    manifest: Manifest, registry: PluginRegistry, *, reference: Manifest | None = None
 ) -> None:
     for key, config in manifest.plugin_checks.items():
-        if config.mode == "off" or (base is not None and base.plugin_checks.get(key) == config):
+        if config.mode == "off" or (
+            reference is not None and reference.plugin_checks.get(key) == config
+        ):
             continue
         registered = registry.check(key)
         if registered is None or not registered.available:
@@ -148,7 +150,14 @@ class ModuleConfiguration:
             )
         return LoadedManifest(updated, base.path, manifest_digest(updated))
 
-    def prepare(self, base: LoadedManifest, draft: Manifest) -> tuple[LoadedManifest, str]:
+    def prepare(
+        self, state: ModuleConfigurationState, draft: Manifest
+    ) -> tuple[LoadedManifest, str]:
+        return self._prepare(state.base, draft, reference=state.effective.manifest)
+
+    def _prepare(
+        self, base: LoadedManifest, draft: Manifest, *, reference: Manifest
+    ) -> tuple[LoadedManifest, str]:
         base_json = base.manifest.model_dump(mode="json")
         draft_json = draft.model_dump(mode="json")
         if any(base_json[key] != draft_json[key] for key in base_json.keys() - _MODULE_FIELDS):
@@ -170,15 +179,30 @@ class ModuleConfiguration:
             raise ConfigError("Module settings exceed the size limit.")
         updated = self._apply_settings(base, serialized, "Module draft")
         validate_module_configuration(
-            updated.manifest, self.registry or load_registry(self.store), base=base.manifest
+            updated.manifest, self.registry or load_registry(self.store), reference=reference
         )
         return updated, serialized
 
     def save(
-        self, base: LoadedManifest, expected_revision: int | None, draft: Manifest
+        self, state: ModuleConfigurationState, draft: Manifest
+    ) -> tuple[LoadedManifest, ModuleRevision]:
+        return self._commit(state, draft, reference=state.effective.manifest)
+
+    def restore(
+        self, state: ModuleConfigurationState, revision_id: int | None
+    ) -> tuple[LoadedManifest, ModuleRevision]:
+        revision = next((r for r in state.revisions[1:] if r.id == revision_id), None)
+        if revision_id is not None and revision is None:
+            raise ConfigError("This module revision cannot be restored.")
+        restored = self.effective(state.base, revision).manifest
+        return self._commit(state, restored, reference=restored)
+
+    def _commit(
+        self, state: ModuleConfigurationState, draft: Manifest, *, reference: Manifest
     ) -> tuple[LoadedManifest, ModuleRevision]:
         if not self.local:
             raise ConfigError("Module settings can only be saved in a local session.")
+        base = state.base
         record = self.store.get_target(self.target)
         if record is None or (record.id, record.repository, Path(record.manifest_path)) != (
             base.manifest.target.id,
@@ -189,7 +213,8 @@ class ModuleConfiguration:
         current = load_manifest(base.path)
         if current.path != base.path or current.digest != base.digest:
             raise ConfigError("The manifest changed on disk. Reopen Modules.")
-        updated, serialized = self.prepare(base, draft)
+        updated, serialized = self._prepare(base, draft, reference=reference)
+        expected_revision = state.revisions[0].id if state.revisions else None
         revision = self.store.append_module_revision(
             record, base.digest, expected_revision, serialized
         )
