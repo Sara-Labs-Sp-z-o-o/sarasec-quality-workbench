@@ -50,7 +50,9 @@ The broker enforces the manifest's allowed host, environment, and budgets. A
 successful check records one completed health request. The AppContainer makes
 the request through inherited pipes while the host handles upstream HTTPS
 verification. The plugin stays off until selected in a profile with a grant.
-Use the CLI to run it from a local, manual, or scheduled context.
+The TUI previews the exact endpoint and grant for a local run. Choose
+**Run GET /health** to confirm the request. The CLI also supports manual and
+scheduled contexts.
 
 Add the check to a profile by its full ID. Set `plugin_checks` mode to
 `advisory`, `settings.base_url` to the origin, and `settings.environment` to
