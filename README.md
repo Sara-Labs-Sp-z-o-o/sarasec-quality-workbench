@@ -50,6 +50,8 @@ For a visual walkthrough with an isolated, synthetic finding and no scanner exec
 
 To try the History comparison, run `uv run --locked python examples/demo_tui_findings.py --compare`. Open History with `H`, move to the earlier run, press `B` to set it as the reference, then select the other run and press `C`. Press `D` for recorded scanner and configuration changes, or `F` for the breakdown of stored findings by severity and recorded baseline relation. Press `R` for the reference results or Enter for the selected results. The comparison shows what each report recorded. Differences in counts do not classify findings or change either verdict.
 
+Press `W` on an eligible blocking finding to prepare a waiver proposal. Enter a reason, proposed approver and expiry, then preview and save a YAML file for the policy owner. The proposal covers the selected finding's fingerprint and its recorded occurrence count. The policy owner can review it as a change to the repository manifest's waivers list. Findings with replaced occurrences require separate policy review.
+
 To register the optional first-party bundles, run:
 
 ```bash

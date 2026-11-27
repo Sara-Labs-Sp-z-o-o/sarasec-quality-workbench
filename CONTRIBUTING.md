@@ -25,6 +25,8 @@ Pull requests use the full CI suite by default. The `ci:targeted` label opts in 
 
 The `CI / required` result verifies the selected lane's job conclusions. Keep existing branch requirements until the pilot is measured and GitHub's branch rules require the aggregate job. Compare the elapsed time and summed job durations against the baseline in [#90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/90) before enabling targeted CI by default. Pytest reports the ten slowest tests in each suite.
 
+Each targeted TUI test job has a 10-minute limit. The log names each test as it starts and asks pytest for a traceback after 90 seconds in one test. A timed-out job fails the aggregate check.
+
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
 
 ## Branch and review workflow
