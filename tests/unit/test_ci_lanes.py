@@ -2,6 +2,7 @@ import json
 import os
 import runpy
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,9 @@ LANES = runpy.run_path(str(Path(__file__).resolve().parents[2] / ".github/script
 @pytest.mark.parametrize(
     ("paths", "lane"),
     [
-        (["README.md", "docs/WINDOWS_SCANS.md", "docs/assets/screenshots/dashboard.png"], "docs"),
+        (["CONTRIBUTING.md", "docs/WINDOWS_SCANS.md"], "docs"),
+        (["README.md"], "tui"),
+        (["docs/assets/screenshots/dashboard.png"], "tui"),
         (["src/sarasec/tui/app.py", "tests/test_tui_run.py", "docs/TUI_DESIGN.md"], "tui"),
         (["examples/demo_tui_findings.py"], "tui"),
         (["specifications/external/frontend.md"], "docs"),
@@ -78,11 +81,11 @@ def merge_event(
 @pytest.mark.parametrize("merge_event", ["shared.py", "CONTRIBUTING.md"], indirect=True)
 def test_move_requires_full_even_between_approved_paths(merge_event: Path) -> None:
     _, changes = LANES["merge_diff"](merge_event, os.environ["GITHUB_SHA"])
-    assert ("A", "README.md") in changes
-    assert len(changes) == 2 and any(status == "D" for status, _ in changes)
+    assert ("A", "README.md") in [(change.status, change.path) for change in changes]
+    assert len(changes) == 2 and any(change.status == "D" for change in changes)
     assert LANES["select_lane"]() == (
         "full",
-        "file removals or type changes require the full suite",
+        "file removals, type changes or nonregular files require the full suite",
     )
 
 
@@ -93,8 +96,25 @@ def test_repository_default_can_enable_targeted_selection(
     monkeypatch.setenv("TARGETED_PILOT", "false")
     assert LANES["select_lane"]()[0] == "full"
     monkeypatch.setenv("TARGETED_DEFAULT", "true")
-    assert LANES["select_lane"]()[0] == "docs"
+    assert LANES["select_lane"]()[0] == "tui"
     monkeypatch.setenv("FORCE_FULL", "true")
+    assert LANES["select_lane"]()[0] == "full"
+
+
+@pytest.mark.parametrize("mode", ["120000", "160000"])
+@pytest.mark.parametrize("status", ["A", "M"])
+def test_nonregular_entries_require_the_full_suite(
+    mode: str, status: str, merge_event: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_git: Callable[..., bytes] = LANES["git"]
+    old_mode = "000000" if status == "A" else mode
+
+    def git(*args: str) -> bytes:
+        if args[0] == "diff":
+            return f":{old_mode} {mode} 0000000 1111111 {status}\0docs/guide.md\0".encode()
+        return original_git(*args)
+
+    monkeypatch.setitem(LANES["merge_diff"].__globals__, "git", git)
     assert LANES["select_lane"]()[0] == "full"
 
 

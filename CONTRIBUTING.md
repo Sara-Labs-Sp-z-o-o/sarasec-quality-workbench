@@ -19,9 +19,9 @@ The separate Linux [real security-scanner job](docs/SECURITY_SCANNER_CI.md) requ
 
 The `ci:targeted` label opts into targeted CI. Setting the repository variable `SARASEC_TARGETED_CI_DEFAULT` to `true` also enables lane selection on unlabeled pull requests. The `ci:full` label takes precedence. Pushes to `dev` or `main` and manual runs of the `CI` workflow always use the full suite. A newer run cancels earlier runs for the same PR.
 
-- The docs lane accepts `README.md`, `CONTRIBUTING.md`, `specifications/external/frontend.md`, Markdown under `docs/`, and PNG or SVG files under `docs/assets/screenshots/`. CI checks for conflict markers and whitespace errors while allowing Markdown hard line breaks. It also checks that the packaging README is a regular UTF-8 file.
-- The TUI lane accepts those docs paths, Python under `src/sarasec/tui/`, `examples/demo_tui_findings.py`, and the six explicit TUI test files listed in `.github/scripts/ci_lanes.py`. It runs Ruff and mypy once and runs the TUI and CLI smoke tests on Ubuntu and Windows with Python 3.12.
-- Other paths select full CI. CI uses the diff between the tested PR merge commit and its verified base parent. Deletions, moves, file type changes, and unavailable or incomplete diffs select full CI.
+- The docs lane accepts `CONTRIBUTING.md`, `specifications/external/frontend.md`, and Markdown under `docs/`. CI checks for conflict markers and whitespace errors while allowing Markdown hard line breaks. It also checks that the packaging README is a regular UTF-8 file.
+- The TUI lane accepts those docs paths, `README.md`, PNG or SVG files under `docs/assets/screenshots/`, Python under `src/sarasec/tui/`, `examples/demo_tui_findings.py`, and the six explicit TUI test files listed in `.github/scripts/ci_lanes.py`. It runs Ruff and mypy once and runs the TUI, screenshot gallery, and CLI smoke tests on Ubuntu and Windows with Python 3.12.
+- Other paths select full CI. CI uses the diff between the tested PR merge commit and its verified base parent. Deletions, moves, file type changes, nonregular files, and unavailable or incomplete diffs select full CI.
 
 The `CI / required` result verifies the selected lane's job conclusions. Configure GitHub's branch rules to require the aggregate job before setting the rollout variable. Remove the variable to return to label opt-in. Pytest reports the ten slowest tests in each suite.
 
