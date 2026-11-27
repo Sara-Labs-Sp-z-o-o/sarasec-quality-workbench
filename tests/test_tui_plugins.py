@@ -1,14 +1,17 @@
 """Plugin-backed module drafts use the shared registry and validation."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from sarasec.config.loader import load_manifest
+from sarasec.config.loader import LoadedManifest, load_manifest, manifest_digest
+from sarasec.core.module_config import ModuleConfiguration, ModuleConfigurationState
 from sarasec.core.store import Store
 from sarasec.plugins.config import CheckConfigError
+from sarasec.plugins.descriptor import CheckMode
 from sarasec.plugins.package import package_digest
-from sarasec.plugins.registry import load_registry, register_package
+from sarasec.plugins.registry import PluginRegistry, load_registry, register_package
 from sarasec.tui.modules import ModuleDraft
 
 
@@ -35,6 +38,37 @@ def test_plugin_draft_uses_descriptor_modes_and_validation(tmp_path: Path) -> No
     assert draft.manifest().plugin_checks[key].settings["min_line_percent"] == 80
     draft.reset()
     assert draft.diff() == ""
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_editing_an_inherited_plugin_gate_is_not_a_promotion(
+    tmp_path: Path, selected: bool
+) -> None:
+    package = Path("src/sarasec/bundle/quality").resolve()
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    original = load_registry(store).plugins[0]
+    descriptor = original.descriptor
+    assert descriptor is not None
+    checks = tuple(
+        check.model_copy(update={"default_mode": CheckMode.GATE})
+        if check.id == "coverage"
+        else check
+        for check in descriptor.checks
+    )
+    registry = PluginRegistry(
+        (replace(original, descriptor=descriptor.model_copy(update={"checks": checks})),)
+    )
+    key = "org.sarasec.quality/coverage"
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    if selected:
+        manifest = loaded.manifest.model_copy(update={"profiles": {"custom": (key,)}})
+        loaded = LoadedManifest(manifest, loaded.path, manifest_digest(manifest))
+    state = ModuleConfigurationState(loaded, loaded, [])
+    draft = ModuleDraft(loaded.manifest, registry)
+    draft.set_plugin_settings(key, {"min_line_percent": 80})
+    config = ModuleConfiguration(store, loaded.manifest.target.id, registry)
+    assert config.gate_changes(state, draft.manifest()) == ()
 
 
 async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> None:

@@ -14,7 +14,7 @@ from sarasec.config.loader import (
     load_manifest,
     manifest_digest,
 )
-from sarasec.config.schema import Manifest
+from sarasec.config.schema import Manifest, Threshold
 from sarasec.core.modules import MODULES, Mode, ModuleKind
 from sarasec.core.netgrant import in_ci_job
 from sarasec.core.planner import CI_ARTIFACTS_INPUT, Context, PlanError, build_plan
@@ -80,6 +80,27 @@ def _check_network_changes(base: Manifest, updated: Manifest, registry: PluginRe
         )
     ):
         raise ConfigError("Configure artifact ingestion for network checks in the manifest.")
+
+
+@dataclass(frozen=True)
+class GateChange:
+    key: str
+    profiles: tuple[str, ...]
+    threshold: Threshold
+
+
+def _gate_keys(manifest: Manifest, profile: str, registry: PluginRegistry) -> set[str]:
+    plan = build_plan(manifest, manifest_digest(manifest), profile, Context.LOCAL, registry)
+    return {entry.key for entry in plan.entries if entry.mode == Mode.GATE}
+
+
+def _configured_gates(manifest: Manifest) -> set[str]:
+    return {
+        f"{group}.{name}"
+        for group, checks in manifest.checks.items()
+        for name, check in checks.items()
+        if check.mode == Mode.GATE
+    } | {key for key, check in manifest.plugin_checks.items() if check.mode == Mode.GATE}
 
 
 @dataclass(frozen=True)
@@ -155,6 +176,42 @@ class ModuleConfiguration:
     ) -> tuple[LoadedManifest, str]:
         return self._prepare(state.base, draft, reference=state.effective.manifest)
 
+    def gate_changes(
+        self, state: ModuleConfigurationState, draft: Manifest
+    ) -> tuple[GateChange, ...]:
+        """Compare the profiles that would use the saved revision to their current plans."""
+        registry = self.registry or load_registry(self.store)
+        current = state.effective.manifest
+        profiles = draft.effective_profiles()
+        selected = {key for members in profiles.values() for key in members}
+        unselected = _configured_gates(draft) - _configured_gates(current) - selected
+        changes: dict[str, list[str]] = {}
+        for key in unselected:
+            registered = registry.check(key) if "/" in key else None
+            inherited = (
+                registered is not None
+                and key not in current.plugin_checks
+                and registered.check.default_mode.value == Mode.GATE
+            )
+            if not inherited:
+                changes[key] = []
+        for profile in sorted(profiles):
+            try:
+                proposed = _gate_keys(draft, profile, registry)
+            except PlanError as exc:
+                raise ConfigError(f"{profile}: {exc}") from exc
+            try:
+                previous = _gate_keys(current, profile, registry)
+            except PlanError:
+                # A broken previous plan cannot establish that a gate was already active.
+                previous = set()
+            for key in proposed - previous:
+                changes.setdefault(key, []).append(profile)
+        return tuple(
+            GateChange(key, tuple(profiles), draft.policy.threshold_for(key))
+            for key, profiles in sorted(changes.items())
+        )
+
     def _prepare(
         self, base: LoadedManifest, draft: Manifest, *, reference: Manifest
     ) -> tuple[LoadedManifest, str]:
@@ -184,21 +241,32 @@ class ModuleConfiguration:
         return updated, serialized
 
     def save(
-        self, state: ModuleConfigurationState, draft: Manifest
+        self, state: ModuleConfigurationState, draft: Manifest, *, policy_owner: str | None = None
     ) -> tuple[LoadedManifest, ModuleRevision]:
-        return self._commit(state, draft, reference=state.effective.manifest)
+        return self._commit(
+            state, draft, reference=state.effective.manifest, policy_owner=policy_owner
+        )
 
     def restore(
-        self, state: ModuleConfigurationState, revision_id: int | None
+        self,
+        state: ModuleConfigurationState,
+        revision_id: int | None,
+        *,
+        policy_owner: str | None = None,
     ) -> tuple[LoadedManifest, ModuleRevision]:
         revision = next((r for r in state.revisions[1:] if r.id == revision_id), None)
         if revision_id is not None and revision is None:
             raise ConfigError("This module revision cannot be restored.")
         restored = self.effective(state.base, revision).manifest
-        return self._commit(state, restored, reference=restored)
+        return self._commit(state, restored, reference=restored, policy_owner=policy_owner)
 
     def _commit(
-        self, state: ModuleConfigurationState, draft: Manifest, *, reference: Manifest
+        self,
+        state: ModuleConfigurationState,
+        draft: Manifest,
+        *,
+        reference: Manifest,
+        policy_owner: str | None,
     ) -> tuple[LoadedManifest, ModuleRevision]:
         if not self.local:
             raise ConfigError("Module settings can only be saved in a local session.")
@@ -214,8 +282,14 @@ class ModuleConfiguration:
         if current.path != base.path or current.digest != base.digest:
             raise ConfigError("The manifest changed on disk. Reopen Modules.")
         updated, serialized = self._prepare(base, draft, reference=reference)
+        if policy_owner is not None:
+            policy_owner = policy_owner.strip()
+            if not (1 <= len(policy_owner) <= 100 and policy_owner.isprintable()):
+                raise ConfigError("Enter a policy owner using 1–100 printable characters.")
+        if self.gate_changes(state, updated.manifest) and policy_owner is None:
+            raise ConfigError("Confirm the new local gates and enter a policy owner.")
         expected_revision = state.revisions[0].id if state.revisions else None
         revision = self.store.append_module_revision(
-            record, base.digest, expected_revision, serialized
+            record, base.digest, expected_revision, serialized, policy_owner=policy_owner
         )
         return updated, revision

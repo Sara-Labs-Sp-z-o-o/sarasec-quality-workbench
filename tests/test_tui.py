@@ -12,7 +12,7 @@ import pytest
 from textual.app import ComposeResult
 from textual.geometry import Offset
 from textual.screen import Screen
-from textual.widgets import Input, ListItem, Select, Static
+from textual.widgets import Button, Input, ListItem, Select, Static
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
@@ -270,7 +270,7 @@ async def test_saved_module_revision_is_local_and_restorable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sarasec.core.module_config import ModuleConfiguration
-    from sarasec.tui.modules import ModulesScreen, RevisionScreen
+    from sarasec.tui.modules import GateConfirmationScreen, ModulesScreen, RevisionScreen
 
     monkeypatch.setattr("sarasec.core.module_config.in_ci_job", lambda: False)
     store, manifest = register_demo(tmp_path)
@@ -278,6 +278,7 @@ async def test_saved_module_revision_is_local_and_restorable(
     original = manifest.read_bytes()
     target = "demo-app"
     runner = CliRunner()
+    config = ModuleConfiguration(store, target)
 
     def cli_plan(*selection: str) -> dict[str, object]:
         result = runner.invoke(cli_app, ["plan", "--json", *selection])
@@ -288,6 +289,15 @@ async def test_saved_module_revision_is_local_and_restorable(
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "enter", "m", "space", "ctrl+s")
+        assert isinstance(app.screen, GateConfirmationScreen)
+        assert "quality.ruff" in str(app.screen.query_one(Static).render())
+        assert app.screen.query_one("#confirm-gates", Button).disabled
+        await pilot.press("escape")
+        assert not config.load().revisions
+        await pilot.press("ctrl+s")
+        assert isinstance(app.screen, GateConfirmationScreen)
+        app.screen.query_one("#gate-policy-owner", Input).value = "[/Quality Team]"
+        await pilot.click("#confirm-gates")
         screen = app.screen
         assert isinstance(screen, ModulesScreen)
         assert not screen.draft.diff()
@@ -295,9 +305,10 @@ async def test_saved_module_revision_is_local_and_restorable(
         first_mode = screen.draft.mode("quality.ruff")[0]
         await pilot.press("space", "ctrl+s", "escape")
 
-    config = ModuleConfiguration(store, target)
     state = config.load(history=True)
     newest, oldest = state.revisions
+    assert oldest.policy_owner == "[/Quality Team]"
+    assert newest.policy_owner is None
     local_plan = cli_plan("--target", target)
     assert local_plan["manifest_digest"] == state.effective.digest
     assert local_plan["manifest_digest"] != base_plan["manifest_digest"]
@@ -316,12 +327,16 @@ async def test_saved_module_revision_is_local_and_restorable(
         assert isinstance(reopened.screen, RevisionScreen)
         assert "revision" in str(reopened.screen.query_one("#revision-preview", Static).render())
         await pilot.click("#restore-revision")
+        assert isinstance(reopened.screen, GateConfirmationScreen)
+        reopened.screen.query_one("#gate-policy-owner", Input).value = "Local Maintainer"
+        await pilot.click("#confirm-gates")
         assert isinstance(reopened.screen, ModulesScreen)
         assert reopened.screen.draft.mode("quality.ruff")[0] == first_mode
     restored, *previous = config.load(history=True).revisions
     assert previous == [newest, oldest]
     assert restored.id > newest.id
     assert restored.settings_json == oldest.settings_json
+    assert restored.policy_owner == "Local Maintainer"
     assert manifest.read_bytes() == original
 
 
@@ -427,6 +442,7 @@ def test_save_preserves_a_local_override_from_a_removed_plugin(
     config = ModuleConfiguration(store, "demo-app")
     state = config.load(history=True)
     draft = ModuleDraft(state.effective.manifest)
+    draft.cycle("quality.ruff")
     draft.cycle("quality.ruff")
     updated, revision = config.save(state, draft.manifest())
     assert updated.manifest.plugin_checks["example.plugin/check"].settings == {"limit": 3}
