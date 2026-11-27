@@ -720,20 +720,20 @@ class ModulesScreen(Screen[None]):
             provider = (
                 f"{registered.plugin.plugin_id} ({availability})" if registered else availability
             )
-            name = Text(safe_text(key), style="bold", overflow="fold")
+            label = Text(safe_text(key), style="bold", overflow="fold")
             if compact:
                 details = Text(
                     f"Mode: {safe_text(mode)} ({safe_text(source)})\n"
                     f"Network: {safe_text(network)}\n{safe_text(provider)}",
                     overflow="fold",
                 )
-                table.add_row(name, details, height=None)
+                table.add_row(label, details, height=None)
             else:
                 cells = (
                     Text(safe_text(value), overflow="fold")
                     for value in (mode, source, network, provider)
                 )
-                table.add_row(name, *cells, height=None)
+                table.add_row(label, *cells, height=None)
         if self.visible_keys:
             table.move_cursor(row=min(cursor, len(self.visible_keys) - 1))
 
