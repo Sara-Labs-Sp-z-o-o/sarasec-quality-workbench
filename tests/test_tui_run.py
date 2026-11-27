@@ -928,8 +928,7 @@ async def test_service_health_requires_a_destination_confirmation(
         await pilot.press("down", "enter", "r")
         screen = app.screen
         assert isinstance(screen, RunScreen)
-        await app.workers.wait_for_complete()
-        assert screen.ready
+        await _until(pilot, lambda: screen.ready, "service health run setup")
         screen.query_one("#run-repo", Input).value = str(tmp_path)
         await pilot.press("ctrl+enter")
         confirmation = app.screen

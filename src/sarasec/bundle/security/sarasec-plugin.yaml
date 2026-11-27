@@ -51,7 +51,7 @@ checks:
   - id: posthog
     title: PostHog runtime signals (offline snapshot)
     description: >-
-      Reads a minimal sanitized scout-emissions snapshot from sarasec signals posthog.
+      Reads a sanitized scout or error-tracking snapshot from sarasec signals.
       Advisory runtime metadata only; no credentials, network, source correlation or fixes.
     category: signals
     kind: advisory
@@ -83,7 +83,7 @@ checks:
           minimum: 1
           maximum: 168
           default: 24
-          description: Maximum age of the observation window end, in hours.
+          description: Maximum age in hours from the scout window end or issue page fetch.
     inputs: [ci_artifacts]
     outputs: [findings]
     resources: {timeout_s: 30, max_output_bytes: 1048576}
