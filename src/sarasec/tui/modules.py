@@ -32,7 +32,6 @@ from sarasec.core.store import ModuleRevision, StoreError
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
-from sarasec.tui.export import ExportFormScroll
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
@@ -336,12 +335,15 @@ class GateConfirmationScreen(ModalScreen[str | None]):
         Binding("escape", "dismiss", "Cancel"),
         Binding("up", "move_focus", show=False, priority=True),
         Binding("down", "move_focus", show=False, priority=True),
+        Binding("pageup", "page_details(-1)", show=False, priority=True),
+        Binding("pagedown", "page_details(1)", "Scroll details", priority=True),
     ]
     CSS = """
     GateConfirmationScreen { align: center middle; }
-    #gate-confirmation { width: 90%; height: auto; max-height: 90%;
-                         padding: 1 2; border: solid $accent; background: $surface; }
-    #gate-confirmation Static { height: auto; }
+    #gate-confirmation { width: 90%; height: 90%; max-height: 18;
+                         padding: 0 1; border: solid $accent; background: $surface; }
+    #gate-details { height: 1fr; min-height: 1; }
+    #gate-details Static { height: auto; }
     """
 
     def __init__(self, changes: tuple[GateChange, ...], baseline_ref: str) -> None:
@@ -369,13 +371,15 @@ class GateConfirmationScreen(ModalScreen[str | None]):
                 "CI uses the repository manifest. Record the policy owner before saving.",
             )
         )
-        with ExportFormScroll(id="gate-confirmation"):
-            yield Static("\n".join(lines), markup=False)
+        with Vertical(id="gate-confirmation"):
+            with VerticalScroll(id="gate-details"):
+                yield Static("\n".join(lines), markup=False)
             yield Input(
                 placeholder="Policy owner",
                 max_length=100,
                 restrict=r"[^\x00-\x1f\x7f-\x9f]*",
                 id="gate-policy-owner",
+                compact=True,
             )
             yield Button("Confirm gates", id="confirm-gates", disabled=True)
         yield ShortcutFooter()
@@ -390,6 +394,10 @@ class GateConfirmationScreen(ModalScreen[str | None]):
 
     def action_move_focus(self) -> None:
         self.focus_next()
+
+    def action_page_details(self, direction: int) -> None:
+        details = self.query_one("#gate-details", VerticalScroll)
+        details.scroll_relative(y=direction * details.scrollable_content_region.height)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "confirm-gates":
@@ -548,7 +556,6 @@ class ModulesScreen(Screen[None]):
     CSS = """
     #modules-content { height: 1fr; padding: 0 1; }
     #modules-help { height: auto; }
-    #module-filter { height: 3; }
     #module-table { height: 1fr; min-height: 3; scrollbar-size-vertical: 1; }
     #module-table .datatable--header { text-style: bold; color: $text-accent; }
     #module-status { height: auto; }
@@ -620,7 +627,7 @@ class ModulesScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="modules-content"):
             yield Static(self._help(), id="modules-help", markup=False)
-            yield Input(placeholder="Filter modules (/ to focus)", id="module-filter")
+            yield Input(placeholder="Filter modules (/ to focus)", id="module-filter", compact=True)
             yield DataTable(id="module-table", cursor_type="row", zebra_stripes=True)
             yield Static(
                 "Space: change mode | D: diff | V: validate | R: rollback | Esc: back",
