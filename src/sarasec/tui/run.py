@@ -623,7 +623,7 @@ class RunScreen(Screen[None]):
 
     def action_results(self) -> None:
         if self.record is not None and not self.running:
-            self.app.push_screen(ResultsScreen(self.record))
+            self.app.push_screen(ResultsScreen(self.record, store=self.store))
 
     def action_cancel_run(self) -> None:
         if self.running:

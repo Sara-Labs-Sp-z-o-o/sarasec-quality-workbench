@@ -16,13 +16,14 @@ from textual.widgets import Button, Input, ListView, Static
 from sarasec.baseline import LineMap
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Waiver
-from sarasec.core.store import Store
+from sarasec.core.store import Store, TriageAction
 from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, Severity
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 
@@ -117,6 +118,33 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert "ADVISORY" in detail and "RUNTIME" in detail and "SUGGESTION" not in detail
         await pilot.press("escape", "escape")
         assert app.screen_stack[-1] is results
+    assert store.get_run(run.run_id) == run
+
+
+async def test_finding_triage_persists_decisions_without_mutating_the_run(tmp_path: Path) -> None:
+    from textual.widgets import Select
+
+    app, store = app_with_target(tmp_path)
+    item = finding()
+    run = record(module(findings=(item,)), target="demo-app")
+    store.save_run(run)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter", "t")
+        screen = app.screen
+        assert isinstance(screen, TriageScreen)
+        screen.query_one("#triage-action", Select).value = TriageAction.ASSIGNED
+        screen.query_one("#triage-owner", Input).value = "[Quality Team]"
+        screen.query_one("#triage-reason", Input).value = "Confirm the failing case."
+        await pilot.click("#triage-save")
+        history = str(screen.query_one("#triage-history", Static).render())
+        assert "assigned" in history and "[Quality Team]" in history
+        await pilot.press("escape", "t")
+        assert isinstance(app.screen, TriageScreen)
+        assert "Confirm the failing case." in str(
+            app.screen.query_one("#triage-history", Static).render()
+        )
+    records = store.list_finding_triage(run.run_id, item.finding_id, item.fingerprint)
+    assert len(records) == 1 and records[0].owner == "[Quality Team]"
     assert store.get_run(run.run_id) == run
 
 

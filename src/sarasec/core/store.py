@@ -9,7 +9,8 @@ import time
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 
 from platformdirs import user_data_dir
@@ -106,6 +107,21 @@ MIGRATIONS: tuple[str, ...] = (
         (target_id, repository, manifest_path, base_digest, id);
     """,
     "ALTER TABLE module_revisions ADD COLUMN policy_owner TEXT;",
+    """
+    CREATE TABLE finding_triage (
+        id INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        finding_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('acknowledged', 'assigned')),
+        owner TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        expires_on TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+    CREATE INDEX finding_triage_subject ON finding_triage
+        (run_id, finding_id, fingerprint, id);
+    """,
 )
 
 
@@ -264,6 +280,20 @@ class ModuleRevision:
     settings_json: str
     created_at: str
     policy_owner: str | None = None
+
+
+class TriageAction(StrEnum):
+    ACKNOWLEDGED = "acknowledged"
+    ASSIGNED = "assigned"
+
+
+@dataclass(frozen=True)
+class FindingTriage:
+    action: str
+    owner: str
+    reason: str
+    expires_on: str
+    recorded_at: str
 
 
 _MODULE_REVISIONS = """
@@ -547,6 +577,56 @@ class Store:
                 "SELECT report_json FROM runs WHERE run_id = ?", (run_id,)
             ).fetchone()
         return RunRecord.model_validate_json(row[0]) if row and row[0] else None
+
+    def list_finding_triage(
+        self, run_id: str, finding_id: str, fingerprint: str
+    ) -> list[FindingTriage]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT action, owner, reason, expires_on, recorded_at FROM finding_triage"
+                " WHERE run_id = ? AND finding_id = ? AND fingerprint = ?"
+                " ORDER BY id DESC LIMIT 20",
+                (run_id, finding_id, fingerprint),
+            ).fetchall()
+        return [FindingTriage(*row) for row in rows]
+
+    def add_finding_triage(
+        self,
+        run_id: str,
+        finding_id: str,
+        fingerprint: str,
+        action: TriageAction,
+        *,
+        owner: str,
+        reason: str,
+        expires_on: date,
+    ) -> None:
+        owner, reason = owner.strip(), reason.strip()
+        if not (1 <= len(owner) <= 100 and owner.isprintable()):
+            raise ValueError("Enter a printable owner name of at most 100 characters.")
+        if not (1 <= len(reason) <= 500 and reason.isprintable()):
+            raise ValueError("Enter a printable reason of at most 500 characters.")
+        if expires_on < datetime.now(UTC).date():
+            raise ValueError("Choose an expiry of today or later.")
+        with closing(self._connect()) as conn:
+            inserted = conn.execute(
+                "INSERT INTO finding_triage"
+                " (run_id, finding_id, fingerprint, action, owner, reason, expires_on, recorded_at)"
+                " SELECT run_id, finding_id, fingerprint, ?, ?, ?, ?, ? FROM findings"
+                " WHERE run_id = ? AND finding_id = ? AND fingerprint = ? RETURNING id",
+                (
+                    action.value,
+                    owner,
+                    reason,
+                    expires_on.isoformat(),
+                    _utc_iso(),
+                    run_id,
+                    finding_id,
+                    fingerprint,
+                ),
+            ).fetchone()
+        if inserted is None:
+            raise StoreError("This finding is no longer in the stored run.")
 
     def list_runs(
         self,
