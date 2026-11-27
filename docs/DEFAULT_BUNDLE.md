@@ -599,7 +599,7 @@ The adapter sends one HTTPS `generateContent` request to `generativelanguage.goo
 
 To include added lines from a particular patch, configure `allow_diff_context: true`, set `diff_context` to a separate repository-relative patch file, and list exact file paths in `diff_paths`. Cloud providers also require `allow_cloud_diff_context: true`. A review patch must be a UTF-8 unified Git diff of modified text files, at most 4 KiB. Every file in it must be listed and have a selected deterministic quality finding. Only redacted added lines and their opaque handles enter the request.
 
-Preview with `--include-diff`. The preview shows the excerpt after heuristic redaction. Inspect the exact content, then run with `--include-diff --send --confirm-preview <preview_digest>` for any provider. A change to the outgoing excerpt, destination or limits requires a new preview. The operator supplies the patch and verifies that it applies to the chosen report. The receipt records the excerpt digest for the audit trail.
+Preview with `--include-diff`. The preview shows the excerpt after heuristic redaction. Inspect the exact content, then run with `--include-diff --send --confirm-preview <preview_digest>` for any provider. A change to the outgoing excerpt, destination or limits requires a new preview. The operator supplies the patch and verifies that it applies to the chosen report. The receipt records the excerpt digest and verifies the current configured patch scope on import. SaraSec rejects detected verbatim line echoes. Model advice can still paraphrase the excerpt, so inspect the receipt before enabling retention.
 
 ### Retention and offline ingestion
 
