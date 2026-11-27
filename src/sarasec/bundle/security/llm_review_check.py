@@ -56,15 +56,15 @@ def run(config: dict[str, Any]) -> Result:
             f"model_suggestion; source run {source['run_id']}; fingerprint {anchor['fingerprint']}"
         )
         findings.append(found)
+    versions = {"advice-receipt": artifacts.fingerprint(), "advice-model": model_identity}
+    if "diff_context_sha256" in receipt:
+        versions["advice-diff"] = receipt["diff_context_sha256"]
     return Result(
         findings=findings,
         analyzed=len(selected),
         unit="advisory inputs",
         detail="Unverified model advice only; absence of advice does not establish correctness",
-        versions={
-            "advice-receipt": artifacts.fingerprint(),
-            "advice-model": model_identity,
-        },
+        versions=versions,
     )
 
 

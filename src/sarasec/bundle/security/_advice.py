@@ -126,6 +126,18 @@ def limits(config: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+def diff_policy(config: dict[str, Any]) -> None:
+    if not config.get("allow_diff_context"):
+        raise AdviceError("this project has not enabled diff context")
+    if config.get("provider") in CLOUD_MODELS and not config.get("allow_cloud_diff_context"):
+        raise AdviceError("this project has not approved diff context for cloud advice")
+    if not config.get("diff_context") or not config.get("diff_paths"):
+        raise AdviceError("select a review patch and the exact diff_paths allowed for review")
+    patch = path(config["diff_context"])
+    if patch in (config["source_report"], config["receipt"]):
+        raise AdviceError("diff_context must be separate from the report and receipt")
+
+
 def scope(source: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(source, dict) or not isinstance(source.get("modules"), list):
         raise AdviceError("source is not a run report")
@@ -232,8 +244,13 @@ def validate_receipt(
 ) -> list[dict[str, str]]:
     policy(config)
     selected = scope(source, config)
-    if not isinstance(receipt, dict) or set(receipt) != FIELDS:
+    if not isinstance(receipt, dict) or set(receipt) - {"diff_context_sha256"} != FIELDS:
         raise AdviceError("invalid advice receipt fields")
+    if "diff_context_sha256" in receipt:
+        diff_policy(config)
+        digest_value = receipt["diff_context_sha256"]
+        if not isinstance(digest_value, str) or HEX.fullmatch(digest_value) is None:
+            raise AdviceError("invalid diff context digest")
     if type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1:
         raise AdviceError("unsupported advice receipt version")
     provider = config.get("provider", LOCAL_PROVIDER)

@@ -37,6 +37,15 @@ checks:
           description: Selected complete deterministic modules; advisory input is refused.
         allow_local_review: {type: boolean, default: false, description: Confirm an owned local-only Ollama daemon with cloud features disabled.}
         allow_cloud_review: {type: boolean, default: false, description: Permit fixed diagnostic metadata to be sent to the selected cloud provider.}
+        allow_diff_context: {type: boolean, default: false, description: Permit explicitly previewed added lines from a bounded Git patch.}
+        allow_cloud_diff_context: {type: boolean, default: false, description: Permit approved patch lines to leave the machine for the selected cloud provider.}
+        diff_context: {type: string, max_length: 256, default: "", description: Repository-relative unified Git patch selected by the operator.}
+        diff_paths:
+          type: string_list
+          max_items: 8
+          max_length: 256
+          default: []
+          description: Exact paths of selected quality findings allowed in the patch.
         retain_advice: {type: boolean, default: false, description: Permit sanitized advice to enter stored run reports.}
         port: {type: integer, minimum: 1024, maximum: 65535, default: 11434, description: Loopback Ollama port; remote hosts are unsupported.}
         max_findings: {type: integer, minimum: 1, maximum: 20, default: 10, description: Maximum selected findings; larger scopes are refused.}
