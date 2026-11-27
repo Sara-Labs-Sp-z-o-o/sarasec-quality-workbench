@@ -761,8 +761,11 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert monitor.display and "Running: quality.ruff" in str(monitor.render())
-        await pilot.pause()
-        assert screen.query_one("#run-key-cancel").display
+        await _until(
+            pilot,
+            lambda: any(key.display for key in screen.query("#run-key-cancel")),
+            "the cancel shortcut to be visible",
+        )
         assert "f" not in app.active_bindings
         await pilot.press("escape", "q")
         assert app.screen is screen and app.is_running
@@ -777,9 +780,14 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
-        await pilot.pause()
-        assert not screen.query("#run-key-cancel")
-        assert screen.query_one("#run-key-results").display
+        await _until(
+            pilot,
+            lambda: (
+                not screen.query("#run-key-cancel")
+                and any(key.display for key in screen.query("#run-key-results"))
+            ),
+            "the finished run's shortcuts",
+        )
         assert not monitor.display
         timeline = str(activity.render())
         assert "Cancellation requested" in timeline and "Run cancelled · report saved" in timeline
