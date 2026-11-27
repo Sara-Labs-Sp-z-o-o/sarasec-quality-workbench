@@ -174,6 +174,7 @@ class FindingRef(_Model):
 
 class Violation(FindingRef):
     reason: str
+    occurrences_replaced: bool | None = None  # unknown in reports saved before this field
 
 
 class WaivedFinding(FindingRef):
