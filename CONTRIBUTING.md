@@ -25,7 +25,7 @@ Pull requests use the full CI suite by default. The `ci:targeted` label opts in 
 
 The `CI / required` result verifies the selected lane's job conclusions. Configure GitHub's branch rules to require the aggregate job before enabling targeted CI by default. Pytest reports the ten slowest tests in each suite.
 
-The [module editor pilot run](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/46034116565) passed the Linux and Windows TUI jobs and the aggregate check. Compared with the [full CI baseline in #90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/90), elapsed time fell from 9m 43s to 2m 30s, and summed runner time fell from 36m 23s to 4m 55s before billing multipliers. Each figure comes from one representative run. Elapsed time spans the first job start to the last job finish and excludes the initial queue.
+The [module editor pilot run](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/46034116565) passed the Linux and Windows TUI jobs and the aggregate check. Using GitHub job timestamps for both runs, the [full CI run cited in #90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/45707452597) took 9m 47s elapsed and 36m 53s summed runner time. The pilot took 2m 30s elapsed and 4m 55s summed. These are single-run observations before billing multipliers. Elapsed time spans the first job start to the last job finish and excludes the initial queue.
 
 Each targeted TUI test job has a 10-minute limit. The log names each test as it starts and asks pytest for a traceback after 90 seconds in one test. A timed-out job fails the aggregate check.
 
