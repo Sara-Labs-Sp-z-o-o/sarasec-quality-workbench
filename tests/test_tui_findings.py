@@ -526,6 +526,10 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
                 isinstance(app.screen, HistoryScreen)
                 and app.screen.is_mounted
                 and bool(app.screen.run_ids)
+                and any(
+                    listing.highlighted_child is not None
+                    for listing in app.screen.query("#history-list").results(ListView)
+                )
             ),
             "the mounted run history",
         )
@@ -562,9 +566,14 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
                 lambda: isinstance(pilot.app.screen, FindingScreen) and pilot.app.screen.is_mounted,
                 f"the mounted detail for {rule_id}",
             )
-            assert rule_id in str(pilot.app.screen.query_one("#finding-detail", Static).render())
+            detail = pilot.app.screen
+            assert rule_id in str(detail.query_one("#finding-detail", Static).render())
             await pilot.press("escape")
-            await until(pilot, lambda: pilot.app.screen is screen, "the results screen again")
+            await until(
+                pilot,
+                lambda: pilot.app.screen is screen and not detail.is_attached,
+                "the results screen after closing the detail",
+            )
 
         await expect_page(50, "1–50 of 52", "RULE-000")
         await pilot.press("right_square_bracket")
