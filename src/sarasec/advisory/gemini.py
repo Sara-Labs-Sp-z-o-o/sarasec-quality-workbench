@@ -15,6 +15,7 @@ ENDPOINT = CloudEndpoint(
     "SARASEC_GOOGLE_API_KEY",
     token_header="x-goog-api-key",
     token_prefix="",
+    token_pattern=r"(?:AQ\.)?[A-Za-z0-9_-]{16,512}",
 )
 
 

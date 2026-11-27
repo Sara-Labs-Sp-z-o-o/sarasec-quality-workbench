@@ -376,7 +376,8 @@ def test_gemini_metadata_review(
         max_cost_micro_usd=1800,
     )
     monkeypatch.setattr(cloud, "in_ci_job", lambda: False)
-    monkeypatch.setenv(gemini.ENDPOINT.token_env, "synthetic-google-workspace-key")
+    google_key = "AQ.syntheticGoogleWorkspaceAuthKey"
+    monkeypatch.setenv(gemini.ENDPOINT.token_env, google_key)
     answer = {
         "text": json.dumps(
             {"suggestions": [{"ref": "r0", "advice": "Review the rule configuration."}]}
@@ -414,7 +415,7 @@ def test_gemini_metadata_review(
         calls.append(body)
         assert conn.host == "generativelanguage.googleapis.com" and conn.port == 443
         assert method == "POST" and route == "/v1beta/models/gemini-3.1-flash-lite:generateContent"
-        assert kw["extra_headers"] == {"x-goog-api-key": "synthetic-google-workspace-key"}
+        assert kw["extra_headers"] == {"x-goog-api-key": google_key}
         return response
 
     monkeypatch.setattr(cloud, "exchange_json", exchange)
