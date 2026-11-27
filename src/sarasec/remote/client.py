@@ -11,12 +11,13 @@ import ssl
 import threading
 import time
 from collections.abc import Sequence
-from concurrent.futures import Future
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from sarasec.core.netgrant import ci_network_restriction
 from sarasec.core.response_deadline import response_deadline
+from sarasec.core.tcp import AddressInfo, DNSLookupError, connect_tcp, resolve_tcp
+from sarasec.core.tcp import remaining as _remaining
 from sarasec.remote.summary import (
     MAX_SUMMARY_BYTES,
     REPOSITORY_PATTERN,
@@ -28,14 +29,6 @@ from sarasec.remote.summary import (
 
 TIMEOUT_S = 15
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-_DNS_SLOT = threading.Lock()
-AddressInfo = tuple[
-    socket.AddressFamily,
-    socket.SocketKind,
-    int,
-    str,
-    tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes],
-]
 
 
 class SyncError(ValueError):
@@ -93,71 +86,15 @@ def endpoint(url: str, *, allow_loopback_http: bool) -> Endpoint:
     raise error
 
 
-def _remaining(deadline: float) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("sync deadline expired")
-    return remaining
-
-
 def _addresses(destination: Endpoint, deadline: float) -> Sequence[AddressInfo]:
-    host, port = destination.host, destination.port
     try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        if literal.version == 4:
-            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (host, port))]
-        return [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", (host, port, 0, 0))]
-
-    _remaining(deadline)
-    # getaddrinfo cannot be cancelled on all platforms. Reserve one slot until
-    # it returns, even if the caller times out. The worker owns no connection
-    # or credentials, and the CLI can exit while it is still blocked.
-    if not _DNS_SLOT.acquire(blocking=False):
-        raise SyncError("coordinator DNS lookup is still busy; retry after it finishes")
-    resolved: Future[Sequence[AddressInfo]] = Future()
-
-    def resolve() -> Sequence[AddressInfo]:
-        try:
-            return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        finally:
-            _DNS_SLOT.release()
-
-    def lookup() -> None:
-        try:
-            resolved.set_result(resolve())
-        except Exception as exc:
-            resolved.set_exception(exc)
-
-    try:
-        threading.Thread(target=lookup, name="sarasec-sync-dns", daemon=True).start()
-    except RuntimeError:
-        _DNS_SLOT.release()
-        raise SyncError("could not start the coordinator DNS lookup") from None
-    return resolved.result(timeout=_remaining(deadline))
+        return resolve_tcp(destination.host, destination.port, deadline)
+    except DNSLookupError as exc:
+        raise SyncError(f"coordinator {exc}") from None
 
 
 def _connect(destination: Endpoint, deadline: float) -> socket.socket:
-    addresses = _addresses(destination, deadline)
-    for family, kind, protocol, _, address in addresses:
-        _remaining(deadline)
-        try:
-            sock = socket.socket(family, kind, protocol)
-        except OSError:
-            continue
-        try:
-            sock.settimeout(_remaining(deadline))
-            sock.connect(address)
-            return sock
-        except OSError:
-            sock.close()
-        except BaseException:
-            sock.close()
-            raise
-    _remaining(deadline)
-    raise OSError("could not connect to any coordinator address")
+    return connect_tcp(_addresses(destination, deadline), deadline)
 
 
 def _exchange(

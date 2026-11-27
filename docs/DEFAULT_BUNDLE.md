@@ -581,7 +581,7 @@ Set `provider: openai`, `model: gpt-6-luna`, `allow_cloud_review: true`, and an 
 
 Run the same preview command and review `inputs`, `origin`, `requests`, and the estimated cost. Set the project API key through `SARASEC_OPENAI_API_KEY`. Repeat the command with **`--send --confirm-preview <preview_digest>`** using the digest from that preview. The digest covers the destination, request body and limits. Cloud advice is available only outside CI.
 
-The adapter sends one HTTPS `POST /v1/responses` to `api.openai.com` with the fixed diagnostic fields above, a structured output schema, standard service tier and an output-token limit. It requests `store: false` and omits tools, source and diffs. The same response-size and socket limits apply. Provider data controls still govern abuse-monitoring retention. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create), [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
+The adapter sends one HTTPS `POST /v1/responses` to `api.openai.com` with the fixed diagnostic fields above, a structured output schema, standard service tier and an output-token limit. It requests `store: false` and omits tools, source and diffs. DNS, TCP, TLS and the response share the same deadline. Only the structured final answer enters the receipt. Provider controls still govern abuse-monitoring retention and prompt caching. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create), [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data), [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ### Retention and offline ingestion
 

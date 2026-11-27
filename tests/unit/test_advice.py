@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import json
 import os
+import socket
+import ssl
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -21,7 +25,7 @@ from bundle_support import manifest, module_of, run_key
 from policy_support import finding, module, record, sealed
 from typer.testing import CliRunner
 
-from sarasec.advisory import contract, ollama, openai
+from sarasec.advisory import contract, ollama, openai, transport
 from sarasec.advisory.contract import AdviceError
 from sarasec.bundle import BUNDLE_DIR
 from sarasec.cli.app import app
@@ -120,12 +124,23 @@ def test_openai_preview_confirmation_and_offline_ingestion(
     def exchange(conn: Any, method: str, route: str, body: Any, deadline: float, **kw: Any) -> Any:
         calls.append(body)
         assert conn.host == "api.openai.com" and conn.port == 443
+        assert kw["tls"].check_hostname and kw["tls"].verify_mode == ssl.CERT_REQUIRED
         assert (method, route, kw["token"]) == (
             "POST",
             "/v1/responses",
             "sk-test_project-restricted",
         )
-        return openai_response()
+        response = openai_response()
+        response["output"][0]["phase"] = "final_answer"
+        response["output"].insert(
+            0,
+            {
+                **response["output"][0],
+                "phase": "commentary",
+                "content": [{"type": "output_text", "text": "PRIVATE_COMMENTARY"}],
+            },
+        )
+        return response
 
     monkeypatch.setattr(openai, "exchange_json", exchange)
     result = runner.invoke(app, args)
@@ -152,6 +167,7 @@ def test_openai_preview_confirmation_and_offline_ingestion(
         for private in ("PRIVATE", "t1", "o/r", source["modules"][0]["findings"][0]["fingerprint"])
     )
     receipt = json.loads(result.output)
+    assert "PRIVATE_COMMENTARY" not in result.output
     assert receipt["provider"] == "openai" and receipt["model_digest"] is None
     (tmp_path / "advice.json").write_text(json.dumps(receipt))
     monkeypatch.chdir(tmp_path)
@@ -174,6 +190,8 @@ def test_openai_preview_confirmation_and_offline_ingestion(
         ("partial", "incomplete response"),
         ("wrong_model", "different model"),
         ("refusal", "unsupported output"),
+        ("tool_call", "unsupported output"),
+        ("multiple_answers", "one final answer"),
         ("unknown_ref", "unknown or duplicate"),
         ("duplicate_field", "structured advice JSON"),
         ("usage", "configured reservation"),
@@ -191,6 +209,12 @@ def test_openai_fails_closed(
         response["model"] = "unapproved"
     elif problem == "refusal":
         response["output"][0]["content"][0]["type"] = "refusal"
+    elif problem == "tool_call":
+        response["output"][0]["phase"] = "final_answer"
+        response["output"].append({"type": "function_call"})
+    elif problem == "multiple_answers":
+        response["output"][0]["phase"] = "final_answer"
+        response["output"].append(response["output"][0])
     elif problem == "unknown_ref":
         response["output"][0]["content"][0]["text"] = json.dumps(
             {"suggestions": [{"ref": "r99", "advice": "Verify the line length."}]}
@@ -217,6 +241,38 @@ def test_openai_fails_closed(
         receipt_preview = ollama.preview(prepared[0], prepared[3], prepared[4])
         ollama.generate(*prepared, confirmation=receipt_preview["preview_digest"])
     assert called == (problem not in {"budget", "disabled", "ci"})
+
+
+def test_openai_transport_deadline_includes_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def stalled(host: str, port: int, **_: Any) -> Any:
+        assert (host, port) == (openai.HOST, 443)
+        started.set()
+        try:
+            release.wait(5)
+            raise TimeoutError
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    context = ssl.create_default_context()
+    before = time.monotonic()
+    try:
+        with pytest.raises(AdviceError, match="time budget"):
+            transport.exchange_json(
+                http.client.HTTPConnection(openai.HOST, 443),
+                "POST",
+                openai.PATH,
+                {},
+                before + 0.25,
+                label="OpenAI",
+                tls=context,
+            )
+        assert started.is_set() and time.monotonic() - before < 3
+    finally:
+        release.set()
+        assert finished.wait(3)
 
 
 class LocalAPI:

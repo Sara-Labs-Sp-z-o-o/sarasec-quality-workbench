@@ -73,10 +73,19 @@ def fetch(
     if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
         raise AdviceError(f"set {TOKEN_ENV} to a project-scoped OpenAI API key")
 
-    timeout = config["timeout_s"]
-    deadline = time.monotonic() + timeout
-    conn = http.client.HTTPSConnection(HOST, timeout=timeout, context=ssl.create_default_context())
-    response = exchange_json(conn, "POST", PATH, body, deadline, label="OpenAI", token=token)
+    deadline = time.monotonic() + config["timeout_s"]
+    context = ssl.create_default_context()
+    context.set_alpn_protocols(["http/1.1"])
+    response = exchange_json(
+        http.client.HTTPConnection(HOST, 443),
+        "POST",
+        PATH,
+        body,
+        deadline,
+        label="OpenAI",
+        token=token,
+        tls=context,
+    )
     return _result(response, config["model"])
 
 
@@ -89,25 +98,7 @@ def _result(response: dict[str, Any], model: str) -> tuple[str, dict[str, int]]:
         or response.get("incomplete_details") is not None
     ):
         raise AdviceError("OpenAI returned an incomplete response, different model or service tier")
-    output = response.get("output")
-    if not isinstance(output, list) or len(output) != 1 or not isinstance(output[0], dict):
-        raise AdviceError("OpenAI response must contain one assistant message")
-    message = output[0]
-    parts = message.get("content")
-    if (
-        message.get("type") != "message"
-        or message.get("role") != "assistant"
-        or message.get("status") != "completed"
-        or not isinstance(parts, list)
-        or len(parts) != 1
-        or not isinstance(parts[0], dict)
-        or parts[0].get("type") != "output_text"
-        or parts[0].get("annotations", [])
-    ):
-        raise AdviceError("OpenAI returned a refusal or unsupported output")
-    content = parts[0].get("text")
-    if not isinstance(content, str) or len(content) > 32768:
-        raise AdviceError("OpenAI returned invalid or oversized advice text")
+    content = _answer(response.get("output"))
     usage = response.get("usage")
     if (
         not isinstance(usage, dict)
@@ -117,3 +108,38 @@ def _result(response: dict[str, Any], model: str) -> tuple[str, dict[str, int]]:
     ):
         raise AdviceError("OpenAI returned invalid token usage")
     return content, {key: usage[key] for key in ("input_tokens", "output_tokens")}
+
+
+def _answer(output: object) -> str:
+    if not isinstance(output, list):
+        raise AdviceError("OpenAI response must contain one final answer")
+    answers = []
+    for message in output:
+        if (
+            not isinstance(message, dict)
+            or message.get("type") != "message"
+            or message.get("role") != "assistant"
+            or message.get("status") != "completed"
+        ):
+            raise AdviceError("OpenAI returned a refusal or unsupported output")
+        phase = message.get("phase")
+        parts = message.get("content")
+        if not isinstance(parts, list) or any(
+            not isinstance(part, dict)
+            or part.get("type") != "output_text"
+            or not isinstance(part.get("text"), str)
+            or part.get("annotations", [])
+            for part in parts
+        ):
+            raise AdviceError("OpenAI returned a refusal or unsupported output")
+        if phase == "commentary":
+            continue
+        if phase != "final_answer" and not (phase is None and len(output) == 1):
+            raise AdviceError("OpenAI returned an unexpected assistant message phase")
+        if len(parts) != 1 or len(parts[0]["text"]) > 32768:
+            raise AdviceError("OpenAI returned invalid or oversized advice text")
+        answers.append(parts[0]["text"])
+    if len(answers) != 1:
+        raise AdviceError("OpenAI response must contain one final answer")
+    answer: str = answers[0]
+    return answer

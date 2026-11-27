@@ -204,7 +204,7 @@ def preview(
 def exchange(
     port: int, method: str, path: str, body: dict[str, Any] | None, deadline: float
 ) -> dict[str, Any]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=deadline - time.monotonic())
+    conn = http.client.HTTPConnection("127.0.0.1", port)
     return exchange_json(conn, method, path, body, deadline, label="local Ollama")
 
 

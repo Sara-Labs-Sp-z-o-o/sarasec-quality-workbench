@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import ssl
 import threading
 import time
 from typing import Any
@@ -11,6 +12,7 @@ from typing import Any
 from sarasec.advisory import contract
 from sarasec.advisory.contract import AdviceError
 from sarasec.core.response_deadline import response_deadline
+from sarasec.core.tcp import connect_tcp, remaining, resolve_tcp
 
 MAX_BYTES = 1024 * 1024
 
@@ -34,10 +36,8 @@ def exchange_json(
     *,
     label: str,
     token: str | None = None,
+    tls: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise AdviceError(f"{label} request sequence exceeded its time budget")
     payload = contract.canonical(body).encode() if body is not None else None
     if payload is not None and len(payload) > 16 * 1024:
         raise AdviceError(f"{label} request exceeds 16 KiB")
@@ -51,12 +51,14 @@ def exchange_json(
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        conn.connect()
-        sock = conn.sock
-        if sock is None:
-            raise AdviceError(f"{label} connection has no response socket")
+        sock = connect_tcp(resolve_tcp(conn.host, conn.port, deadline), deadline)
+        conn.sock = sock
+        if tls is not None:
+            sock.settimeout(remaining(deadline))
+            sock = tls.wrap_socket(sock, server_hostname=conn.host)
+            conn.sock = sock
         with response_deadline(sock, deadline, expired):
-            sock.settimeout(max(deadline - time.monotonic(), 0.001))
+            sock.settimeout(remaining(deadline))
             conn.request(method, path, body=payload, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
@@ -73,10 +75,7 @@ def exchange_json(
                 raise AdviceError(f"{label} response exceeds 1 MiB")
             data = bytearray()
             while not response.isclosed():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise AdviceError(f"{label} request sequence exceeded its time budget")
-                sock.settimeout(remaining)
+                sock.settimeout(remaining(deadline))
                 chunk = response.read1(min(65536, MAX_BYTES + 1 - len(data)))
                 if expired.is_set() or time.monotonic() >= deadline:
                     raise AdviceError(f"{label} request sequence exceeded its time budget")
@@ -91,7 +90,11 @@ def exchange_json(
         if not isinstance(value, dict):
             raise AdviceError(f"{label} response must be a JSON object")
         return value
+    except TimeoutError:
+        raise AdviceError(f"{label} request sequence exceeded its time budget") from None
     except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        if expired.is_set():
+            raise AdviceError(f"{label} request sequence exceeded its time budget") from None
         raise AdviceError(f"{label} request failed; no receipt emitted") from None
     finally:
         if response is not None:
