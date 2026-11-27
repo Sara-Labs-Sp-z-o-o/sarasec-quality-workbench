@@ -536,7 +536,7 @@ The generated fixture is explicitly synthetic, makes no network request and need
 
 ### Preview, then explicitly send metadata
 
-`sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from the selected provider and print a receipt. The OpenAI provider also requires the current preview digest. The operator can redirect stdout to retain the receipt. Error diagnostics omit raw provider text and rejected configuration values.
+`sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from the selected provider and print a receipt. Cloud providers also require the current preview digest. The operator can redirect stdout to retain the receipt. Error diagnostics omit raw provider text and rejected configuration values.
 
 The request contains only opaque handles, fixed host-owned diagnostic kinds and severity. The host maps exact Ruff `E501`, `F401` and `F821` IDs in `quality.ruff` to `line_length`, `unused_import` and `undefined_name`; every other rule becomes `unspecified`. Raw scanner/plugin rule IDs are arbitrary metadata and stay local, even when they look like ordinary identifiers. The preview shows the same safe inputs as the request. **Source, diffs, paths, spans, raw rule IDs, finding messages/evidence, project identity and fingerprints are not sent.** Local receipts retain source anchors for offline validation. Repository/provider text is untrusted data; the fixed system prompt grants no authority and no tools. Model output must be structured JSON with at most one short (320-character) printable suggestion per known handle. Unknown handles, extra keys/actions, tool calls, partial generations, missing/invalid usage and oversized responses are errors. Recognized secret/email patterns are redacted before a receipt reaches stdout. Redaction is heuristic, not a proof that arbitrary model text is safe.
 
@@ -582,6 +582,12 @@ Set `provider: openai`, `model: gpt-6-luna`, `allow_cloud_review: true`, and an 
 Run the same preview command and review `inputs`, `origin`, `requests`, and the estimated cost. Set the project API key through `SARASEC_OPENAI_API_KEY`. Repeat the command with **`--send --confirm-preview <preview_digest>`** using the digest from that preview. The digest covers the destination, request body and limits. Cloud advice is available only outside CI.
 
 The adapter sends one HTTPS `POST /v1/responses` to `api.openai.com` with the fixed diagnostic fields above, a structured output schema, standard service tier and an output-token limit. It requests `store: false` and omits tools, source and diffs. DNS, TCP, TLS and the response share the same deadline. Only the structured final answer enters the receipt. Provider controls still govern abuse-monitoring retention and prompt caching. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create), [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data), [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+
+### Anthropic provider boundary
+
+Set `provider: anthropic`, `model: claude-haiku-4-5-20251001`, `allow_cloud_review: true`, and an explicit `max_cost_micro_usd`. Omit `model_digest` and supply the workspace key through `SARASEC_ANTHROPIC_API_KEY`. Preview the inputs and destination before using `--send --confirm-preview <preview_digest>`. The default token limits estimate 6,656 microdollars at standard rates, before the provider's final token accounting. [Claude Haiku 4.5 model and pricing](https://platform.claude.com/docs/en/models/haiku-4-5/overview)
+
+The adapter sends one bounded HTTPS `POST /v1/messages` to `api.anthropic.com`, with standard service, fixed diagnostic fields and a JSON output schema. It checks the exact model, normal completion, token usage and the full local advice schema. Cloud advice takes place outside CI. [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create), [Claude structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
 
 ### Retention and offline ingestion
 

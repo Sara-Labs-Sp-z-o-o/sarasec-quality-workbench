@@ -25,7 +25,7 @@ from bundle_support import manifest, module_of, run_key
 from policy_support import finding, module, record, sealed
 from typer.testing import CliRunner
 
-from sarasec.advisory import contract, ollama, openai, transport
+from sarasec.advisory import anthropic, cloud, contract, ollama, openai, transport
 from sarasec.advisory.contract import AdviceError
 from sarasec.bundle import BUNDLE_DIR
 from sarasec.cli.app import app
@@ -115,8 +115,8 @@ def test_openai_preview_confirmation_and_offline_ingestion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path, config, source = setup_openai(tmp_path)
-    monkeypatch.setattr(openai, "in_ci_job", lambda: False)
-    monkeypatch.delenv(openai.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(cloud, "in_ci_job", lambda: False)
+    monkeypatch.delenv(openai.ENDPOINT.token_env, raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "http://unused.invalid:8000")
     args = ["assist", "review", "--manifest", str(path), "--repo", str(tmp_path)]
     calls = []
@@ -125,10 +125,10 @@ def test_openai_preview_confirmation_and_offline_ingestion(
         calls.append(body)
         assert conn.host == "api.openai.com" and conn.port == 443
         assert kw["tls"].check_hostname and kw["tls"].verify_mode == ssl.CERT_REQUIRED
-        assert (method, route, kw["token"]) == (
+        assert (method, route, kw["extra_headers"]["Authorization"]) == (
             "POST",
             "/v1/responses",
-            "sk-test_project-restricted",
+            "Bearer sk-test_project-restricted",
         )
         response = openai_response()
         response["output"][0]["phase"] = "final_answer"
@@ -142,7 +142,7 @@ def test_openai_preview_confirmation_and_offline_ingestion(
         )
         return response
 
-    monkeypatch.setattr(openai, "exchange_json", exchange)
+    monkeypatch.setattr(cloud, "exchange_json", exchange)
     result = runner.invoke(app, args)
     assert result.exit_code == 0 and not calls
     preview = json.loads(result.output)
@@ -151,7 +151,7 @@ def test_openai_preview_confirmation_and_offline_ingestion(
     }
     assert preview["origin"] == "https://api.openai.com" and preview["sends_source"] is False
     assert preview["estimated_max_cost_micro_usd"] == 768
-    monkeypatch.setenv(openai.TOKEN_ENV, "sk-test_project-restricted")
+    monkeypatch.setenv(openai.ENDPOINT.token_env, "sk-test_project-restricted")
     refused = runner.invoke(app, [*args, "--send", "--confirm-preview", "0" * 64])
     assert refused.exit_code == 3 and "current OpenAI preview digest" in refused.output
     assert not calls
@@ -184,7 +184,7 @@ def test_openai_preview_confirmation_and_offline_ingestion(
 @pytest.mark.parametrize(
     ("problem", "error"),
     [
-        ("budget", "estimated OpenAI reservation"),
+        ("budget", "estimated cloud reservation"),
         ("disabled", "allow_cloud_review"),
         ("ci", "disabled in CI"),
         ("partial", "incomplete response"),
@@ -200,8 +200,8 @@ def test_openai_preview_confirmation_and_offline_ingestion(
 def test_openai_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str, error: str
 ) -> None:
-    monkeypatch.setattr(openai, "in_ci_job", lambda: problem == "ci")
-    monkeypatch.setenv(openai.TOKEN_ENV, "sk-test_project-restricted")
+    monkeypatch.setattr(cloud, "in_ci_job", lambda: problem == "ci")
+    monkeypatch.setenv(openai.ENDPOINT.token_env, "sk-test_project-restricted")
     response = openai_response()
     if problem == "partial":
         response["status"] = "incomplete"
@@ -230,7 +230,7 @@ def test_openai_fails_closed(
         called = True
         return response
 
-    monkeypatch.setattr(openai, "exchange_json", exchange)
+    monkeypatch.setattr(cloud, "exchange_json", exchange)
     with pytest.raises(AdviceError, match=error):
         path, _, _ = setup_openai(
             tmp_path,
@@ -247,7 +247,7 @@ def test_openai_transport_deadline_includes_dns(monkeypatch: pytest.MonkeyPatch)
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
 
     def stalled(host: str, port: int, **_: Any) -> Any:
-        assert (host, port) == (openai.HOST, 443)
+        assert (host, port) == (openai.ENDPOINT.host, 443)
         started.set()
         try:
             release.wait(5)
@@ -261,9 +261,9 @@ def test_openai_transport_deadline_includes_dns(monkeypatch: pytest.MonkeyPatch)
     try:
         with pytest.raises(AdviceError, match="time budget"):
             transport.exchange_json(
-                http.client.HTTPConnection(openai.HOST, 443),
+                http.client.HTTPConnection(openai.ENDPOINT.host, 443),
                 "POST",
-                openai.PATH,
+                openai.ENDPOINT.path,
                 {},
                 before + 0.25,
                 label="OpenAI",
@@ -273,6 +273,94 @@ def test_openai_transport_deadline_includes_dns(monkeypatch: pytest.MonkeyPatch)
     finally:
         release.set()
         assert finished.wait(3)
+
+
+@pytest.mark.parametrize("problem", [None, "refusal", "tool_use", "usage", "too_long"])
+def test_anthropic_metadata_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str | None
+) -> None:
+    path, config, source = setup(
+        tmp_path,
+        provider="anthropic",
+        model=contract.ANTHROPIC_MODEL,
+        model_digest="",
+        allow_cloud_review=True,
+        max_cost_micro_usd=7000,
+    )
+    monkeypatch.setattr(cloud, "in_ci_job", lambda: False)
+    monkeypatch.setenv(openai.ENDPOINT.token_env, "sk-test_openai-key")
+    monkeypatch.delenv(anthropic.ENDPOINT.token_env, raising=False)
+    response: dict[str, Any] = {
+        "type": "message",
+        "role": "assistant",
+        "model": contract.ANTHROPIC_MODEL,
+        "stop_reason": "end_turn",
+        "content": [
+            {
+                "type": "text",
+                "text": json.dumps(
+                    {"suggestions": [{"ref": "r0", "advice": "Check the project's line length."}]}
+                ),
+            }
+        ],
+        "usage": {"input_tokens": 300, "output_tokens": 30, "service_tier": "standard"},
+    }
+    if problem == "refusal":
+        response["stop_reason"] = "refusal"
+    elif problem == "tool_use":
+        response["content"].append({"type": "tool_use"})
+    elif problem == "usage":
+        response["usage"]["cache_creation_input_tokens"] = 200
+    elif problem == "too_long":
+        response["content"][0]["text"] = json.dumps(
+            {"suggestions": [{"ref": "r0", "advice": "x" * (contract.ADVICE_MAX + 1)}]}
+        )
+    calls = []
+
+    def exchange(conn: Any, method: str, route: str, body: Any, deadline: float, **kw: Any) -> Any:
+        calls.append(body)
+        assert (conn.host, conn.port, method, route) == (
+            "api.anthropic.com",
+            443,
+            "POST",
+            "/v1/messages",
+        )
+        assert kw["extra_headers"] == {
+            "x-api-key": "sk-ant-test_project-restricted",
+            "anthropic-version": "2023-06-01",
+        }
+        assert kw["tls"].check_hostname
+        return response
+
+    monkeypatch.setattr(cloud, "exchange_json", exchange)
+    prepared = ollama.prepare(load_manifest(path), tmp_path)
+    preview = ollama.preview(prepared[0], prepared[3], prepared[4])
+    assert preview["origin"] == anthropic.ENDPOINT.origin
+    assert preview["estimated_max_cost_micro_usd"] == 6656
+    digest = preview["preview_digest"]
+    with pytest.raises(AdviceError, match="SARASEC_ANTHROPIC_API_KEY"):
+        ollama.generate(*prepared, confirmation=digest)
+    assert not calls
+    monkeypatch.setenv(anthropic.ENDPOINT.token_env, "sk-ant-test_project-restricted")
+    mismatched = openai.ENDPOINT.preview_digest(config, prepared[4])
+    with pytest.raises(AdviceError, match="current Anthropic preview digest"):
+        ollama.generate(*prepared, confirmation=mismatched)
+    assert not calls
+    if problem is not None:
+        with pytest.raises(AdviceError):
+            ollama.generate(*prepared, confirmation=digest)
+    else:
+        receipt = ollama.generate(*prepared, confirmation=digest)
+        assert receipt["provider"] == "anthropic" and receipt["model_digest"] is None
+        assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config)
+    (request,) = calls
+    assert request["max_tokens"] == 512 and request["service_tier"] == "standard_only"
+    assert request["stream"] is False and "tools" not in request
+    body = contract.canonical(request)
+    assert all(field not in body for field in ("maxItems", "minLength", "maxLength", "PRIVATE"))
+    assert request["messages"] == [
+        {"role": "user", "content": contract.canonical(preview["inputs"])}
+    ]
 
 
 class LocalAPI:

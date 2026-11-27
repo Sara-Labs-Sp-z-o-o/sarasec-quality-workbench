@@ -26,7 +26,7 @@ checks:
         repository: {type: string, max_length: 129, default: "", description: Expected source owner/repository.}
         source_report: {type: string, max_length: 256, default: "", description: Literal repository-relative run JSON artifact.}
         receipt: {type: string, max_length: 256, default: "", description: Literal repository-relative advice receipt.}
-        provider: {type: enum, choices: [ollama_local, openai], default: ollama_local, description: Provider used to acquire the offline receipt.}
+        provider: {type: enum, choices: [ollama_local, openai, anthropic], default: ollama_local, description: Provider used to acquire the offline receipt.}
         model: {type: string, max_length: 128, default: "", description: Exact model ID for the selected provider.}
         model_digest: {type: string, max_length: 64, default: "", description: Full 64-character digest from Ollama model metadata.}
         allowed_modules:
@@ -43,7 +43,7 @@ checks:
         max_input_tokens: {type: integer, minimum: 1024, maximum: 8192, default: 4096, description: Input byte reservation and accepted reported prompt-token ceiling.}
         max_output_tokens: {type: integer, minimum: 64, maximum: 1024, default: 512, description: Requested and accepted reported output-token ceiling.}
         max_total_tokens: {type: integer, minimum: 1088, maximum: 9216, default: 4608, description: Combined input and output reservation ceiling.}
-        max_cost_micro_usd: {type: integer, minimum: 0, maximum: 100000, default: 0, description: Estimated OpenAI request ceiling in millionths of one US dollar.}
+        max_cost_micro_usd: {type: integer, minimum: 0, maximum: 100000, default: 0, description: Estimated cloud request ceiling in millionths of one US dollar.}
         timeout_s: {type: integer, minimum: 1, maximum: 120, default: 60, description: Total request sequence time budget; connection operations also time out.}
         max_age_hours: {type: integer, minimum: 1, maximum: 168, default: 24, description: Maximum advice receipt age.}
     inputs: [ci_artifacts]
