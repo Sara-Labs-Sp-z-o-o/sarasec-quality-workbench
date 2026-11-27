@@ -200,12 +200,13 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
             await until(pilot, started.is_set, "triage write to start")
             assert save.disabled
             await pilot.press("escape")
-            assert app.screen is screen and screen.saving
+            assert screen.saving
+            assert app.screen is screen
         finally:
             release.set()
         history = screen.query_one("#triage-history", Static)
         await until(pilot, lambda: "[Quality Team]" in str(history.render()), "saved decision")
-        await until(pilot, lambda: not screen.saving, "triage write to finish")
+        await until(pilot, lambda: not save.disabled, "triage write to finish")
         assert "assigned" in str(history.render())
         await pilot.press("escape", "t")
         assert isinstance(app.screen, TriageScreen)
