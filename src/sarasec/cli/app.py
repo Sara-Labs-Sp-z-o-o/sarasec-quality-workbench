@@ -20,6 +20,7 @@ from sarasec.cli.sync import sync_app
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
+from sarasec.core.module_config import ModuleConfiguration
 from sarasec.core.modules import MODULES
 from sarasec.core.planner import Context, PlanError, build_plan
 from sarasec.core.runner import execute_plan
@@ -66,18 +67,22 @@ def _registry(store: Store) -> PluginRegistry:
         raise _fail(str(exc), exc.problems) from exc
 
 
-def _resolve(target: str | None, manifest: Path | None) -> LoadedManifest:
+def _resolve(
+    target: str | None,
+    manifest: Path | None,
+    context: Context = Context.LOCAL,
+    registry: PluginRegistry | None = None,
+) -> LoadedManifest:
     if (target is None) == (manifest is None):
         raise _fail("provide exactly one of --target or --manifest")
     try:
         if manifest is not None:
             return load_manifest(manifest)
         assert target is not None
-        record = Store().get_target(target)
-        if record is None:
-            raise _fail(f"unknown target {target!r}; register it with `sarasec targets add`")
-        return load_manifest(Path(record.manifest_path))
+        return ModuleConfiguration(Store(), target, registry, context).load().effective
     except ConfigError as exc:
+        raise _fail(str(exc), exc.problems) from exc
+    except RegistryError as exc:
         raise _fail(str(exc), exc.problems) from exc
     except StoreError as exc:
         raise _fail(str(exc)) from exc
@@ -175,9 +180,10 @@ def plan(
         raise _fail(
             "only --dry-run is supported in this version; scan execution is not implemented"
         )
-    loaded = _resolve(target, manifest)
     try:
-        result = build_plan(loaded.manifest, loaded.digest, profile, context, _registry(Store()))
+        registry = _registry(Store())
+        loaded = _resolve(target, manifest, context, registry)
+        result = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
     except (PlanError, StoreError) as exc:
         raise _fail(str(exc)) from exc
     if as_json:
@@ -244,11 +250,12 @@ def run(
     Exit codes: 0 passed, 1 policy blocked, 2 checks incomplete, 3 invalid configuration or
     setup, 130 cancelled.
     """
-    loaded = _resolve(target, manifest)
     if not repo.is_dir():
         raise _fail(f"--repo is not a directory: {repo}")
     try:
         store = Store()
+        registry = _registry(store)
+        loaded = _resolve(target, manifest, context, registry)
         base_report, base_source = _load_baseline(store, baseline)
         if base_report is not None:
             check_target(base_report, loaded.manifest.target.id, loaded.manifest.target.repository)
@@ -256,7 +263,6 @@ def run(
         line_map = _load_diff(diff)
         if line_map is not None:
             rename_map = {**line_map.renames, **rename_map}
-        registry = _registry(store)
         plan_ = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
         store.recover_interrupted()
         with ExitStack() as leases:

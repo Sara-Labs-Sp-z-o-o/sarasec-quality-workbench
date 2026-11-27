@@ -45,7 +45,7 @@ def test_plan_preview_shows_real_planner_restrictions(tmp_path: Path) -> None:
     assert "Read-only · no checks will run" in text
     assert text.index("OVERVIEW") < text.index("NETWORK") < text.index("CHECKS")
     assert text.index("INTEGRATIONS") < text.index("PLAN DETAILS")
-    assert "session-only module drafts are not included" in text
+    assert "including saved local revisions" in text
     assert "network-active" in text
     assert "execution.network" in text
     assert "denied" in text

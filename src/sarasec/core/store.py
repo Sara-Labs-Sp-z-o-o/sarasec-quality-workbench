@@ -92,6 +92,19 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX plugin_events_plugin ON plugin_events (plugin_id, id);
     """,
+    """
+    CREATE TABLE module_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        target_id TEXT NOT NULL REFERENCES targets (id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        manifest_path TEXT NOT NULL,
+        base_digest TEXT NOT NULL,
+        settings_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX module_revisions_target ON module_revisions
+        (target_id, repository, manifest_path, base_digest, id);
+    """,
 )
 
 
@@ -244,6 +257,22 @@ class RegisteredTarget:
     registered_at: str
 
 
+@dataclass(frozen=True)
+class ModuleRevision:
+    id: int
+    settings_json: str
+    created_at: str
+
+
+_MODULE_REVISIONS = """
+    SELECT r.id, r.settings_json, r.created_at
+    FROM module_revisions AS r JOIN targets AS t ON t.id = r.target_id
+        AND t.repository = r.repository AND t.manifest_path = r.manifest_path
+    WHERE r.target_id = ? AND r.repository = ? AND r.manifest_path = ? AND r.base_digest = ?
+    ORDER BY r.id DESC
+"""
+
+
 class Store:
     def __init__(self, home: Path | None = None) -> None:
         self.home = home or default_home()
@@ -295,6 +324,46 @@ class Store:
     def remove_target(self, target_id: str) -> bool:
         with closing(self._connect()) as conn:
             return conn.execute("DELETE FROM targets WHERE id = ?", (target_id,)).rowcount > 0
+
+    def module_revisions(
+        self, target: RegisteredTarget, base_digest: str, *, latest_only: bool = False
+    ) -> list[ModuleRevision]:
+        query = _MODULE_REVISIONS + (" LIMIT 1" if latest_only else "")
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                query, (target.id, target.repository, target.manifest_path, base_digest)
+            ).fetchall()
+        return [ModuleRevision(*row) for row in rows]
+
+    def append_module_revision(
+        self,
+        target: RegisteredTarget,
+        base_digest: str,
+        expected_revision: int | None,
+        settings_json: str,
+    ) -> ModuleRevision:
+        scope = (target.id, target.repository, target.manifest_path, base_digest)
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                if not conn.execute(
+                    "SELECT 1 FROM targets WHERE id = ? AND repository = ? AND manifest_path = ?",
+                    scope[:3],
+                ).fetchone():
+                    raise StoreError("Target registration changed. Reopen Modules.")
+                latest = conn.execute(_MODULE_REVISIONS + " LIMIT 1", scope).fetchone()
+                if (latest[0] if latest else None) != expected_revision:
+                    raise StoreError("Module settings changed in another session. Reopen Modules.")
+                timestamp = _utc_iso()
+                revision = conn.execute(
+                    "INSERT INTO module_revisions"
+                    " (target_id, repository, manifest_path, base_digest,"
+                    " settings_json, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                    (*scope, settings_json, timestamp),
+                ).fetchone()
+                assert revision is not None
+                return ModuleRevision(revision[0], settings_json, timestamp)
 
     # ---- plugins ----------------------------------------------------------
 

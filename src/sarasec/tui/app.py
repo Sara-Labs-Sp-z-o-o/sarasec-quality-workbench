@@ -12,6 +12,7 @@ from textual.widgets import Button, Footer, Header, Label, ListItem, ListView, S
 
 from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
 from sarasec.core.adapter import default_adapters
+from sarasec.core.module_config import ModuleConfiguration, ModuleConfigurationState
 from sarasec.core.planner import Context, Plan, PlanError, build_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
@@ -58,6 +59,14 @@ class HelpScreen(ModalScreen[None]):
                     ("M / P", "Modules / plan preview"),
                     ("R / H", "Run selected target / run history"),
                     ("Ctrl+Q", "Quit from any screen"),
+                ),
+            )
+            yield self._shortcuts(
+                "Modules",
+                (
+                    ("D / V", "Preview and validate draft changes"),
+                    ("Ctrl+S", "Save draft as a local revision"),
+                    ("R", "Restore an earlier revision or discard the draft"),
                 ),
             )
             yield self._shortcuts(
@@ -233,50 +242,61 @@ class WorkbenchApp(App[None]):
         self.query_one("#profile", Select).focus()
 
     def action_modules(self) -> None:
-        loaded = self._selected_manifest("modules")
-        if loaded is not None:
-            try:
-                registry = load_registry(self.store)
-            except (RegistryError, StoreError, OSError, sqlite3.Error) as exc:
-                self.query_one("#selection", Static).update(
-                    f"Cannot open modules: {safe_text(str(exc))}"
-                )
-                return
-            self.push_screen(ModulesScreen(loaded.manifest, registry))
+        selected = self._selected_configuration("modules")
+        if selected is not None:
+            state, registry, config = selected
+            local = (config, state) if config is not None and config.local else None
+            self.push_screen(ModulesScreen(state.effective.manifest, registry, local=local))
 
-    def _selected_manifest(self, destination: str) -> LoadedManifest | None:
+    def _selected_configuration(
+        self, destination: str
+    ) -> tuple[ModuleConfigurationState, PluginRegistry, ModuleConfiguration | None] | None:
         target = self.selected_target
         if target is None or target.error:
             self.query_one("#selection", Static).update("Select a valid target first.")
             return None
         try:
+            registry = load_registry(self.store)
+            if isinstance(self.target_source, RegistryTargetSource):
+                config = ModuleConfiguration(self.store, target.id, registry)
+                state = config.load(history=destination == "modules")
+                if (state.base.manifest.target.repository, state.base.path) != (
+                    target.repository,
+                    Path(target.manifest_path).resolve(),
+                ):
+                    raise ConfigError("Target registration changed. Restart the TUI to refresh.")
+                return state, registry, config
             loaded = load_manifest(Path(target.manifest_path))
             if (loaded.manifest.target.id, loaded.manifest.target.repository) != (
                 target.id,
                 target.repository,
             ):
                 raise ConfigError("Target identity changed; register this manifest again.")
-        except ConfigError as exc:
+        except (ConfigError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
+            verb = (
+                "prepare" if isinstance(exc, RegistryError) and destination != "modules" else "open"
+            )
             self.query_one("#selection", Static).update(
-                f"Cannot open {destination}: {safe_text(str(exc))}"
+                f"Cannot {verb} {destination}: {safe_text(str(exc))}"
             )
             return None
-        return loaded
+        return ModuleConfigurationState(loaded, loaded, []), registry, None
 
     def _selected_plan(
         self, destination: str
     ) -> tuple[LoadedManifest, PluginRegistry, Plan] | None:
-        loaded = self._selected_manifest(destination)
-        if loaded is None:
+        selected = self._selected_configuration(destination)
+        if selected is None:
             return None
+        state, registry, _ = selected
+        loaded = state.effective
         profile = self.query_one("#profile", Select).value
         if not isinstance(profile, str):
             self.query_one("#selection", Static).update("Select a profile first.")
             return None
         try:
-            registry = load_registry(self.store)
             plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
-        except (PlanError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
+        except PlanError as exc:
             self.query_one("#selection", Static).update(
                 f"Cannot prepare {destination}: {safe_text(str(exc))}"
             )
