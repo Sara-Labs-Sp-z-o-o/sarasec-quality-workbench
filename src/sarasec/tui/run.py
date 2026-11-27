@@ -198,7 +198,7 @@ class RunScreen(Screen[None]):
                         markup=False,
                     )
                     yield Static(
-                        "Uses the saved manifest and plan. Session-only edits are not included. "
+                        "Uses the effective configuration and plan. "
                         "Network-enabled checks are refused here.",
                         classes="section-help",
                         markup=False,
