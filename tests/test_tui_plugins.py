@@ -1,5 +1,7 @@
 """Plugin-backed module drafts use the shared registry and validation."""
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -76,7 +78,7 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
 
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
-    from sarasec.tui.modules import ModulesScreen
+    from sarasec.tui.modules import ModulesScreen, PluginSettingsScreen
     from sarasec.tui.plugin_fields import PluginFieldsScreen
 
     store = Store(tmp_path / "state")
@@ -88,11 +90,29 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
     )
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 30)) as pilot:
+
+        async def wait_for(condition: Callable[[], bool]) -> None:
+            async with asyncio.timeout(5):
+                while not condition():
+                    await pilot.pause(0.02)
+
         await pilot.press("down", "enter", "m")
+        await wait_for(
+            lambda: (
+                isinstance(app.screen, ModulesScreen)
+                and app.screen.is_mounted
+                and "quality.coverage" in app.screen.visible_keys
+            )
+        )
         modules = app.screen
         assert isinstance(modules, ModulesScreen)
         modules.query_one(DataTable).move_cursor(row=modules.visible_keys.index("quality.coverage"))
-        await pilot.press("enter", "ctrl+f")
+        await pilot.press("enter")
+        await wait_for(
+            lambda: isinstance(app.screen, PluginSettingsScreen) and app.screen.is_mounted
+        )
+        await pilot.press("ctrl+f")
+        await wait_for(lambda: isinstance(app.screen, PluginFieldsScreen) and app.screen.is_mounted)
         screen = app.screen
         assert isinstance(screen, PluginFieldsScreen)
         option = screen.query_one("#setting-min_line_percent", Input)
@@ -106,16 +126,17 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
         apply.focus()
         await pilot.press("enter")
         status = screen.query_one("#plugin-field-status", Static)
-        assert "outside [0, 100]" in str(status.render())
+        await wait_for(lambda: "outside [0, 100]" in str(status.render()))
         option.value = "80"
         override.value = False
-        await pilot.pause()
         inherited = screen.query_one("#default-min_line_percent", Static)
+        await wait_for(lambda: inherited.display)
         assert not option.display and inherited.display and "0" in str(inherited.render())
         override.value = True
-        await pilot.pause(0.25)
+        await wait_for(lambda: not apply.has_class("-active") and option.display)
+        apply.focus()
         await pilot.press("enter")
-        assert app.screen_stack[-1] is modules
+        await wait_for(lambda: app.screen is modules)
         config = modules.draft.manifest().plugin_checks["org.sarasec.quality/coverage"]
         assert config.settings == {"min_line_percent": 80}
 
