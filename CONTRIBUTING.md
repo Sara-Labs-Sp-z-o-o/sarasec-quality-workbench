@@ -23,7 +23,9 @@ Pull requests use the full CI suite by default. The `ci:targeted` label opts in 
 - The TUI lane accepts those docs paths, Python under `src/sarasec/tui/`, `examples/demo_tui_findings.py`, and the six explicit TUI test files listed in `.github/scripts/ci_lanes.py`. It runs Ruff and mypy once and runs the TUI and CLI smoke tests on Ubuntu and Windows with Python 3.12.
 - Other paths select full CI. CI uses the diff between the tested PR merge commit and its verified base parent, with moves counted as removal from the old path and addition to the new one. Unavailable or incomplete diffs select full CI.
 
-The `CI / required` result verifies the selected lane's job conclusions. Keep existing branch requirements until the pilot is measured and GitHub's branch rules require the aggregate job. Compare the elapsed time and summed job durations against the baseline in [#90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/90) before enabling targeted CI by default. Pytest reports the ten slowest tests in each suite.
+The `CI / required` result verifies the selected lane's job conclusions. Configure GitHub's branch rules to require the aggregate job before enabling targeted CI by default. Pytest reports the ten slowest tests in each suite.
+
+The [module editor pilot run](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/46034116565) passed the Linux and Windows TUI jobs and the aggregate check. Compared with the [full CI baseline in #90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/issues/90), elapsed time fell from 9m 43s to 2m 30s, and summed runner time fell from 36m 23s to 4m 55s before billing multipliers. Each figure comes from one representative run. Elapsed time spans the first job start to the last job finish and excludes the initial queue.
 
 Each targeted TUI test job has a 10-minute limit. The log names each test as it starts and asks pytest for a traceback after 90 seconds in one test. A timed-out job fails the aggregate check.
 
