@@ -11,6 +11,7 @@ from policy_support import finding, module, record
 from textual.containers import VerticalScroll
 from textual.widgets import Button, Input, ListView, Static
 
+from sarasec.baseline import LineMap
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Waiver
 from sarasec.core.store import Store
@@ -19,7 +20,7 @@ from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.models import RegistryTargetSource
-from sarasec.tui.waivers import WaiverProposalScreen
+from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 
 def app_with_target(tmp_path: Path) -> tuple[WorkbenchApp, Store]:
@@ -106,6 +107,11 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
         screen = app.screen
         save = screen.query_one("#waiver-save", Button)
         assert save.disabled
+        assert screen.focused is screen.query_one("#waiver-reason", Input)
+        await pilot.press("down")
+        assert screen.focused is screen.query_one("#waiver-approver", Input)
+        await pilot.press("up", "enter")
+        assert screen.focused is screen.query_one("#waiver-approver", Input)
         screen.query_one("#waiver-reason", Input).value = "Approved maintenance window requested."
         screen.query_one("#waiver-approver", Input).value = "Policy Team"
         destination = tmp_path / "proposal.yaml"
@@ -136,6 +142,25 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
         assert isinstance(app.screen, FindingScreen)
     assert path.read_bytes() == original
     assert store.get_run(run.run_id) == run
+
+
+def test_replaced_occurrence_cannot_propose_a_fingerprint_waiver(tmp_path: Path) -> None:
+    _, store = app_with_target(tmp_path)
+    target = store.get_target("demo-app")
+    assert target is not None
+    old = finding(line=3)
+    moved = finding(line=9)
+    baseline = record(
+        module(findings=(old,)), head="b" * 40, target=target.id, repository=target.repository
+    )
+    run = evaluate(
+        record(module(findings=(moved,)), target=target.id, repository=target.repository),
+        load_manifest(Path(target.manifest_path)).manifest,
+        baseline=baseline,
+        lines=LineMap(files={moved.path: ((3, 1, 3, 1),)}),
+    )
+    assert run.verdict is not None and len(run.verdict.blocking) == 1
+    assert not can_propose_waiver("quality.ruff", run.modules[0].findings[0], run)
 
 
 async def test_empty_and_interrupted_runs_are_not_reported_as_clean(tmp_path: Path) -> None:

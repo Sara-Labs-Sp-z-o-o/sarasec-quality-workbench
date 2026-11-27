@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import yaml
 from pydantic import ValidationError
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Static
 
@@ -18,8 +19,8 @@ from sarasec.config.schema import PLUGIN_CHECK_ID, Waiver
 from sarasec.core.modules import MODULES_BY_KEY
 from sarasec.core.text import safe_text
 from sarasec.findings.export import ExportError
-from sarasec.findings.models import Finding, RunRecord
-from sarasec.tui.export import write_text_export
+from sarasec.findings.models import BaselineRelation, Finding, RunRecord
+from sarasec.tui.export import ExportFormScroll, write_text_export
 
 DEFAULT_WAIVER_FILENAME = "sarasec-waiver-proposal.yaml"
 
@@ -32,13 +33,20 @@ def can_propose_waiver(module: str, finding: Finding, record: RunRecord) -> bool
         and any(
             (entry.module, entry.finding_id, entry.fingerprint)
             == (module, finding.finding_id, finding.fingerprint)
+            # Older verdicts lack a structured distinction between changed severity/count
+            # and replaced occurrences. A fingerprint waiver cannot cover replacements.
+            and entry.relation in {BaselineRelation.NEW, BaselineRelation.EXISTING}
             for entry in record.verdict.blocking
         )
     )
 
 
 class WaiverProposalScreen(Screen[None]):
-    BINDINGS = [Binding("escape", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("down", "next_field", show=False, priority=True),
+        Binding("up", "previous_field", show=False, priority=True),
+    ]
     AUTO_FOCUS = "#waiver-reason"
     CSS = """
     #waiver-content { height: 1fr; padding: 0 1; }
@@ -56,7 +64,7 @@ class WaiverProposalScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with VerticalScroll(id="waiver-content"):
+        with ExportFormScroll(id="waiver-content"):
             yield Static(
                 f"WAIVER PROPOSAL · {safe_text(self.module)} · {safe_text(self.finding.rule_id)}"
                 f" · {self.finding.occurrence_count} occurrence(s)",
@@ -90,8 +98,9 @@ class WaiverProposalScreen(Screen[None]):
             expires = date.fromisoformat(expiry)
         except ValueError as exc:
             raise ValueError("Enter an expiry in YYYY-MM-DD format.") from exc
+        scope = sha256(f"{self.module}:{self.finding.fingerprint}".encode()).hexdigest()
         waiver = Waiver(
-            id=f"waiver-{self.finding.fingerprint[:16]}",
+            id=f"waiver-{scope[:24]}",
             module=self.module,
             fingerprint=self.finding.fingerprint,
             occurrences=self.finding.occurrence_count,
@@ -113,6 +122,16 @@ class WaiverProposalScreen(Screen[None]):
         self.query_one("#waiver-save", Button).disabled = True
         self.query_one("#waiver-yaml", Static).update("")
         self.query_one("#waiver-status", Static).update("Preview the updated proposal.")
+
+    def action_next_field(self) -> None:
+        self.focus_next()
+
+    def action_previous_field(self) -> None:
+        self.focus_previous()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.focus_next()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         status = self.query_one("#waiver-status", Static)
