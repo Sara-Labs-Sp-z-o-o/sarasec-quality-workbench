@@ -105,7 +105,7 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert results.query("#policy-context")
         heading = results.query_one("#findings-heading", Static)
         assert "A · Advisory results (2)" in str(heading.render()) and heading.region.height == 1
-        normal_modules = str(results.query_one("#results-modules", Static).render())
+        normal_modules = render_text(results.query_one("#results-modules", Static).content)
         assert "quality.ruff" in normal_modules and "signals.posthog" not in normal_modules
         await pilot.press("a")
         advisories = app.screen
