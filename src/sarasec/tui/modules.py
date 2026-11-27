@@ -17,7 +17,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, DataTable, Footer, Header, Input, Select, Static
 
-from sarasec.config.loader import ConfigError
+from sarasec.config.loader import ConfigError, LoadedManifest
 from sarasec.config.schema import Manifest
 from sarasec.core.module_config import (
     ModuleConfiguration,
@@ -26,7 +26,7 @@ from sarasec.core.module_config import (
 )
 from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
 from sarasec.core.planner import effective_module
-from sarasec.core.store import StoreError
+from sarasec.core.store import ModuleRevision, StoreError
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
@@ -628,7 +628,7 @@ class ModulesScreen(Screen[None]):
                 self.draft.validate()
             else:
                 config, state = self.local
-                config.prepare(state.base, self.draft.manifest())
+                config.prepare(state, self.draft.manifest())
         except (ConfigError, ValidationError, ValueError) as exc:
             self._show_error("Invalid", exc)
         else:
@@ -687,37 +687,36 @@ class ModulesScreen(Screen[None]):
     def action_save(self) -> None:
         if self.local is None:
             return
-        if self.draft.diff():
-            self._save_revision(self.draft.manifest())
-        else:
+        if not self.draft.diff():
             self.query_one("#module-status", Static).update("There are no draft changes.")
+            return
+        config, state = self.local
+        try:
+            effective, revision = config.save(state, self.draft.manifest())
+        except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
+            self._show_error("Save failed", exc)
+            return
+        self._use_revision(effective, revision)
 
     def _after_restore(self, revision_id: int | None) -> None:
         if self.local is None or revision_id is None:
             return
         config, state = self.local
-        revision = next((r for r in state.revisions[1:] if r.id == revision_id), None)
         try:
-            restored = config.effective(state.base, revision)
-        except ConfigError as exc:
+            effective, revision = config.restore(state, revision_id if revision_id != 0 else None)
+        except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
             self._show_error("Restore failed", exc)
             return
-        self._save_revision(restored.manifest)
+        self._use_revision(effective, revision)
 
     def _show_error(self, label: str, exc: Exception) -> None:
         problems = exc.problems if isinstance(exc, ConfigError) else ()
         message = safe_text(" | ".join((str(exc), *problems)))
         self.query_one("#module-status", Static).update(f"{label}: {message}")
 
-    def _save_revision(self, manifest: Manifest) -> None:
+    def _use_revision(self, effective: LoadedManifest, revision: ModuleRevision) -> None:
         assert self.local is not None
         config, state = self.local
-        latest = state.revisions[0].id if state.revisions else None
-        try:
-            effective, revision = config.save(state.base, latest, manifest)
-        except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
-            self._show_error("Save failed", exc)
-            return
         self.local = (
             config,
             ModuleConfigurationState(state.base, effective, [revision, *state.revisions]),
