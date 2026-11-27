@@ -354,6 +354,8 @@ def generate(
         raise AdviceError("model content is not structured advice JSON") from None
     for item in advice:
         item["advice"] = safe_text(redact(item["advice"], contract.ADVICE_MAX))
+    if excerpts:
+        diff_context.reject_echoes(advice, excerpts)
     receipt = {
         "schema_version": 1,
         "kind": "model_suggestion",
@@ -373,5 +375,6 @@ def generate(
     }
     if excerpts:
         receipt["diff_context_sha256"] = contract.digest(contract.canonical(excerpts).encode())
+        receipt["diff_policy_sha256"] = contract.diff_policy_digest(config)
     contract.validate_receipt(receipt, source, contract.digest(raw), config)
     return receipt

@@ -472,6 +472,34 @@ def test_review_patch_rejects_unselected_paths(path: str) -> None:
         )
 
 
+@pytest.mark.parametrize("separator", ["\r", "\x0b", "\u2028"])
+def test_review_patch_keeps_git_line_boundaries(separator: str) -> None:
+    patch = PATCH.replace('old text")\n', f'old text"){separator}+removed line\n')
+    excerpts = diff_context.excerpts(
+        patch.encode(),
+        [{"path": "src/PRIVATE_PATH.py", "module": "quality.ruff", "ref": "r0"}],
+        ["src/PRIVATE_PATH.py"],
+    )
+    assert "removed line" not in excerpts[0]["added_lines"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        PATCH + "+out of range\n",
+        PATCH.replace("100644", "120000"),
+        PATCH.replace("100644", "160000"),
+    ],
+)
+def test_review_patch_refuses_invalid_hunks_and_object_modes(patch: str) -> None:
+    with pytest.raises(AdviceError, match="complete unified hunks of regular files"):
+        diff_context.excerpts(
+            patch.encode(),
+            [{"path": "src/PRIVATE_PATH.py", "module": "quality.ruff", "ref": "r0"}],
+            ["src/PRIVATE_PATH.py"],
+        )
+
+
 def test_review_patch_requires_current_local_confirmation(tmp_path: Path) -> None:
     patch = tmp_path / "review.patch"
     patch.write_text(PATCH)
@@ -513,6 +541,19 @@ def test_review_patch_requires_current_local_confirmation(tmp_path: Path) -> Non
             contract.validate_receipt(
                 receipt, source, receipt["source_sha256"], {**config, "allow_diff_context": False}
             )
+        with pytest.raises(AdviceError, match="configured patch scope"):
+            contract.validate_receipt(
+                receipt,
+                source,
+                receipt["source_sha256"],
+                {**config, "diff_paths": ["src/other.py"]},
+            )
+        api.result["message"]["content"] = json.dumps(
+            {"suggestions": [{"ref": "r0", "advice": 'print("new text")'}]}
+        )
+        refused = runner.invoke(app, send)
+        assert refused.exit_code == 3 and "model advice quotes" in refused.output
+        assert "new text" not in refused.output
 
 
 @pytest.mark.parametrize("allowed", [False, True])
