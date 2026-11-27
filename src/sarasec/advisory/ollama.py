@@ -1,23 +1,23 @@
-"""Explicit, metadata-only advice from an operator-approved local Ollama service."""
+"""Prepare bounded advisory input and generate provider-bound offline receipts."""
 
 from __future__ import annotations
 
 import http.client
 import json
 import stat
-import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sarasec.advisory import contract
+from sarasec.advisory import contract, openai
 from sarasec.advisory.contract import AdviceError
+from sarasec.advisory.transport import MAX_BYTES as MAX_BYTES
+from sarasec.advisory.transport import exchange_json, parse_json
 from sarasec.baseline.load import BaselineError, check_target, verified
 from sarasec.bundle import BUNDLE_DIR
 from sarasec.config.loader import LoadedManifest
 from sarasec.core.netgrant import ci_network_restriction
-from sarasec.core.response_deadline import response_deadline
 from sarasec.core.text import safe_text
 from sarasec.findings.models import RunRecord
 from sarasec.findings.redaction import redact
@@ -25,7 +25,6 @@ from sarasec.plugins.config import effective_check_config
 from sarasec.plugins.descriptor import load_descriptor
 
 OWNER = "org.sarasec.security/llm_review"
-MAX_BYTES = 1024 * 1024
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
 # Only host-owned labels cross the model boundary. Scanner/plugin rule IDs are
 # arbitrary strings: neither redaction nor a path/identifier regex makes them safe.
@@ -141,22 +140,26 @@ def prepare(
             }
         },
     }
-    request = {
-        "model": config["model"],
-        "stream": False,
-        "think": False,
-        "keep_alive": 0,
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": contract.canonical({"diagnostics": inputs})},
-        ],
-        "format": schema,
-        "options": {
-            "temperature": 0,
-            "num_ctx": config["max_input_tokens"] + config["max_output_tokens"],
-            "num_predict": config["max_output_tokens"],
-        },
-    }
+    messages = [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": contract.canonical({"diagnostics": inputs})},
+    ]
+    if config["provider"] == contract.OPENAI_PROVIDER:
+        request = openai.request(config, messages, schema)
+    else:
+        request = {
+            "model": config["model"],
+            "stream": False,
+            "think": False,
+            "keep_alive": 0,
+            "messages": messages,
+            "format": schema,
+            "options": {
+                "temperature": 0,
+                "num_ctx": config["max_input_tokens"] + config["max_output_tokens"],
+                "num_predict": config["max_output_tokens"],
+            },
+        }
     # Conservative byte reservation includes the full request envelope/schema, not just
     # visible user text. Actual token accounting is still daemon-reported, not attested.
     if len(contract.canonical(request).encode()) > config["max_input_tokens"]:
@@ -167,90 +170,42 @@ def prepare(
 def preview(
     config: dict[str, Any], selected: list[dict[str, Any]], request: dict[str, Any]
 ) -> dict[str, Any]:
-    return {
+    is_cloud = config["provider"] == contract.OPENAI_PROVIDER
+    result = {
         "kind": "advice_preview",
-        "provider": "ollama_local",
+        "provider": config["provider"],
         "model": config["model"],
-        "model_digest": config["model_digest"],
-        "origin": f"http://127.0.0.1:{config['port']}",
-        "requests": ["GET /api/tags", "POST /api/show", "POST /api/chat", "GET /api/tags"],
-        "limits": {key: config[key] for key in contract.LIMITS},
-        "inputs": json.loads(request["messages"][1]["content"]),
+        "limits": contract.limits(config),
+        "inputs": json.loads(request["input" if is_cloud else "messages"][1]["content"]),
         "selected_findings": len(selected),
         "sends_source": False,
-        "allow_local_review": config["allow_local_review"],
         "retain_advice": config["retain_advice"],
     }
+    if is_cloud:
+        result.update(
+            origin=f"https://{openai.HOST}",
+            requests=[f"POST {openai.PATH}"],
+            allow_cloud_review=config["allow_cloud_review"],
+            preview_digest=openai.preview_digest(config, request),
+            estimated_max_cost_micro_usd=contract.openai_cost(
+                config["max_input_tokens"], config["max_output_tokens"]
+            ),
+        )
+    else:
+        result.update(
+            model_digest=config["model_digest"],
+            origin=f"http://127.0.0.1:{config['port']}",
+            requests=["GET /api/tags", "POST /api/show", "POST /api/chat", "GET /api/tags"],
+            allow_local_review=config["allow_local_review"],
+        )
+    return result
 
 
 def exchange(
     port: int, method: str, path: str, body: dict[str, Any] | None, deadline: float
 ) -> dict[str, Any]:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise AdviceError("local advice request sequence exceeded its time budget")
-    payload = contract.canonical(body).encode() if body is not None else None
-    if payload is not None and len(payload) > 16 * 1024:
-        raise AdviceError("local advice request exceeds 16 KiB")
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=remaining)
-    response: http.client.HTTPResponse | None = None
-    expired = threading.Event()
-    try:
-        conn.request(
-            method,
-            path,
-            body=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "Accept-Encoding": "identity",
-            },
-        )
-        sock = conn.sock
-        if sock is None:
-            raise AdviceError("local advice connection has no response socket")
-        with response_deadline(sock, deadline, expired):
-            response = conn.getresponse()
-            if response.status != 200:
-                raise AdviceError(
-                    f"local Ollama returned HTTP {response.status}; no receipt emitted"
-                )
-            if response.getheader("Content-Encoding", "identity").lower() != "identity":
-                raise AdviceError("local Ollama returned an unsupported content encoding")
-            length = response.getheader("Content-Length")
-            if length is not None and (
-                len(length) > 8 or not length.isascii() or not length.isdecimal()
-            ):
-                raise AdviceError("invalid local Ollama content length")
-            expected = int(length) if length is not None else None
-            if expected is not None and expected > MAX_BYTES:
-                raise AdviceError("local Ollama response exceeds 1 MiB")
-            data = bytearray()
-            while not response.isclosed():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise AdviceError("local advice request sequence exceeded its time budget")
-                sock.settimeout(remaining)
-                chunk = response.read1(min(65536, MAX_BYTES + 1 - len(data)))
-                if expired.is_set() or time.monotonic() >= deadline:
-                    raise AdviceError("local advice request sequence exceeded its time budget")
-                if not chunk:
-                    break
-                data.extend(chunk)
-                if len(data) > MAX_BYTES:
-                    raise AdviceError("local Ollama response exceeds 1 MiB")
-            if expected is not None and len(data) != expected:
-                raise AdviceError("local Ollama response was truncated")
-        value = json.loads(data)
-        if not isinstance(value, dict):
-            raise AdviceError("local Ollama response must be a JSON object")
-        return value
-    except (OSError, http.client.HTTPException, ValueError, RecursionError):
-        raise AdviceError("local Ollama request failed; no receipt emitted") from None
-    finally:
-        if response is not None:
-            response.close()
-        conn.close()
+    conn = http.client.HTTPConnection("127.0.0.1", port)
+    return exchange_json(conn, method, path, body, deadline, label="local Ollama")
 
 
 def local_model(value: dict[str, Any]) -> None:
@@ -274,13 +229,7 @@ def check_tags(value: dict[str, Any], config: dict[str, Any]) -> None:
         raise AdviceError("selected model has no reported local weights")
 
 
-def generate(
-    config: dict[str, Any],
-    source: dict[str, Any],
-    raw: bytes,
-    selected: list[dict[str, Any]],
-    request: dict[str, Any],
-) -> dict[str, Any]:
+def _local_result(config: dict[str, Any], request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if restriction := ci_network_restriction():
         raise AdviceError(f"local model requests are disabled: {restriction}")
     if not config["allow_local_review"]:
@@ -313,31 +262,48 @@ def generate(
     content = message.get("content")
     if not isinstance(content, str) or len(content) > 32768:
         raise AdviceError("local model content is invalid or too large")
+    check_tags(call("GET", "/api/tags"), config)
+    return content, {
+        "input_tokens": result.get("prompt_eval_count"),
+        "output_tokens": result.get("eval_count"),
+    }
+
+
+def generate(
+    config: dict[str, Any],
+    source: dict[str, Any],
+    raw: bytes,
+    selected: list[dict[str, Any]],
+    request: dict[str, Any],
+    *,
+    confirmation: str | None = None,
+) -> dict[str, Any]:
+    provider = config["provider"]
+    if provider == contract.OPENAI_PROVIDER:
+        content, usage = openai.fetch(config, request, confirmation)
+    else:
+        content, usage = _local_result(config, request)
     try:
-        advice = contract.suggestions(json.loads(content), selected)
+        advice = contract.suggestions(parse_json(content), selected)
     except (ValueError, RecursionError):
         raise AdviceError("model content is not structured advice JSON") from None
     for item in advice:
         item["advice"] = safe_text(redact(item["advice"], contract.ADVICE_MAX))
-    check_tags(call("GET", "/api/tags"), config)
     receipt = {
         "schema_version": 1,
         "kind": "model_suggestion",
-        "provider": "ollama_local",
+        "provider": provider,
         "target_id": source["target_id"],
         "repository": source["repository"],
         "model": config["model"],
-        "model_digest": config["model_digest"],
+        "model_digest": config["model_digest"] if provider == contract.LOCAL_PROVIDER else None,
         "source_sha256": contract.digest(raw),
         "source_run": source["run_id"],
         "source_report_digest": source["report_digest"],
         "created_at": datetime.now(UTC).isoformat(),
         "scope": selected,
-        "limits": {key: config[key] for key in contract.LIMITS},
-        "usage": {
-            "input_tokens": result.get("prompt_eval_count"),
-            "output_tokens": result.get("eval_count"),
-        },
+        "limits": contract.limits(config),
+        "usage": usage,
         "suggestions": advice,
     }
     contract.validate_receipt(receipt, source, contract.digest(raw), config)

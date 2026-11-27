@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import json
 import os
+import socket
+import ssl
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -21,7 +25,7 @@ from bundle_support import manifest, module_of, run_key
 from policy_support import finding, module, record, sealed
 from typer.testing import CliRunner
 
-from sarasec.advisory import contract, ollama
+from sarasec.advisory import contract, ollama, openai, transport
 from sarasec.advisory.contract import AdviceError
 from sarasec.bundle import BUNDLE_DIR
 from sarasec.cli.app import app
@@ -65,6 +69,210 @@ def setup(root: Path, **overrides: Any) -> tuple[Path, dict[str, Any], dict[str,
     path.write_text(yaml.safe_dump(body))
     actual = ollama.settings(load_manifest(path))
     return path, actual, source
+
+
+def setup_openai(root: Path, **overrides: Any) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    return setup(
+        root,
+        **{
+            "provider": "openai",
+            "model": contract.OPENAI_MODEL,
+            "model_digest": "",
+            "allow_local_review": False,
+            "allow_cloud_review": True,
+            "max_cost_micro_usd": 800,
+            **overrides,
+        },
+    )
+
+
+def openai_response() -> dict[str, Any]:
+    return {
+        "model": contract.OPENAI_MODEL,
+        "status": "completed",
+        "service_tier": "default",
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": json.dumps(
+                            {"suggestions": [{"ref": "r0", "advice": "Verify the line length."}]}
+                        ),
+                        "annotations": [],
+                    }
+                ],
+            }
+        ],
+        "usage": {"input_tokens": 300, "output_tokens": 30, "total_tokens": 330},
+    }
+
+
+def test_openai_preview_confirmation_and_offline_ingestion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, config, source = setup_openai(tmp_path)
+    monkeypatch.setattr(openai, "in_ci_job", lambda: False)
+    monkeypatch.delenv(openai.TOKEN_ENV, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://unused.invalid:8000")
+    args = ["assist", "review", "--manifest", str(path), "--repo", str(tmp_path)]
+    calls = []
+
+    def exchange(conn: Any, method: str, route: str, body: Any, deadline: float, **kw: Any) -> Any:
+        calls.append(body)
+        assert conn.host == "api.openai.com" and conn.port == 443
+        assert kw["tls"].check_hostname and kw["tls"].verify_mode == ssl.CERT_REQUIRED
+        assert (method, route, kw["token"]) == (
+            "POST",
+            "/v1/responses",
+            "sk-test_project-restricted",
+        )
+        response = openai_response()
+        response["output"][0]["phase"] = "final_answer"
+        response["output"].insert(
+            0,
+            {
+                **response["output"][0],
+                "phase": "commentary",
+                "content": [{"type": "output_text", "text": "PRIVATE_COMMENTARY"}],
+            },
+        )
+        return response
+
+    monkeypatch.setattr(openai, "exchange_json", exchange)
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0 and not calls
+    preview = json.loads(result.output)
+    assert preview["inputs"] == {
+        "diagnostics": [{"ref": "r0", "diagnostic_kind": "line_length", "severity": "medium"}]
+    }
+    assert preview["origin"] == "https://api.openai.com" and preview["sends_source"] is False
+    assert preview["estimated_max_cost_micro_usd"] == 768
+    monkeypatch.setenv(openai.TOKEN_ENV, "sk-test_project-restricted")
+    refused = runner.invoke(app, [*args, "--send", "--confirm-preview", "0" * 64])
+    assert refused.exit_code == 3 and "current OpenAI preview digest" in refused.output
+    assert not calls
+    result = runner.invoke(app, [*args, "--send", "--confirm-preview", preview["preview_digest"]])
+    assert result.exit_code == 0, result.output
+    (request,) = calls
+    assert request["tools"] == [] and request["store"] is False and request["stream"] is False
+    assert request["max_output_tokens"] == 512
+    assert request["input"][1]["content"] == contract.canonical(preview["inputs"])
+    serialized = json.dumps(request)
+    assert all(
+        private not in serialized
+        for private in ("PRIVATE", "t1", "o/r", source["modules"][0]["findings"][0]["fingerprint"])
+    )
+    receipt = json.loads(result.output)
+    assert "PRIVATE_COMMENTARY" not in result.output
+    assert receipt["provider"] == "openai" and receipt["model_digest"] is None
+    (tmp_path / "advice.json").write_text(json.dumps(receipt))
+    monkeypatch.chdir(tmp_path)
+    ingested = llm_review_check.run(config)
+    assert ingested.analyzed == 1
+    (item,) = ingested.findings
+    assert item["category"] == "model_suggestion" and item["path"] == "src/PRIVATE_PATH.py"
+    with pytest.raises(AdviceError, match="provider"):
+        contract.validate_receipt(
+            {**receipt, "provider": "ollama_local"}, source, receipt["source_sha256"], config
+        )
+
+
+@pytest.mark.parametrize(
+    ("problem", "error"),
+    [
+        ("budget", "estimated OpenAI reservation"),
+        ("disabled", "allow_cloud_review"),
+        ("ci", "disabled in CI"),
+        ("partial", "incomplete response"),
+        ("wrong_model", "different model"),
+        ("refusal", "unsupported output"),
+        ("tool_call", "unsupported output"),
+        ("multiple_answers", "one final answer"),
+        ("unknown_ref", "unknown or duplicate"),
+        ("duplicate_field", "structured advice JSON"),
+        ("usage", "configured reservation"),
+    ],
+)
+def test_openai_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str, error: str
+) -> None:
+    monkeypatch.setattr(openai, "in_ci_job", lambda: problem == "ci")
+    monkeypatch.setenv(openai.TOKEN_ENV, "sk-test_project-restricted")
+    response = openai_response()
+    if problem == "partial":
+        response["status"] = "incomplete"
+    elif problem == "wrong_model":
+        response["model"] = "unapproved"
+    elif problem == "refusal":
+        response["output"][0]["content"][0]["type"] = "refusal"
+    elif problem == "tool_call":
+        response["output"][0]["phase"] = "final_answer"
+        response["output"].append({"type": "function_call"})
+    elif problem == "multiple_answers":
+        response["output"][0]["phase"] = "final_answer"
+        response["output"].append(response["output"][0])
+    elif problem == "unknown_ref":
+        response["output"][0]["content"][0]["text"] = json.dumps(
+            {"suggestions": [{"ref": "r99", "advice": "Verify the line length."}]}
+        )
+    elif problem == "duplicate_field":
+        response["output"][0]["content"][0]["text"] = '{"suggestions": [], "suggestions": []}'
+    elif problem == "usage":
+        response["usage"] = {"input_tokens": 4097, "output_tokens": 30, "total_tokens": 4127}
+    called = False
+
+    def exchange(*_: Any, **__: Any) -> Any:
+        nonlocal called
+        called = True
+        return response
+
+    monkeypatch.setattr(openai, "exchange_json", exchange)
+    with pytest.raises(AdviceError, match=error):
+        path, _, _ = setup_openai(
+            tmp_path,
+            allow_cloud_review=problem != "disabled",
+            max_cost_micro_usd=767 if problem == "budget" else 800,
+        )
+        prepared = ollama.prepare(load_manifest(path), tmp_path)
+        receipt_preview = ollama.preview(prepared[0], prepared[3], prepared[4])
+        ollama.generate(*prepared, confirmation=receipt_preview["preview_digest"])
+    assert called == (problem not in {"budget", "disabled", "ci"})
+
+
+def test_openai_transport_deadline_includes_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def stalled(host: str, port: int, **_: Any) -> Any:
+        assert (host, port) == (openai.HOST, 443)
+        started.set()
+        try:
+            release.wait(5)
+            raise TimeoutError
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    context = ssl.create_default_context()
+    before = time.monotonic()
+    try:
+        with pytest.raises(AdviceError, match="time budget"):
+            transport.exchange_json(
+                http.client.HTTPConnection(openai.HOST, 443),
+                "POST",
+                openai.PATH,
+                {},
+                before + 0.25,
+                label="OpenAI",
+                tls=context,
+            )
+        assert started.is_set() and time.monotonic() - before < 3
+    finally:
+        release.set()
+        assert finished.wait(3)
 
 
 class LocalAPI:

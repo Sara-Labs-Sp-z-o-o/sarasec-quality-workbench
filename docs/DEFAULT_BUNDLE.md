@@ -528,13 +528,15 @@ The generated fixture is explicitly synthetic, makes no network request and need
 
 ![Actual TUI detail of a synthetic advisory PostHog observation](assets/screenshots/08-posthog-signal.png)
 
-## Local model advice (E-BPR10 second part)
+<a id="local-model-advice-e-bpr10-second-part"></a>
+
+## Model advice (E-BPR10 second part)
 
 `org.sarasec.security/llm_review` takes over `assist.llm_review`. It is **off by default**, allows only `off/advisory`, and reads an advice receipt **offline**. It cannot call a model, modify files, waive a finding or initiate a fix. Findings are informational, low-confidence, unverified `model_suggestion` evidence with declared source-report ranges and model/source provenance. Advice is optional context for human review; it does not establish correctness or compliance. Deterministic checks in the same profile retain their policy authority. An advice-only profile's successful completion does not mean the source report's gates passed.
 
 ### Preview, then explicitly send metadata
 
-`sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from an approved local daemon and print a receipt. Neither command writes files; the operator chooses whether to redirect stdout. Error diagnostics contain no raw provider text or rejected configuration values.
+`sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from the selected provider and print a receipt. The OpenAI provider also requires the current preview digest. The operator can redirect stdout to retain the receipt. Error diagnostics omit raw provider text and rejected configuration values.
 
 The request contains only opaque handles, fixed host-owned diagnostic kinds and severity. The host maps exact Ruff `E501`, `F401` and `F821` IDs in `quality.ruff` to `line_length`, `unused_import` and `undefined_name`; every other rule becomes `unspecified`. Raw scanner/plugin rule IDs are arbitrary metadata and stay local, even when they look like ordinary identifiers. The preview shows the same safe inputs as the request. **Source, diffs, paths, spans, raw rule IDs, finding messages/evidence, project identity and fingerprints are not sent.** Local receipts retain source anchors for offline validation. Repository/provider text is untrusted data; the fixed system prompt grants no authority and no tools. Model output must be structured JSON with at most one short (320-character) printable suggestion per known handle. Unknown handles, extra keys/actions, tool calls, partial generations, missing/invalid usage and oversized responses are errors. Recognized secret/email patterns are redacted before a receipt reaches stdout. Redaction is heuristic, not a proof that arbitrary model text is safe.
 
@@ -567,11 +569,19 @@ The source artifact must be an intact, sealed SaraSec run for the manifest targe
 
 ### Local provider boundary
 
-The only provider in this version is **`ollama_local`**, through literal `127.0.0.1` and the configured port. Proxy variables, remote hosts, credentials, redirects, retries, model downloads and cloud APIs are unsupported. Start an owned Ollama daemon with **`OLLAMA_NO_CLOUD=1`** (or its documented local-only configuration), as described in [Ollama's FAQ](https://docs.ollama.com/faq). The project flag confirms operator approval; it cannot inspect or change a separately managed daemon's settings.
+The default provider, **`ollama_local`**, connects to literal `127.0.0.1` and the configured port. Start an owned Ollama daemon with **`OLLAMA_NO_CLOUD=1`** (or its documented local-only configuration). The project flag records operator approval. Configure the daemon itself as described in [Ollama's FAQ](https://docs.ollama.com/faq).
 
 The four bounded requests are [GET `/api/tags`](https://docs.ollama.com/api/tags), [POST `/api/show`](https://docs.ollama.com/api-reference/show-model-details), [POST `/api/chat`](https://docs.ollama.com/api/chat), then GET `/api/tags` again. The selected model must have the exact expected metadata digest, positive local weight size, GGUF format and text-completion capability. Advertised `remote_host`/`remote_model` fields and `:cloud` models are refused before diagnostic submission; the model metadata is checked again afterwards. These checks trust the local service's metadata and do not attest its actual execution location or prove the weights remained unchanged during inference. Keep its cloud features disabled and do not substitute a forwarding gateway.
 
 Generation is refused in PR jobs and detected CI with unconfirmed context, using the same shared CI guard as other network operations. The response size is at most 1 MiB per request, with a common time budget and the shared socket read-deadline watchdog. Socket operations have timeouts; setup/request transmission have no separate hard wall-clock cancellation guarantee. The chat is non-streaming, has no tools, requests thinking off and `keep_alive: 0`. Raw responses and thinking text are not cached or stored by SaraSec. This integration is protocol-tested with a synthetic daemon; actual model quality and GPU/runtime behavior are not covered by those fixtures.
+
+### OpenAI provider boundary
+
+Set `provider: openai`, `model: gpt-6-luna`, `allow_cloud_review: true`, and an explicit `max_cost_micro_usd` in the same check settings. Omit `model_digest`. The adapter checks the exact returned model ID. The default 4,096 input and 512 output token reservations estimate a maximum of 768 microdollars per request at standard rates with input cache-write pricing included. The estimate uses an embedded rate and the provider controls final billing. [OpenAI model and pricing](https://developers.openai.com/api/docs/models/gpt-6-luna)
+
+Run the same preview command and review `inputs`, `origin`, `requests`, and the estimated cost. Set the project API key through `SARASEC_OPENAI_API_KEY`. Repeat the command with **`--send --confirm-preview <preview_digest>`** using the digest from that preview. The digest covers the destination, request body and limits. Cloud advice is available only outside CI.
+
+The adapter sends one HTTPS `POST /v1/responses` to `api.openai.com` with the fixed diagnostic fields above, a structured output schema, standard service tier and an output-token limit. It requests `store: false` and omits tools, source and diffs. DNS, TCP, TLS and the response share the same deadline. Only the structured final answer enters the receipt. Provider controls still govern abuse-monitoring retention and prompt caching. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create), [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data), [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ### Retention and offline ingestion
 
