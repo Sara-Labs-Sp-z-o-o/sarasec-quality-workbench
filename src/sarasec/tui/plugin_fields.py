@@ -18,6 +18,7 @@ from sarasec.plugins.descriptor import (
     EnumOption,
     IntegerOption,
     StringListOption,
+    has_control_chars,
 )
 from sarasec.plugins.registry import RegisteredCheck
 from sarasec.tui.export import ExportFormScroll
@@ -42,7 +43,9 @@ def _field(
             disabled=disabled,
             id=field_id,
         )
-    text = "" if value is None else safe_text(str(value))
+    text = "" if value is None else str(value)
+    if has_control_chars(text):
+        text = safe_text(text)
     if isinstance(option, IntegerOption):
         return Input(
             value=text,
@@ -102,12 +105,21 @@ class PluginFieldsScreen(ModalScreen[dict[str, object] | None]):
                     yield Static(safe_text(option.description), markup=False)
                 if not required:
                     yield Checkbox("Override default", value=override, id=f"override-{name}")
-                yield _field(
+                    inherited = Static(
+                        f"Default · {json.dumps(option.default, ensure_ascii=True)}",
+                        id=f"default-{name}",
+                        markup=False,
+                    )
+                    inherited.display = not override
+                    yield inherited
+                field = _field(
                     option,
                     self.settings.get(name, option.default),
                     disabled=not override,
                     field_id=f"setting-{name}",
                 )
+                field.display = override
+                yield field
             yield Button("Apply to draft", id="apply-fields")
             yield Static(id="plugin-field-status", markup=False)
         yield Footer()
@@ -127,7 +139,10 @@ class PluginFieldsScreen(ModalScreen[dict[str, object] | None]):
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         name = (event.checkbox.id or "").removeprefix("override-")
-        self.query_one(f"#setting-{name}").disabled = not event.value
+        field = self.query_one(f"#setting-{name}")
+        field.disabled = not event.value
+        field.display = event.value
+        self.query_one(f"#default-{name}").display = not event.value
 
     def _draft(self) -> dict[str, object]:
         draft = dict(self.settings)
@@ -148,7 +163,16 @@ class PluginFieldsScreen(ModalScreen[dict[str, object] | None]):
                 if not field.value:
                     raise ValueError(f"{name} requires a list such as []")
                 draft[name] = json.loads(field.value)
-            elif field.value or option.default is not None or name in draft:
+            else:
+                original = self.settings.get(name)
+                # Existing control-bearing strings must still fail shared validation if left
+                # untouched. The terminal renders the escaped value so it cannot run controls.
+                if (
+                    isinstance(original, str)
+                    and has_control_chars(original)
+                    and field.value == safe_text(original)
+                ):
+                    continue
                 draft[name] = field.value
         return draft
 
