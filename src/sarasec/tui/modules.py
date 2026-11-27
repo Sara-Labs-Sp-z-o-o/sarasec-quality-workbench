@@ -20,6 +20,7 @@ from textual.widgets import Button, DataTable, Footer, Header, Input, Select, St
 from sarasec.config.loader import ConfigError, LoadedManifest
 from sarasec.config.schema import Manifest
 from sarasec.core.module_config import (
+    GateChange,
     ModuleConfiguration,
     ModuleConfigurationState,
     validate_module_configuration,
@@ -30,6 +31,7 @@ from sarasec.core.store import ModuleRevision, StoreError
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
+from sarasec.tui.export import ExportFormScroll
 
 
 class ModuleDraft:
@@ -281,7 +283,11 @@ class RevisionScreen(ModalScreen[int | None]):
 
     def compose(self) -> ComposeResult:
         options = [
-            (f"Revision {revision.id} · {revision.created_at}", revision.id)
+            (
+                f"Revision {revision.id} · {revision.created_at}"
+                + (f" · {safe_text(revision.policy_owner)}" if revision.policy_owner else ""),
+                revision.id,
+            )
             for revision in self.choices.values()
         ]
         options.append(("Repository manifest", 0))
@@ -316,6 +322,71 @@ class RevisionScreen(ModalScreen[int | None]):
         value = self.query_one("#revision-choice", Select).value
         if event.button.id == "restore-revision" and isinstance(value, int):
             self.dismiss(value)
+
+
+class GateConfirmationScreen(ModalScreen[str | None]):
+    AUTO_FOCUS = "#gate-policy-owner"
+    BINDINGS = [
+        Binding("escape", "dismiss", "Cancel"),
+        Binding("up", "move_focus", show=False, priority=True),
+        Binding("down", "move_focus", show=False, priority=True),
+    ]
+    CSS = """
+    GateConfirmationScreen { align: center middle; }
+    #gate-confirmation { width: 90%; height: auto; max-height: 90%;
+                         padding: 1 2; border: solid $accent; background: $surface; }
+    #gate-confirmation Static { height: auto; }
+    """
+
+    def __init__(self, changes: tuple[GateChange, ...], baseline_ref: str) -> None:
+        super().__init__()
+        self.changes = changes
+        self.baseline_ref = baseline_ref
+
+    def compose(self) -> ComposeResult:
+        lines = [
+            "Confirm new local gates",
+            f"Configured baseline ref: {safe_text(self.baseline_ref)}",
+        ]
+        for change in self.changes:
+            profiles = ", ".join(change.profiles) or "outside the configured profiles"
+            lines.append(
+                f"{change.key} · {profiles} · severity ≥ {change.threshold.min_severity.value}"
+                f" · confidence ≥ {change.threshold.min_confidence.value}"
+            )
+        lines.extend(
+            (
+                "",
+                "Eligible findings can block local runs. "
+                "Missing baseline or coverage can make a run incomplete.",
+                "CI uses the repository manifest. Record the policy owner before saving.",
+            )
+        )
+        with ExportFormScroll(id="gate-confirmation"):
+            yield Static("\n".join(lines), markup=False)
+            yield Input(
+                placeholder="Policy owner",
+                max_length=100,
+                restrict=r"[^\x00-\x1f\x7f-\x9f]*",
+                id="gate-policy-owner",
+            )
+            yield Button("Confirm gates", id="confirm-gates", disabled=True)
+        yield Footer()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        owner = event.value.strip()
+        self.query_one("#confirm-gates", Button).disabled = not (owner and owner.isprintable())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if not (button := self.query_one("#confirm-gates", Button)).disabled:
+            button.focus()
+
+    def action_move_focus(self) -> None:
+        self.focus_next()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "confirm-gates":
+            self.dismiss(self.query_one("#gate-policy-owner", Input).value.strip())
 
 
 class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
@@ -691,23 +762,60 @@ class ModulesScreen(Screen[None]):
             self.query_one("#module-status", Static).update("There are no draft changes.")
             return
         config, state = self.local
-        try:
-            effective, revision = config.save(state, self.draft.manifest())
-        except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
-            self._show_error("Save failed", exc)
-            return
-        self._use_revision(effective, revision)
+        draft = self.draft.manifest()
+        self._confirm_gates(
+            draft, lambda owner: config.save(state, draft, policy_owner=owner), "Save failed"
+        )
 
     def _after_restore(self, revision_id: int | None) -> None:
         if self.local is None or revision_id is None:
             return
         config, state = self.local
+        revision = next((r for r in state.revisions[1:] if r.id == revision_id), None)
+        if revision_id != 0 and revision is None:
+            return
         try:
-            effective, revision = config.restore(state, revision_id if revision_id != 0 else None)
-        except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
+            draft = config.effective(state.base, revision).manifest
+        except ConfigError as exc:
             self._show_error("Restore failed", exc)
             return
-        self._use_revision(effective, revision)
+        self._confirm_gates(
+            draft,
+            lambda owner: config.restore(
+                state, revision.id if revision else None, policy_owner=owner
+            ),
+            "Restore failed",
+        )
+
+    def _confirm_gates(
+        self,
+        draft: Manifest,
+        write: Callable[[str | None], tuple[LoadedManifest, ModuleRevision]],
+        error: str,
+    ) -> None:
+        assert self.local is not None
+        config, state = self.local
+        try:
+            changes = config.gate_changes(state, draft)
+        except ConfigError as exc:
+            self._show_error(error, exc)
+            return
+
+        def commit(owner: str | None) -> None:
+            try:
+                effective, revision = write(owner)
+            except (ConfigError, StoreError, OSError, sqlite3.Error) as exc:
+                self._show_error(error, exc)
+            else:
+                self._use_revision(effective, revision)
+
+        if changes:
+            self.app.push_screen(
+                GateConfirmationScreen(changes, draft.target.baseline_ref),
+                lambda owner: commit(owner) if owner is not None else None,
+            )
+        else:
+            commit(None)
 
     def _show_error(self, label: str, exc: Exception) -> None:
         problems = exc.problems if isinstance(exc, ConfigError) else ()
