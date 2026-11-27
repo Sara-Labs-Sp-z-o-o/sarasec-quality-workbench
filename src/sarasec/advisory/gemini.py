@@ -1,4 +1,4 @@
-"""Source-free advice through the Gemini Developer API."""
+"""Explicit advice through the Gemini Developer API."""
 
 from __future__ import annotations
 

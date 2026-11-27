@@ -1,4 +1,4 @@
-"""Source-free advice through the Anthropic Messages API."""
+"""Explicit advice through the Anthropic Messages API."""
 
 from __future__ import annotations
 

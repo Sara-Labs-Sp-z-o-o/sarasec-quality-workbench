@@ -25,7 +25,16 @@ from bundle_support import manifest, module_of, run_key
 from policy_support import finding, module, record, sealed
 from typer.testing import CliRunner
 
-from sarasec.advisory import anthropic, cloud, contract, gemini, ollama, openai, transport
+from sarasec.advisory import (
+    anthropic,
+    cloud,
+    contract,
+    diff_context,
+    gemini,
+    ollama,
+    openai,
+    transport,
+)
 from sarasec.advisory.contract import AdviceError
 from sarasec.bundle import BUNDLE_DIR
 from sarasec.cli.app import app
@@ -38,6 +47,21 @@ DIGEST = "a" * 64
 NOW = datetime.now(UTC)
 OWNER = "org.sarasec.security/llm_review"
 runner = CliRunner()
+PATCH = (
+    "diff --git a/src/PRIVATE_PATH.py b/src/PRIVATE_PATH.py\n"
+    "index a00abcd..b00abcd 100644\n"
+    "--- a/src/PRIVATE_PATH.py\n"
+    "+++ b/src/PRIVATE_PATH.py\n"
+    "@@ -1 +1,2 @@\n"
+    '-print("old text")\n'
+    '+api_token = "private-demo-value"\n'
+    '+print("new text")\n'
+)
+DIFF_SETTINGS: dict[str, Any] = {
+    "allow_diff_context": True,
+    "diff_context": "review.patch",
+    "diff_paths": ["src/PRIVATE_PATH.py"],
+}
 
 
 def setup(root: Path, **overrides: Any) -> tuple[Path, dict[str, Any], dict[str, Any]]:
@@ -436,6 +460,125 @@ def test_gemini_metadata_review(
     assert "PRIVATE" not in json.dumps(body) and "tools" not in body
     assert body["contents"][0]["parts"] == [{"text": contract.canonical(preview["inputs"])}]
     assert body["generationConfig"]["maxOutputTokens"] == 512
+
+
+@pytest.mark.parametrize("path", ["src/other.py", "src/../src/PRIVATE_PATH.py"])
+def test_review_patch_rejects_unselected_paths(path: str) -> None:
+    with pytest.raises(AdviceError, match="selected quality findings"):
+        diff_context.excerpts(
+            PATCH.replace("src/PRIVATE_PATH.py", path).encode(),
+            [{"path": "src/PRIVATE_PATH.py", "module": "quality.ruff", "ref": "r0"}],
+            ["src/PRIVATE_PATH.py"],
+        )
+
+
+@pytest.mark.parametrize("separator", ["\r", "\x0b", "\u2028"])
+def test_review_patch_keeps_git_line_boundaries(separator: str) -> None:
+    patch = PATCH.replace('old text")\n', f'old text"){separator}+removed line\n')
+    excerpts = diff_context.excerpts(
+        patch.encode(),
+        [{"path": "src/PRIVATE_PATH.py", "module": "quality.ruff", "ref": "r0"}],
+        ["src/PRIVATE_PATH.py"],
+    )
+    assert "removed line" not in excerpts[0]["added_lines"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        PATCH + "+out of range\n",
+        PATCH.replace("100644", "120000"),
+        PATCH.replace("100644", "160000"),
+    ],
+)
+def test_review_patch_refuses_invalid_hunks_and_object_modes(patch: str) -> None:
+    with pytest.raises(AdviceError, match="complete unified hunks of regular files"):
+        diff_context.excerpts(
+            patch.encode(),
+            [{"path": "src/PRIVATE_PATH.py", "module": "quality.ruff", "ref": "r0"}],
+            ["src/PRIVATE_PATH.py"],
+        )
+
+
+def test_review_patch_requires_current_local_confirmation(tmp_path: Path) -> None:
+    patch = tmp_path / "review.patch"
+    patch.write_text(PATCH)
+    with local_api() as api:
+        path, config, source = setup(tmp_path, port=api.port, **DIFF_SETTINGS)
+        args = ["assist", "review", "--manifest", str(path), "--repo", str(tmp_path)]
+        default = json.loads(runner.invoke(app, args).output)
+        assert not default["sends_source"] and "diff_context" not in default["inputs"]
+        args.append("--include-diff")
+        checked = runner.invoke(app, args)
+        assert checked.exit_code == 0, checked.output
+        preview = json.loads(checked.output)
+        assert preview["sends_source"]
+        excerpt = preview["inputs"]["diff_context"]
+        assert excerpt == [
+            {"refs": ["r0"], "added_lines": 'api_token = [REDACTED]\nprint("new text")'}
+        ]
+        assert (
+            "private-demo-value" not in checked.output
+            and "src/PRIVATE_PATH.py" not in checked.output
+        )
+        send = [*args, "--send", "--confirm-preview", preview["preview_digest"]]
+        patch.write_text(PATCH.replace("new text", "changed since preview"))
+        stale = runner.invoke(app, send)
+        assert stale.exit_code == 3 and "current review patch preview digest" in stale.output
+        assert not api.calls
+        patch.write_text(PATCH)
+        captured = runner.invoke(app, send)
+        assert captured.exit_code == 0, captured.output
+        payload = json.loads(api.calls[2][2]["messages"][1]["content"])
+        assert payload == preview["inputs"]
+        receipt = json.loads(captured.output)
+        assert receipt["diff_context_sha256"] == contract.digest(
+            contract.canonical(excerpt).encode()
+        )
+        assert "new text" not in captured.output and "private-demo-value" not in captured.output
+        assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config)
+        with pytest.raises(AdviceError, match="not enabled"):
+            contract.validate_receipt(
+                receipt, source, receipt["source_sha256"], {**config, "allow_diff_context": False}
+            )
+        with pytest.raises(AdviceError, match="configured patch scope"):
+            contract.validate_receipt(
+                receipt,
+                source,
+                receipt["source_sha256"],
+                {**config, "diff_paths": ["src/other.py"]},
+            )
+        api.result["message"]["content"] = json.dumps(
+            {"suggestions": [{"ref": "r0", "advice": 'print("new text")'}]}
+        )
+        refused = runner.invoke(app, send)
+        assert refused.exit_code == 3 and "model advice quotes" in refused.output
+        assert "new text" not in refused.output
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_review_patch_requires_separate_cloud_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allowed: bool
+) -> None:
+    path, _, _ = setup_openai(tmp_path, allow_cloud_diff_context=allowed, **DIFF_SETTINGS)
+    (tmp_path / "review.patch").write_text(PATCH)
+    monkeypatch.setattr(cloud, "in_ci_job", lambda: False)
+    monkeypatch.setenv(openai.ENDPOINT.token_env, "sk-test_project-restricted")
+
+    def exchange(*_: Any, **__: Any) -> Any:
+        assert allowed
+        return openai_response()
+
+    monkeypatch.setattr(cloud, "exchange_json", exchange)
+    loaded = load_manifest(path)
+    if not allowed:
+        with pytest.raises(AdviceError, match="approved diff context for cloud"):
+            ollama.prepare(loaded, tmp_path, include_diff=True)
+        return
+    prepared = ollama.prepare(loaded, tmp_path, include_diff=True)
+    preview = ollama.preview(prepared[0], prepared[3], prepared[4])
+    assert preview["sends_source"]
+    assert ollama.generate(*prepared, confirmation=preview["preview_digest"])["diff_context_sha256"]
 
 
 class LocalAPI:

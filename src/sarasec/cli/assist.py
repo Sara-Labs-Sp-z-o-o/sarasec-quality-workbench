@@ -1,4 +1,4 @@
-"""Explicit preview and generation of source-free model advice receipts."""
+"""Explicit preview and generation of model advice receipts."""
 
 from pathlib import Path
 from typing import Annotated
@@ -25,16 +25,21 @@ def review(
     ] = False,
     confirm_preview: Annotated[
         str | None,
-        typer.Option(help="Current preview digest required to send metadata to a cloud provider."),
+        typer.Option(help="Current preview digest required for cloud requests and review patches."),
     ] = None,
+    include_diff: Annotated[
+        bool, typer.Option("--include-diff", help="Include the separately approved review patch.")
+    ] = False,
 ) -> None:
     """Preview by default; --send emits an unverified advice receipt on stdout.
 
-    No source, paths, source ranges, messages or evidence enter the model request. No
-    downloads, tools or fixes. Ingestion requires retention opt-in.
+    Diagnostic metadata is the default. A review patch requires separate project permission
+    and confirmation of the exact preview. Ingestion requires retention opt-in.
     """
     try:
-        config, source, raw, selected, request = ollama.prepare(load_manifest(manifest), repo)
+        config, source, raw, selected, request = ollama.prepare(
+            load_manifest(manifest), repo, include_diff=include_diff
+        )
         result = (
             ollama.generate(config, source, raw, selected, request, confirmation=confirm_preview)
             if send

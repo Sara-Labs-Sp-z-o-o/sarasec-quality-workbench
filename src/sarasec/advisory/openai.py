@@ -1,4 +1,4 @@
-"""Explicit source-free advice through the OpenAI Responses API."""
+"""Explicit advice through the OpenAI Responses API."""
 
 from __future__ import annotations
 

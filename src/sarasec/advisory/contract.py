@@ -42,6 +42,7 @@ FIELDS = {
     "limits",
 }
 LIMITS = ("max_findings", "max_input_tokens", "max_output_tokens", "max_total_tokens", "timeout_s")
+DIFF_FIELDS = {"diff_context_sha256", "diff_policy_sha256"}
 
 
 class AdviceError(Exception):
@@ -124,6 +125,29 @@ def limits(config: dict[str, Any]) -> dict[str, Any]:
     if config.get("provider") in CLOUD_MODELS:
         values["max_cost_micro_usd"] = config["max_cost_micro_usd"]
     return values
+
+
+def diff_policy(config: dict[str, Any]) -> None:
+    if not config.get("allow_diff_context"):
+        raise AdviceError("this project has not enabled diff context")
+    if config.get("provider") in CLOUD_MODELS and not config.get("allow_cloud_diff_context"):
+        raise AdviceError("this project has not approved diff context for cloud advice")
+    if not config.get("diff_context") or not config.get("diff_paths"):
+        raise AdviceError("select a review patch and the exact diff_paths allowed for review")
+    patch = path(config["diff_context"])
+    if patch in (config["source_report"], config["receipt"]):
+        raise AdviceError("diff_context must be separate from the report and receipt")
+
+
+def diff_policy_digest(config: dict[str, Any]) -> str:
+    return digest(
+        canonical(
+            {
+                "artifact": config["diff_context"],
+                "paths": sorted(config["diff_paths"]),
+            }
+        ).encode()
+    )
 
 
 def scope(source: Any, config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -232,8 +256,15 @@ def validate_receipt(
 ) -> list[dict[str, str]]:
     policy(config)
     selected = scope(source, config)
-    if not isinstance(receipt, dict) or set(receipt) != FIELDS:
+    if not isinstance(receipt, dict) or set(receipt) not in (FIELDS, FIELDS | DIFF_FIELDS):
         raise AdviceError("invalid advice receipt fields")
+    if "diff_context_sha256" in receipt:
+        diff_policy(config)
+        if receipt["diff_policy_sha256"] != diff_policy_digest(config):
+            raise AdviceError("diff context no longer matches the configured patch scope")
+        digest_value = receipt["diff_context_sha256"]
+        if not isinstance(digest_value, str) or HEX.fullmatch(digest_value) is None:
+            raise AdviceError("invalid diff context digest")
     if type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1:
         raise AdviceError("unsupported advice receipt version")
     provider = config.get("provider", LOCAL_PROVIDER)
