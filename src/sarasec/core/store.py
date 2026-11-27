@@ -105,6 +105,7 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX module_revisions_target ON module_revisions
         (target_id, repository, manifest_path, base_digest, id);
     """,
+    "ALTER TABLE module_revisions ADD COLUMN policy_owner TEXT;",
 )
 
 
@@ -262,10 +263,11 @@ class ModuleRevision:
     id: int
     settings_json: str
     created_at: str
+    policy_owner: str | None = None
 
 
 _MODULE_REVISIONS = """
-    SELECT r.id, r.settings_json, r.created_at
+    SELECT r.id, r.settings_json, r.created_at, r.policy_owner
     FROM module_revisions AS r JOIN targets AS t ON t.id = r.target_id
         AND t.repository = r.repository AND t.manifest_path = r.manifest_path
     WHERE r.target_id = ? AND r.repository = ? AND r.manifest_path = ? AND r.base_digest = ?
@@ -341,6 +343,8 @@ class Store:
         base_digest: str,
         expected_revision: int | None,
         settings_json: str,
+        *,
+        policy_owner: str | None = None,
     ) -> ModuleRevision:
         scope = (target.id, target.repository, target.manifest_path, base_digest)
         with closing(self._connect()) as conn:
@@ -358,12 +362,12 @@ class Store:
                 revision = conn.execute(
                     "INSERT INTO module_revisions"
                     " (target_id, repository, manifest_path, base_digest,"
-                    " settings_json, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-                    (*scope, settings_json, timestamp),
+                    " settings_json, created_at, policy_owner)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (*scope, settings_json, timestamp, policy_owner),
                 ).fetchone()
                 assert revision is not None
-                return ModuleRevision(revision[0], settings_json, timestamp)
+                return ModuleRevision(revision[0], settings_json, timestamp, policy_owner)
 
     # ---- plugins ----------------------------------------------------------
 
