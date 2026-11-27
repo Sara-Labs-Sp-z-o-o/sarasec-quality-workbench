@@ -17,6 +17,7 @@ from textual.events import Resize
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
+from sarasec.core.modules import Mode
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
@@ -721,6 +722,7 @@ class ResultsScreen(Screen[None]):
         Binding("slash", "search_findings", "Search"),
         Binding("e", "export_run", "Export"),
         Binding("s", "preview_coordinator", "Coordinator preview"),
+        Binding("a", "show_advisories", "Advisories"),
         Binding("c", "clear_search", "Clear search"),
         Binding("left_square_bracket", "previous_page", "Previous page"),
         Binding("right_square_bracket", "next_page", "Next page"),
@@ -736,10 +738,18 @@ class ResultsScreen(Screen[None]):
     #findings-list ListItem { padding: 0; }
     """
 
-    def __init__(self, record: RunRecord) -> None:
+    def __init__(self, record: RunRecord, *, advisory: bool = False) -> None:
         super().__init__()
         self.record = record
-        self.all_findings = [(m.key, f) for m in record.modules for f in m.findings]
+        self.advisory = advisory
+        self.advisory_modules = tuple(m for m in record.modules if m.mode == Mode.ADVISORY)
+        self.modules = (
+            self.advisory_modules
+            if advisory
+            else tuple(m for m in record.modules if m.mode != Mode.ADVISORY)
+        )
+        self.findings_label = "ADVISORY FINDINGS" if advisory else "FINDINGS"
+        self.all_findings = [(m.key, f) for m in self.modules for f in m.findings]
         self.finding_count = len(self.all_findings)
         self.matches = self.all_findings[:]
         self.findings: list[tuple[str, Finding]] = []
@@ -753,7 +763,7 @@ class ResultsScreen(Screen[None]):
             with VerticalScroll(id="results-context"):
                 yield from self._compose_context()
             with Vertical(id="findings-pane"):
-                yield Static("FINDINGS", id="findings-heading", markup=False)
+                yield Static(self.findings_label, id="findings-heading", markup=False)
                 yield Input(
                     placeholder="Search findings · Enter applies · empty clears",
                     id="findings-search",
@@ -763,6 +773,14 @@ class ResultsScreen(Screen[None]):
         yield Footer()
 
     def _compose_context(self) -> ComposeResult:
+        if self.advisory:
+            heading = Text("ADVISORY RESULTS  ", style="bold cyan")
+            heading.append(clean(self.record.target_id) + "\n", style="bold")
+            heading.append(f"Run: {clean(self.record.run_id)}\n")
+            heading.append("Model suggestions and runtime observations for human review.")
+            yield Static(heading, id="results-summary", markup=False)
+            yield Static(render_modules(self.modules), id="results-modules", markup=False)
+            return
         verdict = self.record.verdict
         policy = (
             f"{clean(verdict.status.value)} (exit {verdict.exit_code})"
@@ -783,8 +801,9 @@ class ResultsScreen(Screen[None]):
         summary.append(
             policy, style="yellow" if verdict is None else status_style(verdict.status.value)
         )
+        count_label = "Check findings" if self.advisory_modules else "Findings"
         summary.append(
-            f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
+            f"\nStarted: {clean(self.record.started_at)}  |  {count_label}: {self.finding_count}\n"
         )
         checkout = self.record.checkout
         if checkout is not None:
@@ -820,7 +839,7 @@ class ResultsScreen(Screen[None]):
                 for reason in verdict.incomplete:
                     details.append(f"  • {clean(reason)}\n")
             yield Static(details, id="policy-context", markup=False)
-        yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
+        yield Static(render_modules(self.modules), id="results-modules", markup=False)
 
     async def on_mount(self) -> None:
         self.query_one("#findings-search", Input).display = False
@@ -833,16 +852,28 @@ class ResultsScreen(Screen[None]):
         self.findings = self.matches[start : start + self.page_size]
         heading = self.query_one("#findings-heading", Static)
         if not self.all_findings:
-            heading.update("No findings recorded. Check module statuses and coverage above.")
+            message = (
+                "No advisory findings recorded. Check advisory module coverage above."
+                if self.advisory
+                else "No findings recorded for the quality and security checks."
+                if self.advisory_modules
+                else "No findings recorded. Check module statuses and coverage above."
+            )
         elif not self.matches:
-            heading.update("No findings match the search. Press / to change it or C to clear it.")
+            message = "No findings match the search. Press / to change it or C to clear it."
         else:
             last = start + len(self.findings)
             suffix = f" · search: {clean(self.search_query)}" if self.search_query else ""
-            heading.update(
-                f"FINDINGS · {start + 1}–{last} of {len(self.matches)}"
+            message = (
+                f"{self.findings_label} · {start + 1}–{last} of {len(self.matches)}"
                 f" (total: {self.finding_count}){suffix}"
             )
+        if not self.advisory and self.advisory_modules:
+            count = sum(len(module.findings) for module in self.advisory_modules)
+            message = f"A · Advisory results ({count})  |  {message}"
+            heading.update(Text(message, no_wrap=True, overflow="ellipsis"))
+        else:
+            heading.update(message)
         listing.display = bool(self.findings)
         items: list[ListItem] = []
         columns = self.query_one("#findings-columns", Static)
@@ -888,6 +919,10 @@ class ResultsScreen(Screen[None]):
             return bool(self.findings) and not editing
         if action == "export_run":
             return not editing
+        if action == "show_advisories":
+            return bool(self.advisory_modules) and not self.advisory and not editing
+        if action == "preview_coordinator":
+            return not self.advisory and not editing
         if action == "search_findings":
             return bool(self.all_findings) and not editing
         if action == "clear_search":
@@ -903,6 +938,9 @@ class ResultsScreen(Screen[None]):
 
     def action_preview_coordinator(self) -> None:
         self.app.push_screen(CoordinatorPreviewScreen(self.record))
+
+    def action_show_advisories(self) -> None:
+        self.app.push_screen(ResultsScreen(self.record, advisory=True))
 
     def action_search_findings(self) -> None:
         search = self.query_one("#findings-search", Input)
@@ -965,7 +1003,9 @@ class ResultsScreen(Screen[None]):
     def _open_finding(self, index: int | None) -> None:
         if index is not None and index < len(self.findings):
             module, finding = self.findings[index]
-            self.app.push_screen(FindingScreen(module, finding, self.record))
+            self.app.push_screen(
+                FindingScreen(module, finding, self.record, advisory=self.advisory)
+            )
 
     def action_back(self) -> None:
         search = self.query_one("#findings-search", Input)
@@ -993,19 +1033,23 @@ class FindingScreen(Screen[None]):
     #finding-detail { height: auto; }
     """
 
-    def __init__(self, module: str, finding: Finding, record: RunRecord) -> None:
+    def __init__(
+        self, module: str, finding: Finding, record: RunRecord, *, advisory: bool = False
+    ) -> None:
         super().__init__()
         self.module = module
         self.finding = finding
         self.record = record
-        self.waiver_eligible = can_propose_waiver(module, finding, record)
+        self.advisory = advisory
+        self.waiver_eligible = not advisory and can_propose_waiver(module, finding, record)
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="finding-content"):
-            yield Static(
-                render_finding(self.module, self.finding), id="finding-detail", markup=False
-            )
+            detail = render_finding(self.module, self.finding)
+            if self.advisory:
+                detail = Text("ADVISORY · HUMAN REVIEW\n\n", style="bold cyan").append_text(detail)
+            yield Static(detail, id="finding-detail", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
