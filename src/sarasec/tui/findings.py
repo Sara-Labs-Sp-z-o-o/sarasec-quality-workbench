@@ -732,6 +732,7 @@ class ResultsScreen(Screen[None]):
     #results-context { height: auto; max-height: 35%; }
     #findings-pane { height: 1fr; }
     #results-summary, #policy-context, #results-modules, #findings-heading { height: auto; }
+    #advisory-link { height: auto; }
     #findings-list { height: 1fr; min-height: 5; }
     #findings-search { height: 3; }
     #findings-columns { height: auto; }
@@ -743,13 +744,13 @@ class ResultsScreen(Screen[None]):
         self.record = record
         self.advisory = advisory
         self.advisory_modules = tuple(m for m in record.modules if m.mode == Mode.ADVISORY)
-        modules = (
+        self.modules = (
             self.advisory_modules
             if advisory
             else tuple(m for m in record.modules if m.mode != Mode.ADVISORY)
         )
         self.findings_label = "ADVISORY FINDINGS" if advisory else "FINDINGS"
-        self.all_findings = [(m.key, f) for m in modules for f in m.findings]
+        self.all_findings = [(m.key, f) for m in self.modules for f in m.findings]
         self.finding_count = len(self.all_findings)
         self.matches = self.all_findings[:]
         self.findings: list[tuple[str, Finding]] = []
@@ -763,6 +764,9 @@ class ResultsScreen(Screen[None]):
             with VerticalScroll(id="results-context"):
                 yield from self._compose_context()
             with Vertical(id="findings-pane"):
+                if not self.advisory and self.advisory_modules:
+                    count = sum(len(module.findings) for module in self.advisory_modules)
+                    yield Static(f"A · Advisory results ({count} findings)", id="advisory-link")
                 yield Static(self.findings_label, id="findings-heading", markup=False)
                 yield Input(
                     placeholder="Search findings · Enter applies · empty clears",
@@ -779,7 +783,7 @@ class ResultsScreen(Screen[None]):
             heading.append(f"Run: {clean(self.record.run_id)}\n")
             heading.append("Model suggestions and runtime observations for human review.")
             yield Static(heading, id="results-summary", markup=False)
-            yield Static(render_modules(self.advisory_modules), id="results-modules", markup=False)
+            yield Static(render_modules(self.modules), id="results-modules", markup=False)
             return
         verdict = self.record.verdict
         policy = (
@@ -801,8 +805,9 @@ class ResultsScreen(Screen[None]):
         summary.append(
             policy, style="yellow" if verdict is None else status_style(verdict.status.value)
         )
+        count_label = "Check findings" if self.advisory_modules else "Findings"
         summary.append(
-            f"\nStarted: {clean(self.record.started_at)}  |  Findings: {self.finding_count}\n"
+            f"\nStarted: {clean(self.record.started_at)}  |  {count_label}: {self.finding_count}\n"
         )
         checkout = self.record.checkout
         if checkout is not None:
@@ -838,7 +843,7 @@ class ResultsScreen(Screen[None]):
                 for reason in verdict.incomplete:
                     details.append(f"  • {clean(reason)}\n")
             yield Static(details, id="policy-context", markup=False)
-        yield Static(render_modules(self.record.modules), id="results-modules", markup=False)
+        yield Static(render_modules(self.modules), id="results-modules", markup=False)
 
     async def on_mount(self) -> None:
         self.query_one("#findings-search", Input).display = False

@@ -92,12 +92,21 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         ),
         target="demo-app",
     )
+    registered = store.get_target("demo-app")
+    assert registered is not None
+    run = evaluate(run, load_manifest(Path(registered.manifest_path)).manifest)
     store.save_run(run)
-    async with app.run_test(size=(100, 30)) as pilot:
+    async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("down", "enter", "h", "enter")
         results = app.screen
         assert isinstance(results, ResultsScreen)
         assert [finding.rule_id for _, finding in results.findings] == ["LINT"]
+        assert results.query("#policy-context")
+        assert "A · Advisory results (2 findings)" in str(
+            results.query_one("#advisory-link", Static).render()
+        )
+        normal_modules = str(results.query_one("#results-modules", Static).render())
+        assert "quality.ruff" in normal_modules and "signals.posthog" not in normal_modules
         await pilot.press("a")
         advisories = app.screen
         assert isinstance(advisories, ResultsScreen) and advisories.advisory
