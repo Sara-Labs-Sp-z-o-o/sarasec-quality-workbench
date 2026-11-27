@@ -17,13 +17,14 @@ from tui_render_support import quit_with_ctrl_q, render_text
 from sarasec.baseline import LineMap
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Waiver
-from sarasec.core.store import Store
+from sarasec.core.store import Store, TriageAction
 from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, Severity
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 
@@ -118,6 +119,131 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert "ADVISORY" in detail and "RUNTIME" in detail and "SUGGESTION" not in detail
         await pilot.press("escape", "escape")
         assert app.screen_stack[-1] is results
+    assert store.get_run(run.run_id) == run
+
+
+def test_finding_triage_refuses_a_replaced_report(tmp_path: Path) -> None:
+    import sqlite3
+    from datetime import UTC, datetime, timedelta
+
+    from sarasec.core.store import StoreError
+
+    _, store = app_with_target(tmp_path)
+    item = finding()
+    run = sealed(record(module(findings=(item,)), target="demo-app"))
+    store.save_run(run)
+    legacy = run.model_dump(mode="json", exclude={"checkout"})
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE runs SET report_json = ? WHERE run_id = ?", (json.dumps(legacy), run.run_id)
+        )
+    subject = ("quality.ruff", item.finding_id, item.fingerprint)
+    expires_on = datetime.now(UTC).date() + timedelta(days=1)
+
+    def acknowledge() -> None:
+        store.add_finding_triage(
+            run,
+            *subject,
+            TriageAction.ACKNOWLEDGED,
+            owner="Quality Team",
+            reason="Confirm the failing case.",
+            expires_on=expires_on,
+        )
+
+    acknowledge()
+    history = store.list_finding_triage(run, *subject)
+    assert history
+    stored = store.get_run(run.run_id)
+    assert stored == run
+    store.save_run(stored)
+    assert store.list_finding_triage(stored, *subject) == history
+    replacement = sealed(run.model_copy(update={"head_sha": "b" * 40}))
+    assert replacement.head_sha != run.head_sha
+    store.save_run(replacement)
+    with pytest.raises(StoreError, match="Reopen the finding"):
+        acknowledge()
+    assert store.get_run(run.run_id) == replacement
+    assert not store.list_finding_triage(replacement, *subject)
+
+
+async def test_finding_triage_persists_decisions_without_mutating_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import Select
+
+    app, store = app_with_target(tmp_path)
+    item = finding()
+    run = record(module(findings=(item,)), target="demo-app")
+    store.save_run(run)
+    started, release = threading.Event(), threading.Event()
+    release.set()
+    write = store.add_finding_triage
+
+    def blocked_write(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        if not release.wait(10):
+            raise RuntimeError("The test did not release the triage worker.")
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(store, "add_finding_triage", blocked_write)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter", "t")
+        screen = app.screen
+        assert isinstance(screen, TriageScreen)
+        save = screen.query_one("#triage-save", Button)
+        await until(pilot, lambda: not save.disabled, "triage history to load")
+
+        await pilot.press("enter", "down", "enter", "down")
+        assert screen.query_one("#triage-action", Select).value == TriageAction.ASSIGNED
+        owner = screen.query_one("#triage-owner", Input)
+        assert owner.has_focus
+        owner.value = "[Quality Team]x"
+        await pilot.press("end", "backspace", "enter")
+        reason = screen.query_one("#triage-reason", Input)
+        assert reason.has_focus
+        reason.value = "Confirm the failing case."
+
+        expiry = screen.query_one("#triage-expiry", Input)
+        default_expiry = expiry.value
+        expiry.value = "2000-01-01"
+        assert await pilot.click("#triage-save")
+        status = screen.query_one("#triage-status", Static)
+        await until(pilot, lambda: "today or later" in str(status.render()), "past expiry error")
+        await until(
+            pilot, lambda: not save.disabled and not save.has_class("-active"), "save to be ready"
+        )
+        expiry.value = default_expiry
+
+        started.clear()
+        release.clear()
+        try:
+            assert await pilot.click("#triage-save")
+            await until(pilot, started.is_set, "triage write to start")
+            assert save.disabled
+            await pilot.press("escape")
+            assert screen.saving
+            assert app.screen is screen
+        finally:
+            release.set()
+        history = screen.query_one("#triage-history", Static)
+        await until(pilot, lambda: "[Quality Team]" in str(history.render()), "saved decision")
+        await until(pilot, lambda: not save.disabled, "triage write to finish")
+        assert "assigned" in str(history.render())
+        await pilot.press("escape", "t")
+        assert isinstance(app.screen, TriageScreen)
+        reopened = app.screen.query_one("#triage-history", Static)
+        await until(
+            pilot,
+            lambda: "Confirm the failing case." in str(reopened.render()),
+            "reopened decision",
+        )
+
+    subject = ("quality.ruff", item.finding_id, item.fingerprint)
+    records = store.list_finding_triage(run, *subject)
+    assert len(records) == 1 and records[0].owner == "[Quality Team]"
+    assert not store.list_finding_triage(run, "security.sast", item.finding_id, item.fingerprint)
+    store.save_run(run)
+    assert store.list_finding_triage(run, *subject) == records
     assert store.get_run(run.run_id) == run
 
 

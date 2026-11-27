@@ -22,16 +22,9 @@ from sarasec.plugins.descriptor import (
 from sarasec.plugins.registry import RegisteredCheck
 from sarasec.tui.export import ExportFormScroll
 from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.inputs import PrintableInput
 
 _ENCODED_STRING = "encoded-string"
-
-
-class _SettingInput(Input):
-    def replace(self, text: str, start: int, end: int) -> None:
-        if text.isprintable():
-            super().replace(text, start, end)
-        else:
-            self.app.bell()
 
 
 def _field(
@@ -61,14 +54,14 @@ def _field(
             id=field_id,
         )
     if isinstance(option, StringListOption):
-        return _SettingInput(
+        return PrintableInput(
             value=json.dumps(value, ensure_ascii=True) if value is not None else "",
             placeholder='["first", "second"]',
             disabled=disabled,
             id=field_id,
         )
     encoded = not text.isprintable()
-    return _SettingInput(
+    return PrintableInput(
         value=json.dumps(text, ensure_ascii=True) if encoded else text,
         max_length=option.max_length * 12 + 2 if encoded else option.max_length,
         classes=_ENCODED_STRING if encoded else None,
