@@ -870,7 +870,14 @@ async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path)
     async with app.run_test(size=(90, 20)) as pilot:
         results = ResultsScreen(run)
         await app.push_screen(results)
-        await until(pilot, lambda: bool(results.findings), "the findings list")
+        await until(
+            pilot,
+            lambda: any(
+                listing.has_focus and listing.highlighted_child is not None
+                for listing in results.query("#findings-list").results(ListView)
+            ),
+            "a selected finding in the focused list",
+        )
         await pilot.press("enter")
         await until(
             pilot,
@@ -952,7 +959,11 @@ async def test_export_form_arrows_move_focus_and_enter_opens_format(tmp_path: Pa
         await expect_focus("export-format")
         await pilot.press("enter")
         await until(
-            pilot, lambda: selector.expanded and not selector.has_focus, "the expanded format list"
+            pilot,
+            lambda: (
+                selector.expanded and app.focused is not None and app.focused.parent is selector
+            ),
+            "focus inside the expanded format list",
         )
         await pilot.press("down", "escape")
         await until(
