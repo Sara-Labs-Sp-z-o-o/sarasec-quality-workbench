@@ -144,23 +144,31 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
     assert store.get_run(run.run_id) == run
 
 
-def test_replaced_occurrence_cannot_propose_a_fingerprint_waiver(tmp_path: Path) -> None:
+@pytest.mark.parametrize("replaced", [False, True])
+def test_regression_waiver_proposal_respects_occurrence_replacement(
+    tmp_path: Path, replaced: bool
+) -> None:
     _, store = app_with_target(tmp_path)
     target = store.get_target("demo-app")
     assert target is not None
     old = finding(line=3)
-    moved = finding(line=9)
+    grown = finding(line=3, occurrences=2)
     baseline = record(
         module(findings=(old,)), head="b" * 40, target=target.id, repository=target.repository
     )
     run = evaluate(
-        record(module(findings=(moved,)), target=target.id, repository=target.repository),
+        record(module(findings=(grown,)), target=target.id, repository=target.repository),
         load_manifest(Path(target.manifest_path)).manifest,
         baseline=baseline,
-        lines=LineMap(files={moved.path: ((3, 1, 3, 1),)}),
+        lines=LineMap(files={grown.path: ((3, 1, 3, 1),)}) if replaced else None,
     )
     assert run.verdict is not None and len(run.verdict.blocking) == 1
-    assert not can_propose_waiver("quality.ruff", run.modules[0].findings[0], run)
+    assert run.verdict.blocking[0].occurrences_replaced is replaced
+    classified = run.modules[0].findings[0]
+    assert can_propose_waiver("quality.ruff", classified, run) is not replaced
+    legacy = run.model_dump(mode="json")
+    del legacy["verdict"]["blocking"][0]["occurrences_replaced"]
+    assert not can_propose_waiver("quality.ruff", classified, type(run).model_validate(legacy))
 
 
 async def test_empty_and_interrupted_runs_are_not_reported_as_clean(tmp_path: Path) -> None:

@@ -25,6 +25,14 @@ from sarasec.tui.export import ExportFormScroll, write_text_export
 DEFAULT_WAIVER_FILENAME = "sarasec-waiver-proposal.yaml"
 
 
+def _can_cover_occurrences(replaced: bool | None, relation: BaselineRelation) -> bool:
+    if replaced is not None:
+        return not replaced
+    # Older verdicts lack a structured distinction between changed severity/count and
+    # replaced occurrences. A fingerprint waiver cannot cover replacements.
+    return relation in {BaselineRelation.NEW, BaselineRelation.EXISTING}
+
+
 def can_propose_waiver(module: str, finding: Finding, record: RunRecord) -> bool:
     return (
         (module in MODULES_BY_KEY or PLUGIN_CHECK_ID.fullmatch(module) is not None)
@@ -33,9 +41,7 @@ def can_propose_waiver(module: str, finding: Finding, record: RunRecord) -> bool
         and any(
             (entry.module, entry.finding_id, entry.fingerprint)
             == (module, finding.finding_id, finding.fingerprint)
-            # Older verdicts lack a structured distinction between changed severity/count
-            # and replaced occurrences. A fingerprint waiver cannot cover replacements.
-            and entry.relation in {BaselineRelation.NEW, BaselineRelation.EXISTING}
+            and _can_cover_occurrences(entry.occurrences_replaced, entry.relation)
             for entry in record.verdict.blocking
         )
     )
