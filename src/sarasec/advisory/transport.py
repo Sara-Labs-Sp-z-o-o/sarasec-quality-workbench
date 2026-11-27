@@ -35,7 +35,7 @@ def exchange_json(
     deadline: float,
     *,
     label: str,
-    token: str | None = None,
+    extra_headers: dict[str, str] | None = None,
     tls: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
     payload = contract.canonical(body).encode() if body is not None else None
@@ -48,8 +48,8 @@ def exchange_json(
         "Accept": "application/json",
         "Accept-Encoding": "identity",
     }
-    if token is not None:
-        headers["Authorization"] = f"Bearer {token}"
+    if extra_headers is not None:
+        headers.update(extra_headers)
     try:
         sock = connect_tcp(resolve_tcp(conn.host, conn.port, deadline), deadline)
         conn.sock = sock

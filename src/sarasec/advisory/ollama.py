@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sarasec.advisory import contract, openai
+from sarasec.advisory import anthropic, contract, openai
 from sarasec.advisory.contract import AdviceError
 from sarasec.advisory.transport import MAX_BYTES as MAX_BYTES
 from sarasec.advisory.transport import exchange_json, parse_json
@@ -32,6 +32,10 @@ _DIAGNOSTIC_KINDS = {
     ("quality.ruff", "E501"): "line_length",
     ("quality.ruff", "F401"): "unused_import",
     ("quality.ruff", "F821"): "undefined_name",
+}
+_CLOUD_ENDPOINTS = {
+    contract.OPENAI_PROVIDER: openai.ENDPOINT,
+    contract.ANTHROPIC_PROVIDER: anthropic.ENDPOINT,
 }
 SYSTEM = (
     "You provide optional review suggestions about deterministic diagnostic metadata. "
@@ -84,6 +88,22 @@ def read_source(root: Path, relative: str) -> bytes:
         raise AdviceError("cannot read the configured source report") from None
 
 
+def _diagnostic_inputs(selected: list[dict[str, Any]]) -> dict[str, Any]:
+    # Opaque handles replace project identity, fingerprints, paths and source ranges.
+    return {
+        "diagnostics": [
+            {
+                "ref": row["ref"],
+                "diagnostic_kind": _DIAGNOSTIC_KINDS.get(
+                    (row["module"], row["rule_id"]), "unspecified"
+                ),
+                "severity": row["severity"],
+            }
+            for row in selected
+        ]
+    }
+
+
 def prepare(
     loaded: LoadedManifest, root: Path
 ) -> tuple[dict[str, Any], dict[str, Any], bytes, list[dict[str, Any]], dict[str, Any]]:
@@ -100,17 +120,6 @@ def prepare(
     # will see. Its contract normalizes supported omissions, but refuses coercions.
     source = json.loads(raw)
     selected = contract.scope(source, config)
-    # Opaque handles replace project identity, fingerprints, paths and source ranges.
-    inputs = [
-        {
-            "ref": row["ref"],
-            "diagnostic_kind": _DIAGNOSTIC_KINDS.get(
-                (row["module"], row["rule_id"]), "unspecified"
-            ),
-            "severity": row["severity"],
-        }
-        for row in selected
-    ]
     identity = {key: source[key] for key in ("run_id", "target_id", "repository")}
     if redact(
         contract.canonical({"scope": selected, **identity}), max_len=None
@@ -142,10 +151,12 @@ def prepare(
     }
     messages = [
         {"role": "system", "content": SYSTEM},
-        {"role": "user", "content": contract.canonical({"diagnostics": inputs})},
+        {"role": "user", "content": contract.canonical(_diagnostic_inputs(selected))},
     ]
     if config["provider"] == contract.OPENAI_PROVIDER:
         request = openai.request(config, messages, schema)
+    elif config["provider"] == contract.ANTHROPIC_PROVIDER:
+        request = anthropic.request(config, messages, schema)
     else:
         request = {
             "model": config["model"],
@@ -170,26 +181,23 @@ def prepare(
 def preview(
     config: dict[str, Any], selected: list[dict[str, Any]], request: dict[str, Any]
 ) -> dict[str, Any]:
-    is_cloud = config["provider"] == contract.OPENAI_PROVIDER
     result = {
         "kind": "advice_preview",
         "provider": config["provider"],
         "model": config["model"],
         "limits": contract.limits(config),
-        "inputs": json.loads(request["input" if is_cloud else "messages"][1]["content"]),
+        "inputs": _diagnostic_inputs(selected),
         "selected_findings": len(selected),
         "sends_source": False,
         "retain_advice": config["retain_advice"],
     }
-    if is_cloud:
+    if endpoint := _CLOUD_ENDPOINTS.get(config["provider"]):
         result.update(
-            origin=f"https://{openai.HOST}",
-            requests=[f"POST {openai.PATH}"],
+            origin=endpoint.origin,
+            requests=[f"POST {endpoint.path}"],
             allow_cloud_review=config["allow_cloud_review"],
-            preview_digest=openai.preview_digest(config, request),
-            estimated_max_cost_micro_usd=contract.openai_cost(
-                config["max_input_tokens"], config["max_output_tokens"]
-            ),
+            preview_digest=endpoint.preview_digest(config, request),
+            estimated_max_cost_micro_usd=contract.estimated_cost(config),
         )
     else:
         result.update(
@@ -281,6 +289,8 @@ def generate(
     provider = config["provider"]
     if provider == contract.OPENAI_PROVIDER:
         content, usage = openai.fetch(config, request, confirmation)
+    elif provider == contract.ANTHROPIC_PROVIDER:
+        content, usage = anthropic.fetch(config, request, confirmation)
     else:
         content, usage = _local_result(config, request)
     try:

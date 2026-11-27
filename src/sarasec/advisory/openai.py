@@ -2,22 +2,12 @@
 
 from __future__ import annotations
 
-import hmac
-import http.client
-import os
-import re
-import ssl
-import time
 from typing import Any
 
-from sarasec.advisory import contract
+from sarasec.advisory.cloud import CloudEndpoint
 from sarasec.advisory.contract import AdviceError
-from sarasec.advisory.transport import exchange_json
-from sarasec.core.netgrant import in_ci_job
 
-HOST = "api.openai.com"
-PATH = "/v1/responses"
-TOKEN_ENV = "SARASEC_OPENAI_API_KEY"
+ENDPOINT = CloudEndpoint("api.openai.com", "/v1/responses", "OpenAI", "SARASEC_OPENAI_API_KEY")
 
 
 def request(
@@ -43,50 +33,10 @@ def request(
     }
 
 
-def preview_digest(config: dict[str, Any], body: dict[str, Any]) -> str:
-    return contract.digest(
-        contract.canonical(
-            {
-                "origin": f"https://{HOST}",
-                "path": PATH,
-                "limits": contract.limits(config),
-                "body": body,
-            }
-        ).encode()
-    )
-
-
 def fetch(
     config: dict[str, Any], body: dict[str, Any], confirmation: str | None
 ) -> tuple[str, dict[str, int]]:
-    if in_ci_job():
-        raise AdviceError("cloud advice requests are disabled in CI")
-    if not config["allow_cloud_review"]:
-        raise AdviceError("enable allow_cloud_review to send diagnostic metadata to OpenAI")
-    if (
-        not confirmation
-        or contract.HEX.fullmatch(confirmation) is None
-        or not hmac.compare_digest(confirmation, preview_digest(config, body))
-    ):
-        raise AdviceError("pass --confirm-preview with the current OpenAI preview digest")
-    token = os.environ.get(TOKEN_ENV, "")
-    if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
-        raise AdviceError(f"set {TOKEN_ENV} to a project-scoped OpenAI API key")
-
-    deadline = time.monotonic() + config["timeout_s"]
-    context = ssl.create_default_context()
-    context.set_alpn_protocols(["http/1.1"])
-    response = exchange_json(
-        http.client.HTTPConnection(HOST, 443),
-        "POST",
-        PATH,
-        body,
-        deadline,
-        label="OpenAI",
-        token=token,
-        tls=context,
-    )
-    return _result(response, config["model"])
+    return _result(ENDPOINT.send(config, body, confirmation), config["model"])
 
 
 def _result(response: dict[str, Any], model: str) -> tuple[str, dict[str, int]]:

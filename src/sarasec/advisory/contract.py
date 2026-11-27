@@ -15,6 +15,9 @@ ADVICE_MAX = 320
 LOCAL_PROVIDER = "ollama_local"
 OPENAI_PROVIDER = "openai"
 OPENAI_MODEL = "gpt-6-luna"
+ANTHROPIC_PROVIDER = "anthropic"
+ANTHROPIC_MODEL = "claude-haiku-4-5-20251001"
+CLOUD_MODELS = {OPENAI_PROVIDER: OPENAI_MODEL, ANTHROPIC_PROVIDER: ANTHROPIC_MODEL}
 FIELDS = {
     "schema_version",
     "kind",
@@ -81,13 +84,11 @@ def policy(config: dict[str, Any]) -> None:
             or HEX.fullmatch(config["model_digest"]) is None
         ):
             raise AdviceError("configure an explicit local model name and full model digest")
-    elif provider == OPENAI_PROVIDER:
-        if config["model"] != OPENAI_MODEL or config["model_digest"]:
-            raise AdviceError(f"select OpenAI model {OPENAI_MODEL} and omit model_digest")
-        if openai_cost(config["max_input_tokens"], config["max_output_tokens"]) > config.get(
-            "max_cost_micro_usd", 0
-        ):
-            raise AdviceError("the estimated OpenAI reservation exceeds max_cost_micro_usd")
+    elif provider in CLOUD_MODELS:
+        if config["model"] != CLOUD_MODELS[provider] or config["model_digest"]:
+            raise AdviceError(f"select model {CLOUD_MODELS[provider]} and omit model_digest")
+        if estimated_cost(config) > config.get("max_cost_micro_usd", 0):
+            raise AdviceError("the estimated cloud reservation exceeds max_cost_micro_usd")
     else:
         raise AdviceError("unsupported advice provider")
     if not config["allowed_modules"]:
@@ -100,14 +101,20 @@ def policy(config: dict[str, Any]) -> None:
         raise AdviceError("source_report and receipt must be different files")
 
 
-def openai_cost(input_tokens: int, output_tokens: int) -> int:
-    """Estimated microdollars at standard pricing, rounded up with cache-write headroom."""
-    return (125 * input_tokens + 500 * output_tokens + 999) // 1000
+def estimated_cost(config: dict[str, Any]) -> int:
+    """Estimated microdollars at standard pricing, rounded up."""
+    input_rate, output_rate = {
+        OPENAI_PROVIDER: (125, 500),  # Include the OpenAI cache-write premium.
+        ANTHROPIC_PROVIDER: (1000, 5000),
+    }[config["provider"]]
+    input_tokens: int = config["max_input_tokens"]
+    output_tokens: int = config["max_output_tokens"]
+    return (input_rate * input_tokens + output_rate * output_tokens + 999) // 1000
 
 
 def limits(config: dict[str, Any]) -> dict[str, Any]:
     values = {key: config[key] for key in LIMITS}
-    if config.get("provider") == OPENAI_PROVIDER:
+    if config.get("provider") in CLOUD_MODELS:
         values["max_cost_micro_usd"] = config["max_cost_micro_usd"]
     return values
 
