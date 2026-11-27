@@ -17,7 +17,13 @@ OPENAI_PROVIDER = "openai"
 OPENAI_MODEL = "gpt-6-luna"
 ANTHROPIC_PROVIDER = "anthropic"
 ANTHROPIC_MODEL = "claude-haiku-4-5-20251001"
-CLOUD_MODELS = {OPENAI_PROVIDER: OPENAI_MODEL, ANTHROPIC_PROVIDER: ANTHROPIC_MODEL}
+GEMINI_PROVIDER = "gemini"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+CLOUD_MODELS = {
+    OPENAI_PROVIDER: OPENAI_MODEL,
+    ANTHROPIC_PROVIDER: ANTHROPIC_MODEL,
+    GEMINI_PROVIDER: GEMINI_MODEL,
+}
 FIELDS = {
     "schema_version",
     "kind",
@@ -106,6 +112,7 @@ def estimated_cost(config: dict[str, Any]) -> int:
     input_rate, output_rate = {
         OPENAI_PROVIDER: (125, 500),  # Include the OpenAI cache-write premium.
         ANTHROPIC_PROVIDER: (1000, 5000),
+        GEMINI_PROVIDER: (250, 1500),
     }[config["provider"]]
     input_tokens: int = config["max_input_tokens"]
     output_tokens: int = config["max_output_tokens"]

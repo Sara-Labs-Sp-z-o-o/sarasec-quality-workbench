@@ -25,6 +25,7 @@ class CloudEndpoint:
     token_env: str
     token_header: str = "Authorization"
     token_prefix: str = "Bearer "
+    token_pattern: str = r"[A-Za-z0-9_-]{16,512}"
     version_header: tuple[str, str] | None = None
 
     @property
@@ -60,7 +61,7 @@ class CloudEndpoint:
                 f"pass --confirm-preview with the current {self.label} preview digest"
             )
         token = os.environ.get(self.token_env, "")
-        if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
+        if re.fullmatch(self.token_pattern, token) is None:
             raise AdviceError(f"set {self.token_env} to a project-scoped {self.label} API key")
         headers = {self.token_header: self.token_prefix + token}
         if self.version_header is not None:

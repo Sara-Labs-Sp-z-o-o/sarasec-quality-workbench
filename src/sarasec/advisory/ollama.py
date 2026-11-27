@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sarasec.advisory import anthropic, contract, openai
+from sarasec.advisory import anthropic, contract, gemini, openai
 from sarasec.advisory.contract import AdviceError
 from sarasec.advisory.transport import MAX_BYTES as MAX_BYTES
 from sarasec.advisory.transport import exchange_json, parse_json
@@ -33,9 +33,10 @@ _DIAGNOSTIC_KINDS = {
     ("quality.ruff", "F401"): "unused_import",
     ("quality.ruff", "F821"): "undefined_name",
 }
-_CLOUD_ENDPOINTS = {
-    contract.OPENAI_PROVIDER: openai.ENDPOINT,
-    contract.ANTHROPIC_PROVIDER: anthropic.ENDPOINT,
+_CLOUD_ADAPTERS = {
+    contract.OPENAI_PROVIDER: openai,
+    contract.ANTHROPIC_PROVIDER: anthropic,
+    contract.GEMINI_PROVIDER: gemini,
 }
 SYSTEM = (
     "You provide optional review suggestions about deterministic diagnostic metadata. "
@@ -153,10 +154,8 @@ def prepare(
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": contract.canonical(_diagnostic_inputs(selected))},
     ]
-    if config["provider"] == contract.OPENAI_PROVIDER:
-        request = openai.request(config, messages, schema)
-    elif config["provider"] == contract.ANTHROPIC_PROVIDER:
-        request = anthropic.request(config, messages, schema)
+    if adapter := _CLOUD_ADAPTERS.get(config["provider"]):
+        request = adapter.request(config, messages, schema)
     else:
         request = {
             "model": config["model"],
@@ -191,7 +190,8 @@ def preview(
         "sends_source": False,
         "retain_advice": config["retain_advice"],
     }
-    if endpoint := _CLOUD_ENDPOINTS.get(config["provider"]):
+    if adapter := _CLOUD_ADAPTERS.get(config["provider"]):
+        endpoint = adapter.ENDPOINT
         result.update(
             origin=endpoint.origin,
             requests=[f"POST {endpoint.path}"],
@@ -287,10 +287,8 @@ def generate(
     confirmation: str | None = None,
 ) -> dict[str, Any]:
     provider = config["provider"]
-    if provider == contract.OPENAI_PROVIDER:
-        content, usage = openai.fetch(config, request, confirmation)
-    elif provider == contract.ANTHROPIC_PROVIDER:
-        content, usage = anthropic.fetch(config, request, confirmation)
+    if adapter := _CLOUD_ADAPTERS.get(provider):
+        content, usage = adapter.fetch(config, request, confirmation)
     else:
         content, usage = _local_result(config, request)
     try:
