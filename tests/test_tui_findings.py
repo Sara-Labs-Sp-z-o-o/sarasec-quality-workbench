@@ -11,7 +11,8 @@ import yaml
 from policy_support import finding, module, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
-from textual.widgets import Button, Input, ListView, Static
+from textual.pilot import Pilot
+from textual.widgets import Button, Input, ListView, Select, Static
 from tui_render_support import quit_with_ctrl_q, render_text
 
 from sarasec.baseline import LineMap
@@ -22,6 +23,7 @@ from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, S
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
+from sarasec.tui.export import ExportScreen
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.models import RegistryTargetSource
 from sarasec.tui.triage import TriageScreen
@@ -778,12 +780,31 @@ async def test_history_footer_pages_and_rejects_moved_run(tmp_path: Path) -> Non
         assert history.run_ids[0] == "run-00"
 
 
-async def test_export_from_results_saves_stored_verdict_without_overwriting(tmp_path: Path) -> None:
-    from textual.widgets import Input, Select
+async def open_export(pilot: Pilot[None]) -> ExportScreen:
+    await pilot.press("e")
+    await until(
+        pilot,
+        lambda: (
+            isinstance(pilot.app.screen, ExportScreen)
+            and pilot.app.screen.is_mounted
+            and pilot.app.screen.format_select.value is not Select.BLANK
+        ),
+        "the mounted export form",
+    )
+    screen = pilot.app.screen
+    assert isinstance(screen, ExportScreen)
+    return screen
 
+
+async def click_export_button(pilot: Pilot[None], screen: ExportScreen, selector: str) -> None:
+    button = screen.query_one(selector, Button)
+    await until(pilot, lambda: button.is_on_screen and not button.disabled, selector)
+    assert await pilot.click(button)
+
+
+async def test_export_from_results_saves_stored_verdict_without_overwriting(tmp_path: Path) -> None:
     from sarasec.findings.export import ExportFormat, export
     from sarasec.policy.engine import evaluate
-    from sarasec.tui.export import ExportScreen
 
     app, store = app_with_target(tmp_path)
     manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
@@ -793,54 +814,43 @@ async def test_export_from_results_saves_stored_verdict_without_overwriting(tmp_
 
     async with app.run_test(size=(90, 20)) as pilot:
         await app.push_screen(ResultsScreen(run))
-        await pilot.press("e")
-        assert isinstance(app.screen, ExportScreen)
-        screen = app.screen
+        screen = await open_export(pilot)
         screen.query_one("#export-format", Select).value = ExportFormat.AGENT_JSON
         screen.query_one("#export-path", Input).value = str(output)
-        await pilot.click("#export-save")
+        await click_export_button(pilot, screen, "#export-save")
         status = screen.query_one("#export-status", Static)
-        for _ in range(50):
-            if "Saved agent-json" in str(status.render()):
-                break
-            await pilot.pause(0.05)
-        assert "Saved agent-json" in str(status.render())
+        await until(
+            pilot, lambda: not screen.busy and "Saved agent-json" in str(status.render()), "save"
+        )
         assert output.read_text(encoding="utf-8") == export(run, ExportFormat.AGENT_JSON)
 
         await pilot.press("escape")
-        assert isinstance(app.screen, ResultsScreen)
+        await until(pilot, lambda: isinstance(app.screen, ResultsScreen), "results screen")
         output.write_text("keep this", encoding="utf-8")
-        await pilot.press("e")
-        assert isinstance(app.screen, ExportScreen)
-        screen = app.screen
+        screen = await open_export(pilot)
         screen.query_one("#export-path", Input).value = str(output)
         status = screen.query_one("#export-status", Static)
-        await pilot.click("#export-save")
-        for _ in range(50):
-            if "already exists" in str(status.render()):
-                break
-            await pilot.pause(0.05)
-        assert "already exists" in str(status.render())
+        await click_export_button(pilot, screen, "#export-save")
+        await until(
+            pilot,
+            lambda: not screen.busy and "already exists" in str(status.render()),
+            "overwrite refusal",
+        )
         assert output.read_text(encoding="utf-8") == "keep this"
         await pilot.press("escape")
-        assert isinstance(app.screen, ResultsScreen)
+        await until(pilot, lambda: isinstance(app.screen, ResultsScreen), "results screen")
         assert store.get_run(run.run_id) == run
 
 
 async def test_export_legacy_run_offers_only_json(tmp_path: Path) -> None:
-    from textual.widgets import Select
     from textual.widgets._select import InvalidSelectValueError
 
     from sarasec.findings.export import ExportFormat
-    from sarasec.tui.export import ExportScreen
 
     app, _ = app_with_target(tmp_path)
     async with app.run_test(size=(80, 12)) as pilot:
         await app.push_screen(ResultsScreen(record(target="demo-app")))
-        await pilot.press("e")
-        assert isinstance(app.screen, ExportScreen)
-        selector = app.screen.query_one("#export-format", Select)
-        await until(pilot, lambda: selector.value is not Select.BLANK, "the export format selector")
+        selector = (await open_export(pilot)).format_select
         assert selector.value == ExportFormat.JSON
         for unavailable in set(ExportFormat) - {ExportFormat.JSON}:
             with pytest.raises(InvalidSelectValueError):
@@ -848,11 +858,9 @@ async def test_export_legacy_run_offers_only_json(tmp_path: Path) -> None:
 
 
 async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path) -> None:
-    from textual.widgets import Input, Select
-
     from sarasec.findings.export import ExportFormat, export
     from sarasec.policy.engine import evaluate
-    from sarasec.tui.export import ExportScreen, ReportPreviewScreen
+    from sarasec.tui.export import ReportPreviewScreen
 
     app, _ = app_with_target(tmp_path)
     manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
@@ -862,29 +870,45 @@ async def test_export_preview_from_finding_detail_preserves_form(tmp_path: Path)
     async with app.run_test(size=(90, 20)) as pilot:
         results = ResultsScreen(run)
         await app.push_screen(results)
-        await until(pilot, lambda: bool(results.findings), "the findings list")
+        await until(
+            pilot,
+            lambda: any(
+                listing.has_focus and listing.highlighted_child is not None
+                for listing in results.query("#findings-list").results(ListView)
+            ),
+            "a selected finding in the focused list",
+        )
         await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, FindingScreen) and app.screen.is_mounted,
+            "the mounted finding detail",
+        )
         assert isinstance(app.screen, FindingScreen)
         detail = app.screen
-        await pilot.press("e")
-        assert isinstance(app.screen, ExportScreen)
-        form = app.screen
+        form = await open_export(pilot)
         assert form.record is run
         selector = form.query_one("#export-format", Select)
         destination = form.query_one("#export-path", Input)
         selector.value = ExportFormat.AGENT_JSON
         destination.value = str(output)
-        await pilot.click("#export-preview")
-        await until(pilot, lambda: isinstance(app.screen, ReportPreviewScreen), "report preview")
+        await click_export_button(pilot, form, "#export-preview")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, ReportPreviewScreen) and app.screen.is_mounted,
+            "the mounted report preview",
+        )
         assert isinstance(app.screen, ReportPreviewScreen)
         assert app.screen.body == export(run, ExportFormat.AGENT_JSON)
         assert not output.exists()
         await pilot.press("escape")
-        assert app.screen_stack[-1] is form
+        await until(
+            pilot, lambda: pilot.app.screen is form and not form.busy, "the export form again"
+        )
         assert selector.value == ExportFormat.AGENT_JSON
         assert destination.value == str(output)
         await pilot.press("escape")
-        assert app.screen_stack[-1] is detail
+        await until(pilot, lambda: pilot.app.screen is detail, "the finding detail again")
 
 
 def test_report_preview_neutralizes_controls_and_caps_display() -> None:
@@ -914,10 +938,7 @@ def test_export_preview_modes_and_suggested_filenames() -> None:
 
 
 async def test_export_form_arrows_move_focus_and_enter_opens_format(tmp_path: Path) -> None:
-    from textual.widgets import Select
-
     from sarasec.policy.engine import evaluate
-    from sarasec.tui.export import ExportScreen
 
     app, _ = app_with_target(tmp_path)
     manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
@@ -926,22 +947,39 @@ async def test_export_form_arrows_move_focus_and_enter_opens_format(tmp_path: Pa
     async with app.run_test(size=(80, 18)) as pilot:
         form = ExportScreen(run)
         await app.push_screen(form)
-        selector = form.query_one("#export-format", Select)
-        assert app.focused is not None and app.focused.id == "export-format"
+        selector = form.format_select
+
+        async def expect_focus(widget_id: str) -> None:
+            await until(
+                pilot,
+                lambda: app.focused is not None and app.focused.id == widget_id,
+                f"focus on {widget_id}",
+            )
+
+        await expect_focus("export-format")
         await pilot.press("enter")
-        assert selector.expanded
+        await until(
+            pilot,
+            lambda: (
+                selector.expanded and app.focused is not None and app.focused.parent is selector
+            ),
+            "focus inside the expanded format list",
+        )
         await pilot.press("down", "escape")
-        assert not selector.expanded
-        assert app.focused is not None and app.focused.id == "export-format"
+        await until(
+            pilot, lambda: not selector.expanded and selector.has_focus, "the closed format list"
+        )
         await pilot.press("down")
+        await expect_focus("export-path")
         assert not selector.expanded
-        assert app.focused is not None and app.focused.id == "export-path"
         await pilot.press("enter")
-        assert app.focused is not None and app.focused.id == "export-save"
+        await expect_focus("export-save")
         await pilot.press("down")
-        assert app.focused is not None and app.focused.id == "export-preview"
-        await pilot.press("up", "up")
-        assert app.focused is not None and app.focused.id == "export-path"
+        await expect_focus("export-preview")
+        await pilot.press("up")
+        await expect_focus("export-save")
+        await pilot.press("up")
+        await expect_focus("export-path")
 
 
 async def test_results_reserves_space_for_findings_in_short_terminal(tmp_path: Path) -> None:
