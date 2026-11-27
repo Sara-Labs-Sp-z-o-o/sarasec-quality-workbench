@@ -129,20 +129,28 @@ def test_finding_triage_refuses_a_replaced_report(tmp_path: Path) -> None:
 
     _, store = app_with_target(tmp_path)
     item = finding()
-    run = record(module(findings=(item,)), target="demo-app")
+    run = sealed(record(module(findings=(item,)), target="demo-app"))
     store.save_run(run)
-    replacement = run.model_copy(update={"repository": "https://github.com/example/other"})
-    store.save_run(replacement)
     subject = ("quality.ruff", item.finding_id, item.fingerprint)
-    with pytest.raises(StoreError, match="Reopen the finding"):
+    expires_on = datetime.now(UTC).date() + timedelta(days=1)
+
+    def acknowledge() -> None:
         store.add_finding_triage(
             run,
             *subject,
             TriageAction.ACKNOWLEDGED,
             owner="Quality Team",
             reason="Confirm the failing case.",
-            expires_on=datetime.now(UTC).date() + timedelta(days=1),
+            expires_on=expires_on,
         )
+
+    acknowledge()
+    assert store.list_finding_triage(run, *subject)
+    replacement = sealed(run.model_copy(update={"head_sha": "b" * 40}))
+    assert replacement.head_sha != run.head_sha
+    store.save_run(replacement)
+    with pytest.raises(StoreError, match="Reopen the finding"):
+        acknowledge()
     assert store.get_run(run.run_id) == replacement
     assert not store.list_finding_triage(replacement, *subject)
 
@@ -190,7 +198,9 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
         assert await pilot.click("#triage-save")
         status = screen.query_one("#triage-status", Static)
         await until(pilot, lambda: "today or later" in str(status.render()), "past expiry error")
-        await until(pilot, lambda: not save.disabled, "save to be available again")
+        await until(
+            pilot, lambda: not save.disabled and not save.has_class("-active"), "save to be ready"
+        )
         expiry.value = default_expiry
 
         started.clear()

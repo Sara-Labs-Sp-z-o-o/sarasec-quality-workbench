@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from platformdirs import user_data_dir
 
+from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.findings.models import RunRecord, RunStatus
 
 MIGRATIONS: tuple[str, ...] = (
@@ -125,6 +127,7 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX finding_triage_subject ON finding_triage
         (run_id, module_key, finding_id, fingerprint, id);
     """,
+    "ALTER TABLE finding_triage ADD COLUMN report_identity TEXT;",
 )
 
 
@@ -612,9 +615,16 @@ class Store:
                 " FROM finding_triage t JOIN runs r ON r.run_id = t.run_id"
                 " AND r.target_id = t.target_id AND r.repository IS t.repository"
                 " WHERE t.run_id = ? AND t.module_key = ? AND t.finding_id = ?"
-                " AND t.fingerprint = ? AND r.report_json = ?"
+                " AND t.fingerprint = ? AND t.report_identity = ? AND r.report_json = ?"
                 " ORDER BY t.id DESC LIMIT 20",
-                (report.run_id, module, finding_id, fingerprint, raw),
+                (
+                    report.run_id,
+                    module,
+                    finding_id,
+                    fingerprint,
+                    sha256_hex(canonical_json(json.loads(raw))),
+                    raw,
+                ),
             ).fetchall()
         return [FindingTriage(*row) for row in rows]
 
@@ -649,13 +659,14 @@ class Store:
             inserted = conn.execute(
                 "INSERT INTO finding_triage"
                 " (run_id, module_key, finding_id, fingerprint, target_id, repository,"
-                " action, owner, reason, expires_on, recorded_at)"
-                " SELECT run_id, ?, ?, ?, target_id, repository, ?, ?, ?, ?, ? FROM runs"
+                " report_identity, action, owner, reason, expires_on, recorded_at)"
+                " SELECT run_id, ?, ?, ?, target_id, repository, ?, ?, ?, ?, ?, ? FROM runs"
                 " WHERE run_id = ? AND report_json = ? RETURNING id",
                 (
                     module,
                     finding_id,
                     fingerprint,
+                    sha256_hex(canonical_json(json.loads(raw))),
                     action.value,
                     owner,
                     reason,
