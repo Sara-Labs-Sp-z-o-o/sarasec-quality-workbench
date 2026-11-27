@@ -8,7 +8,7 @@ Sara Labs is building SaraSec to bring repeatable quality and security checks in
 
 > **Status: early development.** The CLI and terminal interface can register targets, preview plans and start local runs. First-party quality and security bundles, baseline comparison, policy evaluation and a GitHub Actions example are available. Coverage is limited and depends on configuration, tools and inputs; SaraSec is not a complete security solution.
 
-![SaraSec terminal dashboard with the demo-app target selected and the standard profile ready for plan preview or a run](docs/assets/screenshots/01-targets.png)
+![Modules table showing off, audit and gate settings and their sources](docs/assets/screenshots/02-modules.png)
 
 ## What works today
 
@@ -61,9 +61,11 @@ Registering the bundle does not enable checks by itself. See the [bundle guide](
 
 The screenshots show the synthetic demo target and a seeded example run.
 
-**Modules** shows available checks, their modes and whether a setting comes from defaults, the manifest or a local revision.
+The **Modules** table above shows checks, modes and where their settings come from.
 
-![Modules table showing off, audit and gate settings and their sources](docs/assets/screenshots/02-modules.png)
+**Targets** shows the selected demo repository and profile before planning a scan.
+
+![SaraSec terminal dashboard with the demo target and standard profile selected](docs/assets/screenshots/01-targets.png)
 
 **Plan** previews the checks and reports adapter availability before execution.
 
@@ -77,7 +79,7 @@ The screenshots show the synthetic demo target and a seeded example run.
 
 ![Synthetic finding detail with a file and line, evidence excerpt and remediation guidance](docs/assets/screenshots/05-finding-detail.png)
 
-To regenerate these four captures on macOS or Linux, install `rsvg-convert` and run:
+Regenerate the four synthetic demo captures on macOS or Linux with `rsvg-convert` installed.
 
 ```bash
 env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \

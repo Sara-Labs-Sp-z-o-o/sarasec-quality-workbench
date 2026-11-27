@@ -45,7 +45,7 @@ async def capture_screenshots(app: WorkbenchApp, output: Path, rasterizer: str) 
             check=True,
         )
 
-    async with app.run_test(size=(128, 40)) as pilot:
+    async with app.run_test(size=(128, 48)) as pilot:
         await pilot.press("down", "enter", "m")
         if not isinstance(app.screen, ModulesScreen):
             raise RuntimeError("Could not open Modules")
@@ -186,8 +186,21 @@ def main() -> None:
         store.register_target(record.target_id, record.repository, manifest_path, loaded.digest)
         store.save_run(record)
         if args.compare:
+            comparison_findings = tuple(
+                finding.model_copy(update={"engine_version": "0.9"}) for finding in first.findings
+            )
+            comparison_module = first.model_copy(
+                update={"engine_version": "0.9", "findings": comparison_findings}
+            )
+            comparison = reference.model_copy(
+                update={
+                    "run_id": "SYNTHETIC-COMPARISON",
+                    "modules": (comparison_module,),
+                    "scanner_versions": {"synthetic-demo": "0.9"},
+                }
+            )
             store.save_run(
-                evaluate(reference, loaded.manifest, today=datetime.fromisoformat(earlier).date())
+                evaluate(comparison, loaded.manifest, today=datetime.fromisoformat(earlier).date())
             )
         if args.history_pages:
             original = datetime.fromisoformat(timestamp)

@@ -2,6 +2,10 @@
 
 import json
 import re
+import runpy
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -35,6 +39,40 @@ def test_readme_screenshot_gallery_links_to_pngs() -> None:
     }.issubset(images)
     for image in images:
         assert (repo / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), image
+
+
+def test_demo_capture_exports_the_expected_screens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    demo = Path(__file__).resolve().parents[1] / "examples/demo_tui_findings.py"
+    monkeypatch.setattr(sys, "argv", [str(demo), "--screenshots", str(tmp_path)])
+    original_which = shutil.which
+    original_run = subprocess.run
+    screens = {}
+
+    def render(args: list[str], *, input: bytes, check: bool) -> subprocess.CompletedProcess[bytes]:
+        if args[0] != "mock-rsvg-convert":
+            return original_run(args, input=input, check=check)
+        assert args[1] == "--output"
+        screens[Path(args[2]).name] = input.decode()
+        return subprocess.CompletedProcess(args, 0)
+
+    def find_rasterizer(command: str) -> str | None:
+        return "mock-rsvg-convert" if command == "rsvg-convert" else original_which(command)
+
+    monkeypatch.setattr(shutil, "which", find_rasterizer)
+    monkeypatch.setattr(subprocess, "run", render)
+    runpy.run_path(str(demo), run_name="__main__")
+    assert list(screens) == [
+        "02-modules.png",
+        "03-run.png",
+        "04-findings.png",
+        "05-finding-detail.png",
+    ]
+    assert "quality.ruff" in screens["02-modules.png"]
+    assert "PLAN&#160;PREVIEW" in screens["03-run.png"]
+    assert "regressed" in screens["04-findings.png"]
+    assert "REMEDIATION" in screens["05-finding-detail.png"]
 
 
 def register_demo(tmp_path: Path) -> tuple[Store, Path]:
