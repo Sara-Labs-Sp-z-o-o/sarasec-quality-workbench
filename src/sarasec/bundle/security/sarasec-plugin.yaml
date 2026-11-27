@@ -51,7 +51,7 @@ checks:
   - id: posthog
     title: PostHog runtime signals (offline snapshot)
     description: >-
-      Reads a minimal sanitized scout-emissions snapshot from sarasec signals posthog.
+      Reads a sanitized scout or error-tracking snapshot from sarasec signals.
       Advisory runtime metadata only; no credentials, network, source correlation or fixes.
     category: signals
     kind: advisory

@@ -1,4 +1,4 @@
-"""Offline, advisory-only ingestion of minimal PostHog scout snapshots (no credentials)."""
+"""Offline, advisory-only ingestion of minimal PostHog snapshots."""
 
 from __future__ import annotations
 
@@ -12,18 +12,18 @@ from _bundle import CheckError, Result
 
 HOSTS = {"us": "us.posthog.com", "eu": "eu.posthog.com"}
 SEVERITIES = {"P0": "critical", "P1": "high", "P2": "medium", "P3": "low", "P4": "info"}
-FIELDS = {
+COMMON_FIELDS = {
     "schema_version",
     "project_id",
     "region",
     "fetched_at",
-    "window_start",
-    "window_end",
     "limit",
     "capped",
-    "signals",
 }
+SCOUT_FIELDS = COMMON_FIELDS | {"window_start", "window_end", "signals"}
+ISSUE_FIELDS = COMMON_FIELDS | {"kind", "issues"}
 SIGNAL_FIELDS = {"id", "run_id", "severity", "emitted_at"}
+ISSUE_STATUSES = {"active", "resolved", "suppressed", "archived", "pending_release", "unknown"}
 
 
 def _date(value: object) -> datetime:
@@ -56,8 +56,22 @@ def parse_snapshot(
     now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Strictly validate every field before projecting only safe metadata into findings."""
+    findings, capped, _ = _parse_snapshot(artifact, project_id, region, max_age_hours, now)
+    return findings, capped
+
+
+def _parse_snapshot(
+    artifact: _bundle.Artifact,
+    project_id: int,
+    region: str,
+    max_age_hours: int,
+    now: datetime | None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
     data = _bundle.parse_json(artifact)
-    if not isinstance(data, dict) or set(data) != FIELDS:
+    if not isinstance(data, dict):
+        raise CheckError("not a minimal SaraSec PostHog snapshot (unexpected or missing fields)")
+    issue_page = data.get("kind") == "error_tracking"
+    if set(data) != (ISSUE_FIELDS if issue_page else SCOUT_FIELDS):
         raise CheckError("not a minimal SaraSec PostHog snapshot (unexpected or missing fields)")
     if type(data["schema_version"]) is not int or data["schema_version"] != 1:
         raise CheckError("unsupported PostHog snapshot version")
@@ -65,18 +79,25 @@ def parse_snapshot(
         raise CheckError("PostHog snapshot belongs to a different project")
     if data["region"] != region:
         raise CheckError("PostHog snapshot belongs to a different region")
-    limit, capped, rows = data["limit"], data["capped"], data["signals"]
+    limit, capped, rows = data["limit"], data["capped"], data["issues" if issue_page else "signals"]
     if (
         type(limit) is not int
         or not 1 <= limit <= 200
         or type(capped) is not bool
         or not isinstance(rows, list)
         or len(rows) > limit
-        or capped != (len(rows) == limit)
+        or (not issue_page and capped != (len(rows) == limit))
     ):
         raise CheckError("PostHog snapshot has invalid bounds or cap metadata")
-    fetched, start, end = (_date(data[k]) for k in ("fetched_at", "window_start", "window_end"))
+    fetched = _date(data["fetched_at"])
     clock = now or datetime.now(UTC)
+    if issue_page:
+        if fetched > clock + timedelta(minutes=5) or clock - fetched > timedelta(
+            hours=max_age_hours
+        ):
+            raise CheckError("PostHog snapshot is stale or future-dated; fetch a fresh snapshot")
+        return _issue_findings(artifact, rows, project_id, region, fetched), capped, True
+    start, end = (_date(data[k]) for k in ("window_start", "window_end"))
     if not start < end <= fetched or end - start > timedelta(hours=168):
         raise CheckError("PostHog snapshot has an invalid observation window")
     if fetched > clock + timedelta(minutes=5) or clock - end > timedelta(hours=max_age_hours):
@@ -116,7 +137,46 @@ def parse_snapshot(
             f"Emission {ident}; observed {emitted.isoformat()}; fetched {fetched.isoformat()}"
         )
         findings.append(found)
-    return findings, capped
+    return findings, capped, False
+
+
+def _issue_findings(
+    artifact: _bundle.Artifact,
+    rows: list[Any],
+    project_id: int,
+    region: str,
+    fetched: datetime,
+) -> list[dict[str, Any]]:
+    findings = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"id", "status", "first_seen"}:
+            raise CheckError("PostHog snapshot contains unexpected issue fields")
+        ident, status = _uuid(row["id"]), row["status"]
+        if not isinstance(status, str) or status not in ISSUE_STATUSES:
+            raise CheckError("PostHog snapshot contains an invalid issue status")
+        first_seen = _date(row["first_seen"]) if row["first_seen"] is not None else None
+        if ident in seen or (first_seen is not None and first_seen > fetched):
+            raise CheckError("PostHog snapshot contains duplicate or future-dated issues")
+        seen.add(ident)
+        source = (
+            f"https://{HOSTS[region]}/api/environments/{project_id}/error_tracking/issues/{ident}/"
+        )
+        found = _bundle.finding(
+            "posthog.error_tracking_issue",
+            "info",
+            artifact.path,
+            f"PostHog error tracking issue ({status})",
+            confidence="low",
+            category="runtime_signal",
+            diagnostic=ident,
+            context=f"posthog:error_tracking:{region}:{project_id}:{ident}",
+            guidance=f"Review the issue in PostHog: {source}",
+        )
+        first = first_seen.isoformat() if first_seen else "unknown"
+        found["evidence"] = f"Issue {ident}; first seen {first}; fetched {fetched.isoformat()}"
+        findings.append(found)
+    return findings
 
 
 def run(config: dict[str, Any]) -> Result:
@@ -132,17 +192,18 @@ def run(config: dict[str, Any]) -> Result:
     if artifacts.missing or len(artifacts.found) != 1:
         return Result(detail="PostHog snapshot missing; fetch one with sarasec signals posthog")
     artifact = artifacts.found[0]
-    findings, capped = parse_snapshot(
-        artifact, project_id, config["region"], config["max_age_hours"]
+    findings, capped, issue_page = _parse_snapshot(
+        artifact, project_id, config["region"], config["max_age_hours"], None
     )
+    scope = "error tracking page" if issue_page else "scout window"
     return Result(
         findings=findings,
         analyzed=0 if capped else 1,
-        unit="windows",
+        unit="pages" if issue_page else "windows",
         detail=(
-            "PostHog snapshot reached its row cap; window may be incomplete"
+            f"PostHog snapshot reached its row cap; {scope} may be incomplete"
             if capped
-            else f"One PostHog scout window; {len(findings)} observations; no static code analysis"
+            else f"One PostHog {scope}; {len(findings)} observations; no static code analysis"
         ),
         versions={"posthog-snapshot": artifacts.fingerprint()},
     )

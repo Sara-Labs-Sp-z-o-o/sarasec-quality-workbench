@@ -24,6 +24,7 @@ signals_app = typer.Typer(help="Fetch sanitized advisory runtime snapshots.", no
 MAX_BYTES = 1024 * 1024
 TIMEOUT = 20.0
 HOSTS = {"us": "us.posthog.com", "eu": "eu.posthog.com"}
+ISSUE_STATUSES = {"active", "resolved", "suppressed", "archived", "pending_release"}
 
 
 class Region(StrEnum):
@@ -181,6 +182,65 @@ def fetch_posthog(
     }
 
 
+def fetch_posthog_errors(project_id: int, region: Region, max_issues: int) -> dict[str, Any]:
+    """Fetch and sanitize the first bounded page of PostHog error tracking issues."""
+    if restriction := ci_network_restriction():
+        raise FetchError(f"credentialed PostHog fetch is disabled: {restriction}")
+    if not (1 <= project_id <= 2**31 and 1 <= max_issues <= 200):
+        raise FetchError("invalid PostHog project or issue limit")
+    token = os.environ.get("SARASEC_POSTHOG_ERROR_KEY", "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
+        raise FetchError(
+            "set SARASEC_POSTHOG_ERROR_KEY to a project-restricted error_tracking:read key"
+        )
+    query = urlencode({"limit": max_issues, "offset": 0})
+    path = f"/api/environments/{project_id}/error_tracking/issues/?{query}"
+    raw = _get(HOSTS[region], path, token)
+    if len(raw) > MAX_BYTES:
+        raise FetchError("PostHog response exceeds 1 MiB")
+    try:
+        page = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise FetchError("PostHog response is not valid JSON") from None
+    if not isinstance(page, dict) or "next" not in page:
+        raise FetchError("PostHog response must be a bounded issue page")
+    rows, next_page = page.get("results"), page["next"]
+    if (
+        not isinstance(rows, list)
+        or len(rows) > max_issues
+        or (next_page is not None and (not isinstance(next_page, str) or not next_page))
+    ):
+        raise FetchError("PostHog response must be a bounded issue page")
+    now = datetime.now(UTC)
+    issues = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(status := row.get("status"), str):
+            raise FetchError("PostHog returned an invalid error tracking issue")
+        ident = _uuid(row.get("id"))
+        first_seen = _date(value) if (value := row.get("first_seen")) is not None else None
+        if ident in seen or (first_seen is not None and first_seen > now):
+            raise FetchError("PostHog returned a duplicate or future-dated issue")
+        seen.add(ident)
+        issues.append(
+            {
+                "id": ident,
+                "status": status if status in ISSUE_STATUSES else "unknown",
+                "first_seen": first_seen.isoformat() if first_seen else None,
+            }
+        )
+    return {
+        "schema_version": 1,
+        "kind": "error_tracking",
+        "project_id": project_id,
+        "region": region.value,
+        "fetched_at": now.isoformat(),
+        "limit": max_issues,
+        "capped": next_page is not None,
+        "issues": issues,
+    }
+
+
 @signals_app.command("posthog")
 def posthog(
     project_id: Annotated[int, typer.Option(min=1, max=2**31, help="Selected PostHog project ID.")],
@@ -196,6 +256,21 @@ def posthog(
     """
     try:
         snapshot = fetch_posthog(project_id, region, lookback_hours, max_signals)
+    except FetchError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(3) from None
+    typer.echo(json.dumps(snapshot, indent=2, sort_keys=True))
+
+
+@signals_app.command("posthog-errors")
+def posthog_errors(
+    project_id: Annotated[int, typer.Option(min=1, max=2**31, help="Selected PostHog project ID.")],
+    region: Annotated[Region, typer.Option(help="PostHog Cloud region.")],
+    max_issues: Annotated[int, typer.Option(min=1, max=200)] = 100,
+) -> None:
+    """Print one sanitized page of issues using a project-restricted error_tracking:read key."""
+    try:
+        snapshot = fetch_posthog_errors(project_id, region, max_issues)
     except FetchError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(3) from None
