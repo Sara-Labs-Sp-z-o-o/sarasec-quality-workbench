@@ -635,6 +635,11 @@ def test_clean_run_with_coverage_passes(tmp_path: Path, store: Store, repo: Path
             "sk-abcdefghijklmnopqrstuvwxyz",
         ),
         ("api_key=synthetic_tail_value " + "d" * 178, "d" * 20, "synthetic_tail_value"),
+        (
+            "d" * 8192 + " synthetic_large_stderr_value",
+            "stderr exceeded the diagnostic limit",
+            "synthetic_large_stderr_value",
+        ),
     ],
 )
 def test_nonzero_exit_is_an_error_with_a_sanitized_excerpt(

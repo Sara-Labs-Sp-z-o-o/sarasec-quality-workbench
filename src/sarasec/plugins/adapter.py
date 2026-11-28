@@ -58,6 +58,7 @@ PROTOCOL_VERSION = 1
 MAX_FINDINGS = 1000
 MAX_CONFIG_BYTES = 64 * 1024
 _STDERR_EXCERPT = 200
+_MAX_STDERR_FOR_EXCERPT = 8 * 1024
 
 _Str = Annotated[str, StringConstraints(max_length=2000)]
 _Rule = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:/-]{1,128}$")]
@@ -257,6 +258,11 @@ class PluginCheckAdapter:
         if result.status is ExecStatus.FAILED_TO_START:
             return _failure(f"plugin check failed to start: {safe_text(result.detail or '')}")
         if result.exit_code != 0:
+            if len(result.stderr) > _MAX_STDERR_FOR_EXCERPT:
+                return _failure(
+                    f"plugin check exited with status {result.exit_code}: "
+                    "stderr exceeded the diagnostic limit"
+                )
             stderr = redact(result.stderr.decode("utf-8", "replace"), max_len=None)
             excerpt = safe_text(stderr[-_STDERR_EXCERPT:])
             return _failure(
