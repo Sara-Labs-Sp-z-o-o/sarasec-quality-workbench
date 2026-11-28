@@ -457,6 +457,8 @@ This fixture makes no model calls, reads no source and charges nothing. Vulnerab
 
 `org.sarasec.security/posthog` takes over `signals.posthog`, stays **off by default**, and accepts only `off/advisory`. It reads a sanitized JSON snapshot offline through the ordinary plugin runner. It receives no API credentials or network grant and does not execute suggestions. Its `runtime_signal` findings are low-confidence, unverified observations with no code span or claimed revision correlation. A source API link in each finding supports triage in PostHog. Findings alone cannot fail a gate; invalid, missing, stale or capped snapshots remain visible as errors/incomplete (exit 2), under the existing runner policy.
 
+Add `--preview` to a `sarasec signals posthog` or `sarasec signals posthog-errors` command to check the destination, request parameters, credential environment variable and required read scope offline. The relative scout window is computed again at fetch time. Verify the key's project restriction and assigned scope in PostHog before fetching.
+
 ### Fetch selected project metadata
 
 Provision a personal API key restricted to the selected project with **only `signal_scout:read`**, using PostHog's [key settings](https://posthog.com/docs/api/personal-api-keys) and [scope guidance](https://posthog.com/docs/api/scopes). The command does not inspect the key's full scope list: the operator must restrict it. Neither a write scope nor an inbox/replay/event scope is needed. Set `SARASEC_POSTHOG_API_KEY` through your shell or CI secret manager, then:
