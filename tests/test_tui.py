@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from rich.table import Table
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.geometry import Offset
@@ -22,6 +24,8 @@ from typer.testing import CliRunner
 from sarasec.cli.app import app as cli_app
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
+from sarasec.plugins.registry import Availability, InstalledPlugin, PluginRegistry, RegistryError
+from sarasec.tui import diagnostics
 from sarasec.tui.app import HelpScreen, WorkbenchApp
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
@@ -317,8 +321,13 @@ async def test_saved_module_revision_is_local_and_restorable(
         assert screen.query_one("#gate-confirmation").region.contains_region(button.region)
         if pilot.app.size.height == 10:
             details = screen.query_one("#gate-details", VerticalScroll)
+            async with asyncio.timeout(5):
+                while details.max_scroll_y <= 0:
+                    await pilot.pause(0.02)
             await pilot.press("pagedown")
-            assert details.scroll_target_y > 0
+            async with asyncio.timeout(5):
+                while details.scroll_target_y <= 0:
+                    await pilot.pause(0.02)
             assert field.has_focus
         await pilot.press("enter", "enter")
 
@@ -584,3 +593,68 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
                 await pilot.pause(0.02)
         await pilot.press("escape", "question_mark")
         assert isinstance(app.screen, HelpScreen)
+
+
+async def test_open_and_copy_diagnostics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    copied: list[str] = []
+    monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+    monkeypatch.setattr(diagnostics, "sandbox_available", lambda: False)
+    async with app.run_test(size=(100, 28)) as pilot:
+        home = app.screen
+        await pilot.press("f2", "r", "h")
+        screen = app.screen
+        assert isinstance(screen, diagnostics.DiagnosticsScreen)
+        assert not {"m", "p", "r", "h", "o"} & screen.active_bindings.keys()
+        await app.workers.wait_for_complete()
+        await pilot.resize_terminal(36, 12)
+        assert screen.focused is screen.query_one(VerticalScroll)
+        await pilot.press("c")
+        assert len(copied) == 1
+        assert "Python:" in copied[0] and "Textual:" in copied[0]
+        assert "Plugin registry: Empty" in copied[0]
+        assert str(tmp_path) not in copied[0]
+        report = screen.query_one("#diagnostics-report", Static)
+        await pilot.press("v")
+        source = report.content
+        assert isinstance(source, Text) and source.plain == copied[0]
+        await pilot.press("v")
+        assert isinstance(report.content, Table)
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is home
+
+
+async def test_diagnostics_keeps_runtime_visible_when_registry_cannot_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(store: Store) -> None:
+        raise RegistryError("private registry details")
+
+    monkeypatch.setattr(diagnostics, "load_registry", unavailable)
+    monkeypatch.setattr(diagnostics, "sandbox_available", lambda: False)
+    app = WorkbenchApp(RegistryTargetSource(Store(tmp_path / "state")))
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("f2")
+        await app.workers.wait_for_complete()
+        screen = app.screen
+        assert isinstance(screen, diagnostics.DiagnosticsScreen)
+        assert "SaraSec" in screen.summary and "Plugin registry: Unavailable" in screen.summary
+        assert "private registry details" not in screen.summary
+        assert screen.query_one("#diagnostics-report", Static).content
+
+
+def test_diagnostics_distinguishes_package_registration_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = PluginRegistry(
+        InstalledPlugin(state.value, "1.0.0", "", "/private/path", "", None, state)
+        for state in Availability
+    )
+    monkeypatch.setattr(diagnostics, "load_registry", lambda store: registry)
+    monkeypatch.setattr(diagnostics, "sandbox_available", lambda: False)
+    rows = diagnostics._inventory(Store(tmp_path / "state"))
+    assert ("missing", "Package missing", "Version 1.0.0") in rows
+    assert ("digest_mismatch", "Package changed", "Version 1.0.0") in rows
+    assert ("incompatible", "Incompatible host API", "Version 1.0.0") in rows
+    assert "/private/path" not in str(rows)

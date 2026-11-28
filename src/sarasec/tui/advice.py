@@ -4,11 +4,9 @@ import asyncio
 import json
 from pathlib import Path
 
-from rich.syntax import Syntax
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Checkbox, Header, Label, Static
 
@@ -21,6 +19,7 @@ from sarasec.plugins.descriptor import DescriptorError
 from sarasec.tui.export import ExportFormScroll
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.inputs import PrintableInput
+from sarasec.tui.request_preview import RequestPreviewScreen
 
 
 class AdvicePreviewScreen(Screen[None]):
@@ -73,7 +72,7 @@ class AdvicePreviewScreen(Screen[None]):
         if self.prepared_request is not None and self.app.screen is self:
             body, self.prepared_request = self.prepared_request, None
             self.query_one("#advice-status", Static).update("")
-            self.app.push_screen(AdviceRequestScreen(body))
+            self.app.push_screen(RequestPreviewScreen("Model review request preview", body))
 
     @work
     async def _prepare(self) -> None:
@@ -116,33 +115,6 @@ class AdvicePreviewScreen(Screen[None]):
                     button.focus()
         self.prepared_request = json.dumps(result, indent=2)
         self._show_request()
-
-    def action_back(self) -> None:
-        self.app.pop_screen()
-
-
-class AdviceRequestScreen(Screen[None]):
-    """Read the preview from the beginning and scroll through all outgoing inputs."""
-
-    AUTO_FOCUS = "#advice-request"
-    BINDINGS = [Binding("escape", "back", "Back")]
-    CSS = """
-    #advice-request { height: 1fr; padding: 0 1; }
-    #advice-request Static { height: auto; }
-    """
-
-    def __init__(self, body: str) -> None:
-        super().__init__()
-        self.body = body
-
-    def compose(self) -> ComposeResult:
-        yield Header()
-        with VerticalScroll(id="advice-request"):
-            yield Static("MODEL REVIEW REQUEST PREVIEW")
-            yield Static(
-                Syntax(self.body, "json", word_wrap=True), id="advice-preview-output", markup=False
-            )
-        yield ShortcutFooter()
 
     def action_back(self) -> None:
         self.app.pop_screen()

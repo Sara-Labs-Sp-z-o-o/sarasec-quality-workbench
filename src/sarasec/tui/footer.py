@@ -48,7 +48,7 @@ _NAVIGATION_ACTIONS = {
     "show_advisories",
     "toggle_activity",
 }
-_MORE_ACTIONS = {"command_palette", "help", "quit"}
+_MORE_ACTIONS = {"command_palette", "diagnostics", "help", "quit"}
 
 
 def _group(binding: Binding) -> ShortcutGroup:
