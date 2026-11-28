@@ -607,6 +607,8 @@ Leave `retain_advice: false` to inspect a receipt without adding its advice to s
 
 The importer checks the exact source artifact SHA-256, declared target/repository/run/report identity, configured model, complete selected source anchors, usage/limits and receipt age. It reads no source files and receives no model access or credentials. Ranges come from the selected report, never the model. It does not re-scan or verify those ranges against the current checkout; the source report can be stale. Hashes/seals detect content changes, not producer authenticity. Protect the artifacts accordingly. Missing, malformed, stale or disallowed inputs remain errors/incomplete under existing exit-2 behavior; zero suggestions from a valid completed review still mean only that no advice was supplied.
 
+The advisory module's coverage notes in the TUI and run reports show the provider, model and input scope recorded by the receipt. For cloud providers, they show the estimated maximum in USD based on the configured token reservation. The estimate is independent of the actual charge. The scope summary does not include patch contents.
+
 ### Reproduce with a synthetic local daemon
 
 In one terminal, from the repository root:

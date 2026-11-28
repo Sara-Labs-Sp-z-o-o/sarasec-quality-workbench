@@ -197,6 +197,10 @@ def test_openai_preview_confirmation_and_offline_ingestion(
     monkeypatch.chdir(tmp_path)
     ingested = llm_review_check.run(config)
     assert ingested.analyzed == 1
+    assert ingested.detail == (
+        f"Diagnostic metadata. openai/{contract.OPENAI_MODEL}. "
+        "Estimated maximum cost: $0.000768 USD."
+    )
     (item,) = ingested.findings
     assert item["category"] == "model_suggestion" and item["path"] == "src/PRIVATE_PATH.py"
     with pytest.raises(AdviceError, match="provider"):
@@ -500,7 +504,9 @@ def test_review_patch_refuses_invalid_hunks_and_object_modes(patch: str) -> None
         )
 
 
-def test_review_patch_requires_current_local_confirmation(tmp_path: Path) -> None:
+def test_review_patch_requires_current_local_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     patch = tmp_path / "review.patch"
     patch.write_text(PATCH)
     with local_api() as api:
@@ -537,6 +543,11 @@ def test_review_patch_requires_current_local_confirmation(tmp_path: Path) -> Non
         )
         assert "new text" not in captured.output and "private-demo-value" not in captured.output
         assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config)
+        (tmp_path / "advice.json").write_text(json.dumps(receipt))
+        with monkeypatch.context() as local:
+            local.chdir(tmp_path)
+            ingested = llm_review_check.run(config)
+        assert ingested.detail == f"Metadata + redacted patch lines. ollama_local/{MODEL}."
         with pytest.raises(AdviceError, match="not enabled"):
             contract.validate_receipt(
                 receipt, source, receipt["source_sha256"], {**config, "allow_diff_context": False}
@@ -790,6 +801,8 @@ def test_offline_advice_cannot_change_a_deterministic_gate(tmp_path: Path) -> No
     )
     advice_module = module_of(scan)
     assert advice_module.status is ModuleStatus.FINDINGS
+    assert advice_module.coverage is not None
+    assert advice_module.coverage.detail == f"Diagnostic metadata. ollama_local/{MODEL}."
     (advice,) = advice_module.findings
     assert advice.category == "model_suggestion" and advice.severity.value == "info"
     assert (
@@ -967,7 +980,9 @@ def test_model_text_is_redacted_before_receipt_output(tmp_path: Path) -> None:
     assert "[REDACTED]" in output
 
 
-def test_cli_send_emits_a_receipt_with_empty_advice(tmp_path: Path) -> None:
+def test_cli_send_emits_a_receipt_with_empty_advice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with local_api() as api:
         path, config, source = setup(tmp_path, port=api.port)
         api.result["message"]["content"] = '{"suggestions":[]}'
@@ -978,6 +993,11 @@ def test_cli_send_emits_a_receipt_with_empty_advice(tmp_path: Path) -> None:
     receipt = json.loads(result.stdout)
     assert receipt["kind"] == "model_suggestion" and receipt["suggestions"] == []
     assert contract.validate_receipt(receipt, source, receipt["source_sha256"], config) == []
+    (tmp_path / "advice.json").write_text(result.stdout)
+    monkeypatch.chdir(tmp_path)
+    assert llm_review_check.run(config).detail == (
+        f"No advice supplied. Diagnostic metadata. ollama_local/{MODEL}."
+    )
 
 
 def test_oversized_model_advice_is_not_silently_truncated(tmp_path: Path) -> None:

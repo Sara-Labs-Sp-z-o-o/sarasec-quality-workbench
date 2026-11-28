@@ -23,7 +23,7 @@ from sarasec.tui.models import Target
 
 
 def _report_summary(record: RunRecord) -> Group:
-    report = Text()
+    report = Text(overflow="fold")
     report.append("LATEST STORED RUN\n", style="bold cyan")
     report.append("Run status  ", style="bold")
     report.append(clean(record.status.value), style=status_style(record.status.value))
@@ -38,6 +38,8 @@ def _report_summary(record: RunRecord) -> Group:
             f"Checkout  {clean(checkout.state_before)} before · "
             f"{clean(checkout.state_after)} after\n"
         )
+    else:
+        report.append("Checkout observations  not recorded\n", style="dim")
 
     report.append("\nPolicy  ", style="bold")
     verdict = record.verdict
@@ -77,7 +79,7 @@ class TargetOverviewScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="overview-content"):
-            target = Text()
+            target = Text(overflow="fold")
             target.append(f"TARGET OVERVIEW  {clean(self.target.id)}\n", style="bold cyan")
             target.append(f"Repository  {clean(self.target.repository)}\n")
             target.append(f"Manifest  {clean(self.target.manifest_path)}\n")
@@ -90,24 +92,25 @@ class TargetOverviewScreen(Screen[None]):
     def on_mount(self) -> None:
         self.action_reload()
 
-    def _read_latest(self) -> tuple[RunRecord | None, str]:
+    def _read_latest(self) -> tuple[RunRecord | None, Text]:
         rows = self.store.list_runs(target_id=self.target.id, limit=1)
         if not rows:
-            return None, "No runs recorded for this target."
+            return None, Text("No runs recorded for this target.", style="dim")
         run_id, target_id, state, started_at = rows[0]
         if target_id != self.target.id:
             raise StoreError("The run entry belongs to a different target.")
         record = self.store.get_run(run_id)
         if record is None:
-            return None, (
-                f"Latest run entry · {clean(state)}. No stored report is available. "
-                "Open History to inspect earlier runs."
-            )
+            latest = Text()
+            latest.append("LATEST RUN ENTRY\n", style="bold cyan")
+            latest.append(clean(state), style=status_style(state))
+            latest.append(" · No stored report is available. Open History to inspect earlier runs.")
+            return None, latest
         if record.target_id != target_id or record.repository != self.target.repository:
             raise StoreError("The stored report belongs to a different target or repository.")
         if (record.run_id, record.started_at, record.status.value) != (run_id, started_at, state):
             raise StoreError("The run changed while loading. Refresh to read it again.")
-        return record, ""
+        return record, Text()
 
     @work(exclusive=True)
     async def action_reload(self) -> None:
@@ -118,7 +121,7 @@ class TargetOverviewScreen(Screen[None]):
         try:
             self.record, message = await asyncio.to_thread(self._read_latest)
         except (StoreError, OSError, sqlite3.Error, ValueError) as exc:
-            details.update(f"Cannot load latest run: {clean(exc)}")
+            details.update(Text(f"Cannot load latest run: {clean(exc)}", style="red"))
         else:
             details.update(_report_summary(self.record) if self.record else message)
         self.refresh_bindings()

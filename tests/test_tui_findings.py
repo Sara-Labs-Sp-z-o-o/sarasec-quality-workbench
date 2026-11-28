@@ -49,13 +49,14 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         module(findings=(finding(),)),
         module("signals.posthog", (finding("advice"),), mode="advisory"),
         status=RunStatus.INCOMPLETE,
+        head="long-\x1b[31m" + "a" * 90 + "-end",
         target="demo-app",
         repository="example-org/demo-app",
     )
     store.save_run(run)
     store.begin_run("other-target", "different", "2027-01-01T00:00:00+00:00")
 
-    async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test(size=(100, 28)) as pilot:
         assert "o" not in app.active_bindings
         await pilot.press("down", "enter", "o")
         screen = app.screen
@@ -65,10 +66,21 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         rendered = render_text(details.content)
         assert "incomplete" in rendered and "not evaluated" in rendered
         assert "Checks 1" in rendered and "Advisory 1" in rendered
-        assert "analyzed 5 files" in rendered
+        assert "analyzed 5 files" in rendered and "Coverage and notes" in rendered
+        assert "Checkout observations  not recorded" in rendered
+        assert "\x1b" not in rendered and "�[31m" in rendered
+
+        await pilot.resize_terminal(80, 12)
+        viewport = screen.query_one("#overview-content", VerticalScroll)
+        await until(pilot, lambda: viewport.max_scroll_y > 0, "short overview")
         await pilot.resize_terminal(36, 12)
         narrow = render_text(details.content, width=36)
         assert "Outcome" in narrow and "Coverage:" in narrow
+        assert "-end" in narrow
+        await pilot.press("end")
+        await until(
+            pilot, lambda: viewport.scroll_y == viewport.max_scroll_y > 0, "overview bottom"
+        )
 
         await pilot.press("enter")
         assert isinstance(app.screen, ResultsScreen)
@@ -76,6 +88,10 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         assert app.screen.store is store
         await pilot.press("escape")
         assert app.screen_stack[-1] is screen
+        assert screen.focused is viewport and viewport.scroll_y > 0
+        await pilot.resize_terminal(100, 28)
+        wide = render_text(details.content, width=100)
+        assert "Coverage and notes" in wide
 
         store.begin_run("new-attempt", run.target_id, "2027-01-02T00:00:00+00:00")
         await pilot.press("f5")
