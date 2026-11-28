@@ -19,13 +19,21 @@ from sarasec.baseline import LineMap
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Waiver
 from sarasec.core.store import Store, TriageAction
-from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, Severity
+from sarasec.findings.models import (
+    BaselineRelation,
+    CheckoutProvenance,
+    ModuleStatus,
+    RunStatus,
+    Severity,
+)
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
+from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.overview import TargetOverviewScreen
 from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
@@ -38,6 +46,171 @@ def app_with_target(tmp_path: Path) -> tuple[WorkbenchApp, Store]:
         loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
     )
     return WorkbenchApp(RegistryTargetSource(store)), store
+
+
+async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
+    tmp_path: Path,
+) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding(),)),
+        module("signals.posthog", (finding("advice"),), mode="advisory"),
+        status=RunStatus.INCOMPLETE,
+        head="long-\x1b[31m" + "a" * 90 + "-end",
+        target="demo-app",
+        repository="example-org/demo-app",
+    )
+    store.save_run(run)
+    store.begin_run("other-target", "different", "2027-01-01T00:00:00+00:00")
+
+    async with app.run_test(size=(100, 28)) as pilot:
+        assert "o" not in app.active_bindings
+        await pilot.press("down", "enter", "o")
+        screen = app.screen
+        assert isinstance(screen, TargetOverviewScreen)
+        details = screen.query_one("#overview-run", Static)
+        await until(pilot, lambda: screen.record is not None, "target summary")
+        rendered = render_text(details.content)
+        assert "incomplete" in rendered and "not evaluated" in rendered
+        assert "Checks 1" in rendered and "Advisory 1" in rendered
+        assert "analyzed 5 files" in rendered and "Coverage and notes" in rendered
+        assert "Checkout observations  not recorded" in rendered
+        assert "\x1b" not in rendered and "[31m" not in rendered
+        assert "long-" in rendered
+
+        await pilot.resize_terminal(80, 12)
+        viewport = screen.query_one("#overview-content", VerticalScroll)
+        await until(pilot, lambda: viewport.max_scroll_y > 0, "short overview")
+        await pilot.resize_terminal(36, 12)
+        footer = screen.query_one(ShortcutFooter)
+        await until(pilot, lambda: footer.region.width == 36, "compact footer")
+        keys = list(footer.query(ShortcutKey))
+        assert {key.active.binding.action for key in keys} == {
+            "back",
+            "open_results",
+            "reload",
+            "help",
+            "quit",
+        }
+        assert all(key.region.area and footer.region.contains_region(key.region) for key in keys)
+        narrow = render_text(details.content, width=36)
+        assert "Outcome" in narrow and "Coverage:" in narrow
+        assert "-end" in narrow
+        await pilot.press("end")
+        await until(
+            pilot, lambda: viewport.scroll_y == viewport.max_scroll_y > 0, "overview bottom"
+        )
+
+        await pilot.press("enter")
+        assert isinstance(app.screen, ResultsScreen)
+        assert app.screen.record == run
+        assert app.screen.store is store
+        assert "o" not in app.screen.active_bindings
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is screen
+        assert screen.focused is viewport and viewport.scroll_y > 0
+        await pilot.resize_terminal(100, 28)
+        wide = render_text(details.content, width=100)
+        assert "Coverage and notes" in wide
+
+        store.begin_run("new-attempt", run.target_id, "2027-01-02T00:00:00+00:00")
+        await pilot.press("f5")
+        await until(
+            pilot,
+            lambda: "No stored report is available" in str(details.render()),
+            "unfinished attempt summary",
+        )
+        assert "running" in str(details.render())
+        assert not screen.check_action("open_results", ())
+        await pilot.press("enter")
+        assert app.screen_stack[-1] is screen
+    assert store.get_run(run.run_id) == run
+
+
+async def test_target_overview_handles_runs_with_the_same_start_time(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(), target="demo-app", repository="example-org/demo-app", head="declared-head"
+    ).model_copy(
+        update={
+            "checkout": CheckoutProvenance(
+                observed_head="before-head",
+                head_after="after-head",
+                state_before="clean",
+                state_after="clean",
+                revision_matches=False,
+            )
+        }
+    )
+    store.save_run(run)
+    async with app.run_test(size=(100, 28)) as pilot:
+        await pilot.press("down", "enter", "o")
+        screen = app.screen
+        assert isinstance(screen, TargetOverviewScreen)
+        details = screen.query_one("#overview-run", Static)
+        await until(pilot, lambda: screen.record is not None, "target summary")
+        summary = render_text(details.content)
+        assert "Observed head before  before-head" in summary
+        assert "Observed head after  after-head" in summary
+        assert "Declared head matches pre-run HEAD  no" in summary
+
+        store.begin_run("z-later", run.target_id, run.started_at)
+        await pilot.press("f5")
+        await until(
+            pilot,
+            lambda: "Multiple runs share the latest start time" in str(details.content),
+            "ambiguous latest start time",
+        )
+        assert screen.record is None
+        await pilot.press("enter")
+        assert app.screen_stack[-1] is screen
+        await pilot.press("h")
+        assert isinstance(app.screen, HistoryScreen)
+
+
+async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Path) -> None:
+    store = Store(tmp_path / "state")
+    store.register_target(
+        "missing-target", "example-org/demo-app", tmp_path / "missing.yaml", "digest"
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        footer = app.screen.query_one(ShortcutFooter)
+        await pilot.press("down", "enter")
+        await until(
+            pilot,
+            lambda: any(
+                key.active.binding.action == "overview" for key in footer.query(ShortcutKey)
+            ),
+            "overview shortcut for invalid target",
+        )
+        key = next(
+            key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview"
+        )
+        assert await pilot.click(key)
+        assert isinstance(app.screen, TargetOverviewScreen)
+        assert "Manifest invalid" in str(app.screen.query_one("#overview-target", Static).content)
+
+
+async def test_target_overview_rejects_a_report_for_another_repository(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "o")
+        screen = app.screen
+        assert isinstance(screen, TargetOverviewScreen)
+        details = screen.query_one("#overview-run", Static)
+        await until(pilot, lambda: "No runs recorded" in str(details.render()), "empty history")
+        assert not screen.check_action("open_results", ())
+
+        other = record(module(), target="demo-app", repository="example-org/other-repository")
+        store.save_run(other)
+        await pilot.press("f5")
+        await until(
+            pilot,
+            lambda: "different target or repository" in str(details.render()),
+            "repository mismatch",
+        )
+        assert not screen.check_action("open_results", ())
 
 
 async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) -> None:
