@@ -537,7 +537,17 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
         targets = app.screen.query_one(ShortcutFooter)
         assert targets.region.height == 2
 
-        await pilot.press("p")
+        def footer_sections(footer: ShortcutFooter) -> list[str]:
+            headings = footer.query(".shortcut-section").results(Static)
+            return list(dict.fromkeys(str(heading.content) for heading in headings))
+
+        assert footer_sections(targets) == ["Navigation", "More"]
+        await pilot.press("m")
+        await pilot.pause()
+        modules = app.screen.query_one(ShortcutFooter)
+        assert modules.region.height == 2
+        assert footer_sections(modules) == ["Navigation", "Actions", "More"]
+        await pilot.press("escape", "p")
         plan = app.screen.query_one(ShortcutFooter)
         await pilot.pause()
         assert plan is not targets and plan.region.height == 2

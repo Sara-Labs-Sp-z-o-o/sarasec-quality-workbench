@@ -1,8 +1,9 @@
 """Clickable shortcut footers with a shared layout across screens."""
 
 from collections.abc import Iterable
+from enum import IntEnum
+from itertools import groupby
 
-from rich.cells import cell_len
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import ActiveBinding, Binding, BindingType
@@ -11,10 +12,68 @@ from textual.events import Click, Resize
 from textual.widgets import Footer, Static
 
 
+class ShortcutGroup(IntEnum):
+    NAVIGATION = 0
+    ACTIONS = 1
+    MORE = 2
+
+    @property
+    def label(self) -> str:
+        return self.name.title()
+
+
+_NAVIGATION_ACTIONS = {
+    "back",
+    "cancel",
+    "dismiss",
+    "finding_counts",
+    "history",
+    "inspect_plugin",
+    "launch",
+    "modules",
+    "next_history",
+    "next_page",
+    "open_finding",
+    "open_reference",
+    "open_run",
+    "open_selected",
+    "page_details",
+    "plan",
+    "previous_history",
+    "previous_page",
+    "results",
+    "run",
+    "show_advisories",
+    "toggle_activity",
+}
+_MORE_ACTIONS = {"command_palette", "help", "quit"}
+
+
+def _group(binding: Binding) -> ShortcutGroup:
+    action = binding.action.partition("(")[0].rsplit(".", 1)[-1]
+    if action in _NAVIGATION_ACTIONS:
+        return ShortcutGroup.NAVIGATION
+    if action in _MORE_ACTIONS:
+        return ShortcutGroup.MORE
+    return ShortcutGroup.ACTIONS
+
+
 def _shortcut_text(app: App[None], binding: Binding) -> Text:
-    text = Text(app.get_key_display(binding), style="bold cyan")
+    text = Text()
+    text.append(app.get_key_display(binding), style="bold cyan")
     text.append(f" {binding.description}")
     return text
+
+
+def _row_width(entries: Iterable[tuple[ShortcutGroup, int]]) -> int:
+    width = 0
+    previous = None
+    for group, shortcut_width in entries:
+        if group != previous:
+            width += len(group.label) + 2
+            previous = group
+        width += shortcut_width
+    return width
 
 
 def _visible_bindings(bindings: Iterable[Binding], palette_key: str) -> Iterable[Binding]:
@@ -42,7 +101,10 @@ def single_row_width(app: App[None], screens: Iterable[Iterable[BindingType]]) -
         by_key = {binding.key: binding for binding in common}
         by_key.update((binding.key, binding) for binding in Binding.make_bindings(bindings))
         shown = _visible_bindings(by_key.values(), app.COMMAND_PALETTE_BINDING)
-        widest = max(widest, sum(_shortcut_text(app, binding).cell_len + 2 for binding in shown))
+        widths = sorted(
+            (_group(binding), _shortcut_text(app, binding).cell_len + 2) for binding in shown
+        )
+        widest = max(widest, _row_width(widths))
     return widest
 
 
@@ -67,7 +129,8 @@ class ShortcutFooter(Footer):
     DEFAULT_CSS = """
     ShortcutFooter { layout: vertical; }
     ShortcutFooter .shortcut-row { height: 1; width: auto; }
-    ShortcutKey { width: auto; height: 1; padding: 0 1; text-wrap: nowrap; }
+    ShortcutKey, .shortcut-section { width: auto; height: 1; padding: 0 1; text-wrap: nowrap; }
+    .shortcut-section { color: $text-accent; text-style: bold; background: $surface; }
     ShortcutKey:hover { background: $block-hover-background; }
     ShortcutKey.-disabled { text-style: dim; }
     """
@@ -107,24 +170,30 @@ class ShortcutFooter(Footer):
         }
         palette_key = app.COMMAND_PALETTE_BINDING if self.show_command_palette else ""
         entries = [
-            (active[binding.key], _shortcut_text(app, binding))
+            (_group(binding), active[binding.key], _shortcut_text(app, binding))
             for binding in _visible_bindings(
                 (item.binding for item in active.values()), palette_key
             )
         ]
-        widths = [cell_len(label.plain) + 2 for _, label in entries]
-        total = sum(widths)
+        entries.sort(key=lambda entry: entry[0])
+        widths = [(group, label.cell_len + 2) for group, _, label in entries]
         available = self.size.width or self.screen.size.width
-        two_rows = self._set_rows(available, total)
+        two_rows = self._set_rows(available, _row_width(widths))
         split = len(entries)
         if two_rows and len(entries) > 1:
-            split = min(
-                range(1, len(entries)),
-                key=lambda index: abs(total - 2 * sum(widths[:index])),
-            )
+
+            def split_score(index: int) -> tuple[int, bool, int]:
+                upper = _row_width(widths[:index])
+                lower = _row_width(widths[index:])
+                inside_group = widths[index - 1][0] == widths[index][0]
+                return max(0, max(upper, lower) - available), inside_group, abs(upper - lower)
+
+            split = min(range(1, len(entries)), key=split_score)
 
         rows = (entries[:split], entries[split:]) if two_rows else (entries,)
         for row in rows:
             with Horizontal(classes="shortcut-row"):
-                for shortcut, label in row:
-                    yield ShortcutKey(shortcut, label)
+                for group, shortcuts in groupby(row, key=lambda entry: entry[0]):
+                    yield Static(group.label, classes="shortcut-section", markup=False)
+                    for _, shortcut, label in shortcuts:
+                        yield ShortcutKey(shortcut, label)
