@@ -19,6 +19,7 @@ from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
+from sarasec.tui.diagnostics import DiagnosticsScreen
 from sarasec.tui.export import ExportScreen, ReportPreviewScreen
 from sarasec.tui.findings import (
     ComparisonChangesScreen,
@@ -93,6 +94,7 @@ class HelpScreen(ModalScreen[None]):
                     ("M / P", "Modules / plan preview"),
                     ("O / H", "Target overview / run history"),
                     ("R", "Run selected target"),
+                    ("F2", "Runtime and plugin diagnostics"),
                     ("Ctrl+Q", "Quit from any screen"),
                 ),
             )
@@ -160,6 +162,7 @@ class WorkbenchApp(App[None]):
         Binding("r", "run", "Run"),
         Binding("h", "history", "History"),
         Binding("o", "overview", "Overview"),
+        Binding("f2", "diagnostics", "Diagnostics"),
         Binding("down", "focus_run", show=False, priority=True),
         Binding("up", "focus_profile", show=False, priority=True),
     ]
@@ -184,6 +187,7 @@ class WorkbenchApp(App[None]):
             ComparisonChangesScreen,
             ComparisonScreen,
             CoordinatorPreviewScreen,
+            DiagnosticsScreen,
             DiffScreen,
             DiscardScreen,
             ExportScreen,
@@ -291,6 +295,9 @@ class WorkbenchApp(App[None]):
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
+    def action_diagnostics(self) -> None:
+        self.push_screen(DiagnosticsScreen(self.store))
+
     def action_overview(self) -> None:
         if self.selected_target is not None:
             self.push_screen(TargetOverviewScreen(self.store, self.selected_target))
@@ -306,6 +313,16 @@ class WorkbenchApp(App[None]):
             self.action_run()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "diagnostics":
+            return self.screen is self.screen_stack[0]
+        if isinstance(self.screen, DiagnosticsScreen) and action in {
+            "history",
+            "modules",
+            "overview",
+            "plan",
+            "run",
+        }:
+            return False
         if action == "overview":
             return self.selected_target is not None and not any(
                 isinstance(screen, TargetOverviewScreen) for screen in self.screen_stack
