@@ -511,7 +511,7 @@ def test_module_results_align_columns_and_keep_long_names() -> None:
 
 
 async def test_findings_search_and_pagination(tmp_path: Path) -> None:
-    from textual.widgets import Input
+    from sarasec.tui.footer import ShortcutKey
 
     app, store = app_with_target(tmp_path)
     findings = tuple(
@@ -519,52 +519,125 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
     )
     store.save_run(record(module(findings=findings), target="demo-app"))
     async with app.run_test(size=(100, 24)) as pilot:
-        await pilot.press("down", "enter", "h", "enter")
+        await pilot.press("down", "enter", "h")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, HistoryScreen)
+                and app.screen.is_mounted
+                and bool(app.screen.run_ids)
+                and any(
+                    listing.highlighted_child is not None
+                    for listing in app.screen.query("#history-list").results(ListView)
+                )
+            ),
+            "the mounted run history",
+        )
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, ResultsScreen) and app.screen.is_mounted,
+            "the mounted results screen",
+        )
         assert isinstance(app.screen, ResultsScreen)
         screen = app.screen
-        for _ in range(50):
-            if len(screen.findings) == 50:
-                break
-            await pilot.pause(0.1)
-        assert len(screen.findings) == 50
-        assert "1–50 of 52" in str(screen.query_one("#findings-heading", Static).render())
+        listing = screen.query_one("#findings-list", ListView)
+        heading = screen.query_one("#findings-heading", Static)
+        search = screen.query_one("#findings-search", Input)
+
+        async def expect_page(count: int, label: str, first_rule: str) -> None:
+            await until(
+                pilot,
+                lambda: (
+                    len(screen.findings) == count
+                    and len(listing.children) == count
+                    and listing.has_focus
+                    and listing.index == 0
+                    and label in str(heading.render())
+                ),
+                f"the findings page {label}",
+            )
+            assert screen.findings[0][1].rule_id == first_rule
+
+        async def open_finding(rule_id: str) -> None:
+            await pilot.press("enter")
+            await until(
+                pilot,
+                lambda: isinstance(pilot.app.screen, FindingScreen) and pilot.app.screen.is_mounted,
+                f"the mounted detail for {rule_id}",
+            )
+            detail = pilot.app.screen
+            assert rule_id in str(detail.query_one("#finding-detail", Static).render())
+            await pilot.press("escape")
+            await until(
+                pilot,
+                lambda: pilot.app.screen is screen and not detail.is_attached,
+                "the results screen after closing the detail",
+            )
+
+        await expect_page(50, "1–50 of 52", "RULE-000")
         await pilot.press("right_square_bracket")
-        assert len(screen.findings) == 2 and screen.findings[0][1].rule_id == "RULE-050"
-        assert "51–52 of 52" in str(screen.query_one("#findings-heading", Static).render())
-        await pilot.press("enter")
-        assert isinstance(app.screen, FindingScreen)
-        assert "RULE-050" in str(app.screen.query_one("#finding-detail", Static).render())
-        await pilot.press("escape", "left_square_bracket")
+        await expect_page(2, "51–52 of 52", "RULE-050")
+        await open_finding("RULE-050")
+        await pilot.press("left_square_bracket")
+        await expect_page(50, "1–50 of 52", "RULE-000")
         assert screen.page == 0
         await pilot.press("slash")
-        search = screen.query_one("#findings-search", Input)
-        assert search.has_focus
+        await until(pilot, lambda: search.has_focus, "the search input")
         await pilot.press("r", "u", "l", "e", "minus", "0", "5", "1")
         assert search.value == "rule-051"
         await pilot.press("enter")
-        assert len(screen.findings) == 1 and screen.findings[0][1].rule_id == "RULE-051"
-        assert "1–1 of 1" in str(screen.query_one("#findings-heading", Static).render())
-        await pilot.press("enter")
-        assert isinstance(app.screen, FindingScreen)
-        assert "RULE-051" in str(app.screen.query_one("#finding-detail", Static).render())
-        await pilot.press("escape", "slash")
+        await expect_page(1, "1–1 of 1", "RULE-051")
+        await open_finding("RULE-051")
+        await pilot.press("slash")
+        await until(
+            pilot,
+            lambda: (
+                search.has_focus
+                and all(key.active.binding.key != "c" for key in screen.query(ShortcutKey))
+            ),
+            "the search input and editing shortcuts",
+        )
         search.value = "no-match"
         await pilot.press("enter")
-        assert "No findings match" in str(screen.query_one("#findings-heading", Static).render())
-        assert not screen.query_one("#findings-list", ListView).display
+        await until(
+            pilot,
+            lambda: (
+                not listing.display
+                and "No findings match" in str(heading.render())
+                and "c" in app.active_bindings
+            ),
+            "the empty search results and clear shortcut",
+        )
         assert app.active_bindings["c"].binding.description == "Clear search"
-        for _ in range(5):  # the footer recomposes as bindings change: look the key up afresh
-            try:
-                await click_footer_key(pilot, screen, "c", lambda: not screen.search_query)
-            except AssertionError:  # the key is gone because an earlier click already cleared it
-                pass
+        await until(
+            pilot,
+            lambda: any(
+                key.active.binding.key == "c" and key.active.enabled and key.is_on_screen
+                for key in screen.query(ShortcutKey)
+            ),
+            "the current clear-search shortcut",
+        )
+        for _ in range(5):
+            await click_footer_key(pilot, screen, "c", lambda: not screen.search_query)
             for _ in range(10):
-                if len(screen.findings) == 50:
+                if not screen.search_query:
                     break
                 await pilot.pause(0.1)
-            if len(screen.findings) == 50:
+            if not screen.search_query:
                 break
-        assert len(screen.findings) == 50 and len(screen.matches) == 52
+        await until(
+            pilot,
+            lambda: (
+                len(screen.findings) == 50
+                and len(screen.matches) == 52
+                and not screen.search_query
+                and len(listing.children) == 50
+                and listing.index == 0
+                and "1–50 of 52" in str(heading.render())
+            ),
+            "the cleared search and first page",
+        )
         assert screen.search_query == "" and search.value == ""
         assert "c" not in app.active_bindings
 
