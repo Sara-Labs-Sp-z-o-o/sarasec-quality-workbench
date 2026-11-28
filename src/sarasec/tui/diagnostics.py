@@ -108,8 +108,7 @@ class DiagnosticsScreen(Screen[None]):
         with VerticalScroll(id="diagnostics-content"):
             yield Static(Text("DIAGNOSTICS", style="bold cyan"), markup=False)
             yield Static(
-                "Plan shows adapter availability. Required executables are looked up "
-                "during a run.",
+                "Plan shows adapter availability. Required executables are looked up during a run.",
                 markup=False,
             )
             yield Static("Reading diagnostics…", id="diagnostics-report", markup=False)
