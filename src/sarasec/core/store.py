@@ -332,18 +332,30 @@ class Store:
         return conn
 
     def register_target(
-        self, target_id: str, repository: str, manifest_path: Path, digest: str
+        self,
+        target_id: str,
+        repository: str,
+        manifest_path: Path,
+        digest: str,
+        *,
+        replace: bool = True,
     ) -> None:
         now = datetime.now(UTC).replace(microsecond=0).isoformat()
+        conflict = (
+            " ON CONFLICT(id) DO UPDATE SET repository=excluded.repository,"
+            " manifest_path=excluded.manifest_path, manifest_digest=excluded.manifest_digest"
+            if replace
+            else " ON CONFLICT(id) DO NOTHING"
+        )
         with closing(self._connect()) as conn:
-            conn.execute(
+            result = conn.execute(
                 "INSERT INTO targets"
                 " (id, repository, manifest_path, manifest_digest, registered_at)"
-                " VALUES (?, ?, ?, ?, ?)"
-                " ON CONFLICT(id) DO UPDATE SET repository=excluded.repository,"
-                " manifest_path=excluded.manifest_path, manifest_digest=excluded.manifest_digest",
+                " VALUES (?, ?, ?, ?, ?)" + conflict,
                 (target_id, repository, str(manifest_path), digest, now),
             )
+            if result.rowcount == 0:
+                raise StoreError(f"Target {target_id!r} is already registered.")
 
     def list_targets(self) -> list[RegisteredTarget]:
         with closing(self._connect()) as conn:

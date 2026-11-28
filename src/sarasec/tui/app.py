@@ -44,6 +44,7 @@ from sarasec.tui.plan import PlanScreen
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.run import RunScreen
 from sarasec.tui.tables import table_headings, table_row
+from sarasec.tui.target_registration import TargetRegistrationScreen
 from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen
 
@@ -93,6 +94,7 @@ class HelpScreen(ModalScreen[None]):
                 (
                     ("M / P", "Modules / plan preview"),
                     ("O / H", "Target overview / run history"),
+                    ("A", "Add an existing target manifest"),
                     ("R", "Run selected target"),
                     ("F2", "Runtime and plugin diagnostics"),
                     ("Ctrl+Q", "Quit from any screen"),
@@ -163,6 +165,7 @@ class WorkbenchApp(App[None]):
         Binding("h", "history", "History"),
         Binding("o", "overview", "Overview"),
         Binding("f2", "diagnostics", "Diagnostics"),
+        Binding("a", "add_target", "Add target"),
         Binding("down", "focus_run", show=False, priority=True),
         Binding("up", "focus_profile", show=False, priority=True),
     ]
@@ -204,6 +207,7 @@ class WorkbenchApp(App[None]):
             RevisionScreen,
             RunScreen,
             TargetOverviewScreen,
+            TargetRegistrationScreen,
             TriageScreen,
             WaiverProposalScreen,
         )
@@ -246,22 +250,40 @@ class WorkbenchApp(App[None]):
             yield Button("Run selected target", id="run-target", disabled=True)
         yield ShortcutFooter()
 
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
+        await self._refresh_targets()
+
+    async def _refresh_targets(self, registered_id: str | None = None) -> None:
+        target_list = self.query_one("#targets", ListView)
+        status = self.query_one("#status", Static)
+        self.selected_target = None
+        self.query_one("#profile", Select).disabled = True
+        self.query_one("#run-target", Button).disabled = True
+        self.query_one("#selection", Static).update("Select a target to preview or run its plan.")
+        self.screen.refresh_bindings()
+        self.targets = []
+        await target_list.clear()
+        self.query_one("#target-columns", Static).display = False
         try:
             self.targets = self.target_source.list_targets()
         except (OSError, sqlite3.Error, StoreError) as exc:
-            self.query_one("#status", Static).update(
-                f"Unable to load target registry: {safe_text(str(exc))}"
-            )
+            status.update(f"Unable to load target registry: {safe_text(str(exc))}")
             return
         if not self.targets:
-            self.query_one("#status", Static).update(
-                "No targets registered. Use sarasec targets add <manifest>."
+            hint = (
+                "Press A to add a manifest."
+                if self._can_add_target()
+                else "Add a manifest in the CLI."
             )
+            status.update(f"No targets registered. {hint}")
             return
-        self.query_one("#status", Static).update("Select a target. No scan will be started.")
-        target_list = self.query_one("#targets", ListView)
+        status.update(
+            f"Registered {safe_text(registered_id)}. Press Enter to select."
+            if registered_id is not None
+            else "Select a target. No scan will be started."
+        )
         self.query_one("#target-columns", Static).display = True
+        rows = []
         for target in self.targets:
             row = table_row(
                 (3, 5, 2),
@@ -269,7 +291,13 @@ class WorkbenchApp(App[None]):
                 Text(safe_text(target.repository)),
                 Text("Invalid", style="red") if target.error else Text("Ready", style="green"),
             )
-            target_list.append(ListItem(Label(row)))
+            rows.append(ListItem(Label(row)))
+        await target_list.extend(rows)
+        if registered_id is not None:
+            target_list.index = next(
+                (index for index, target in enumerate(self.targets) if target.id == registered_id),
+                None,
+            )
         target_list.focus()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
@@ -295,6 +323,16 @@ class WorkbenchApp(App[None]):
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
+    def _can_add_target(self) -> bool:
+        return isinstance(self.target_source, RegistryTargetSource)
+
+    async def _target_added(self, target_id: str | None) -> None:
+        if target_id is not None:
+            await self._refresh_targets(target_id)
+
+    def action_add_target(self) -> None:
+        self.push_screen(TargetRegistrationScreen(self.store), self._target_added)
+
     def action_diagnostics(self) -> None:
         self.push_screen(DiagnosticsScreen(self.store))
 
@@ -313,9 +351,14 @@ class WorkbenchApp(App[None]):
             self.action_run()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if isinstance(self.screen, TargetRegistrationScreen) and self.screen.busy:
+            if action in {"help", "command_palette"}:
+                return False
+        if action == "add_target":
+            return self._can_add_target() and self.screen is self.screen_stack[0]
         if action == "diagnostics":
             return self.screen is self.screen_stack[0]
-        if isinstance(self.screen, DiagnosticsScreen) and action in {
+        if isinstance(self.screen, (DiagnosticsScreen, TargetRegistrationScreen)) and action in {
             "history",
             "modules",
             "overview",
@@ -341,7 +384,10 @@ class WorkbenchApp(App[None]):
 
     async def action_quit(self) -> None:
         for screen in reversed(self.screen_stack):
-            if isinstance(screen, (ExportScreen, TriageScreen)) and screen.defer_quit():
+            if (
+                isinstance(screen, (ExportScreen, TargetRegistrationScreen, TriageScreen))
+                and screen.defer_quit()
+            ):
                 return
         await super().action_quit()
 

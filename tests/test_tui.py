@@ -17,7 +17,7 @@ from textual.containers import VerticalScroll
 from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.screen import Screen
-from textual.widgets import Button, Input, ListItem, Select, Static
+from textual.widgets import Button, Input, ListItem, ListView, Select, Static
 from tui_render_support import quit_with_ctrl_q
 from typer.testing import CliRunner
 
@@ -29,6 +29,7 @@ from sarasec.tui import diagnostics
 from sarasec.tui.app import HelpScreen, WorkbenchApp
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.target_registration import TargetRegistrationScreen
 
 
 def test_readme_screenshot_gallery_links_to_pngs() -> None:
@@ -653,3 +654,67 @@ def test_diagnostics_distinguishes_package_registration_states(
     assert ("digest_mismatch", "Package changed", "Version 1.0.0") in rows
     assert ("incompatible", "Incompatible host API", "Version 1.0.0") in rows
     assert "/private/path" not in str(rows)
+
+
+async def test_add_target_and_open_it_without_restarting(tmp_path: Path) -> None:
+    path = tmp_path / "demo manifest.yaml"
+    original = Path("examples/targets/demo/sarasec.yaml").read_bytes()
+    path.write_bytes(original)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 28)) as pilot:
+        home = app.screen
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        field = screen.query_one(Input)
+        submit = screen.query_one(Button)
+        assert screen.focused is field
+        field.value = str(path)
+        await pilot.resize_terminal(80, 12)
+        await pilot.press("down")
+        assert screen.focused is submit
+        await pilot.press("up")
+        assert screen.focused is field
+        await pilot.press("enter")
+        assert screen.focused is submit
+        assert not store.list_targets()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.screen_stack[-1] is home
+        assert home.focused is home.query_one(ListView)
+        assert "Registered demo-app" in str(home.query_one("#status", Static).content)
+        await pilot.press("enter")
+        assert app.selected_target is not None and app.selected_target.id == "demo-app"
+    stored = store.get_target("demo-app")
+    assert stored is not None and Path(stored.manifest_path) == path.resolve()
+    assert path.read_bytes() == original
+
+
+async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path) -> None:
+    invalid = tmp_path / "invalid.yaml"
+    invalid.write_text("[]", encoding="utf-8")
+    duplicate = Path("examples/targets/demo/sarasec.yaml").resolve()
+    store = Store(tmp_path / "state")
+    store.register_target("demo-app", "existing/repo", invalid, "original")
+    original = store.get_target("demo-app")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        field = screen.query_one(Input)
+        status = screen.query_one("#registration-status", Static)
+        field.value = str(invalid)
+        await pilot.press("enter", "enter")
+        await app.workers.wait_for_complete()
+        assert "YAML mapping" in str(status.content)
+        assert screen.focused is field
+        field.value = str(duplicate)
+        await pilot.press("enter", "enter")
+        await app.workers.wait_for_complete()
+        assert "already registered" in str(status.content)
+        assert app.screen_stack[-1] is screen
+        await pilot.press("escape")
+    assert store.get_target("demo-app") == original
