@@ -321,8 +321,13 @@ async def test_saved_module_revision_is_local_and_restorable(
         assert screen.query_one("#gate-confirmation").region.contains_region(button.region)
         if pilot.app.size.height == 10:
             details = screen.query_one("#gate-details", VerticalScroll)
+            async with asyncio.timeout(5):
+                while details.max_scroll_y <= 0:
+                    await pilot.pause(0.02)
             await pilot.press("pagedown")
-            assert details.scroll_target_y > 0
+            async with asyncio.timeout(5):
+                while details.scroll_target_y <= 0:
+                    await pilot.pause(0.02)
             assert field.has_focus
         await pilot.press("enter", "enter")
 
