@@ -292,7 +292,9 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert isinstance(advisories, ResultsScreen) and advisories.advisory
         assert [finding.rule_id for _, finding in advisories.findings] == ["SUGGESTION", "RUNTIME"]
         assert not advisories.query("#policy-context")
-        await pilot.press("slash", *"runtime", "enter", "enter")
+        await pilot.press("slash")
+        assert advisories.query_one("#findings-search", Input).has_focus
+        await pilot.press(*"runtime", "enter", "enter")
         assert isinstance(app.screen, FindingScreen)
         detail = str(app.screen.query_one("#finding-detail", Static).render())
         assert "ADVISORY" in detail and "RUNTIME" in detail and "SUGGESTION" not in detail

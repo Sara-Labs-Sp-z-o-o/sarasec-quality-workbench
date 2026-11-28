@@ -806,10 +806,12 @@ class ResultsScreen(Screen[None]):
                 yield from self._compose_context()
             with Vertical(id="findings-pane"):
                 yield Static(self.findings_label, id="findings-heading", markup=False)
-                yield Input(
+                search = Input(
                     placeholder="Search findings · Enter applies · empty clears",
                     id="findings-search",
                 )
+                search.display = False
+                yield search
                 yield Static("", id="findings-columns", markup=False)
                 yield ListView(id="findings-list")
         yield ShortcutFooter()
@@ -884,7 +886,6 @@ class ResultsScreen(Screen[None]):
         yield Static(render_modules(self.modules), id="results-modules", markup=False)
 
     async def on_mount(self) -> None:
-        self.query_one("#findings-search", Input).display = False
         await self._show_page()
 
     async def _show_page(self) -> None:
@@ -952,9 +953,8 @@ class ResultsScreen(Screen[None]):
         if items:
             await listing.extend(items)
             listing.index = 0
-            listing.focus()
-        else:
-            self.query_one("#results-context", VerticalScroll).focus()
+        if not self.query_one("#findings-search", Input).display:
+            self.set_focus(listing if items else self.query_one("#results-context", VerticalScroll))
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -990,7 +990,7 @@ class ResultsScreen(Screen[None]):
     def action_search_findings(self) -> None:
         search = self.query_one("#findings-search", Input)
         search.display = True
-        search.focus()
+        self.set_focus(search)
         self.refresh_bindings()
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -1129,9 +1129,7 @@ class FindingLocationScreen(Screen[None]):
                 before = clean(checkout.observed_head or "not recorded")
                 detail.append(f"Observed before  {before}\n")
                 detail.append(f"Observed after  {clean(checkout.head_after or 'not recorded')}\n")
-                detail.append(
-                    f"Checkout state  {checkout.state_before} / {checkout.state_after}\n"
-                )
+                detail.append(f"Checkout state  {checkout.state_before} / {checkout.state_after}\n")
                 match checkout.revision_matches:
                     case True:
                         revision_match = "yes"
