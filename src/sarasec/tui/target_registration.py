@@ -30,6 +30,10 @@ def _register(store: Store, value: str) -> str:
     return target.id
 
 
+class RegistrationFormScroll(VerticalScroll, can_focus=False):
+    pass
+
+
 class TargetRegistrationScreen(Screen[str | None]):
     AUTO_FOCUS = "#manifest-path"
     BINDINGS = [
@@ -42,6 +46,7 @@ class TargetRegistrationScreen(Screen[str | None]):
     #target-form Static { height: auto; }
     #manifest-path { width: 100%; }
     #register-target { margin-top: 1; }
+    #registration-status { height: auto; padding: 0 1; }
     """
 
     def __init__(self, store: Store) -> None:
@@ -52,16 +57,17 @@ class TargetRegistrationScreen(Screen[str | None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with VerticalScroll(id="target-form"):
+        with RegistrationFormScroll(id="target-form"):
             yield Static(Text("ADD TARGET", style="bold cyan"), markup=False)
             yield Static(
                 "Choose an existing manifest. Registration stores its location in SaraSec.",
                 markup=False,
             )
-            yield Static("", id="registration-status", markup=False)
+            yield Static("", id="registration-errors", markup=False)
             yield Label("Manifest path")
             yield Input(placeholder="path/to/sarasec.yaml", id="manifest-path")
             yield Button("Add target", id="register-target")
+        yield Static("", id="registration-status", markup=False)
         yield ShortcutFooter(include_app_navigation=False)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -99,6 +105,8 @@ class TargetRegistrationScreen(Screen[str | None]):
         field = self.query_one("#manifest-path", Input)
         button = self.query_one("#register-target", Button)
         status = self.query_one("#registration-status", Static)
+        errors = self.query_one("#registration-errors", Static)
+        errors.update("")
         value = field.value
         if not value.strip():
             status.update(Text("Enter a manifest path.", style="yellow"))
@@ -116,10 +124,12 @@ class TargetRegistrationScreen(Screen[str | None]):
                     details.append(f"\n• {clean(problem)}")
                 if len(exc.problems) > 5:
                     details.append(f"\n{len(exc.problems) - 5} more validation problems.")
-            status.update(details)
+            status.update(Text("Registration failed. Review the details above.", style="red"))
+            errors.update(details)
+            errors.scroll_visible(top=True, animate=False)
             self.busy = field.disabled = button.disabled = False
             if not self.quit_requested:
-                field.focus()
+                field.focus(scroll_visible=False)
                 self.refresh_bindings()
         else:
             self.busy = False

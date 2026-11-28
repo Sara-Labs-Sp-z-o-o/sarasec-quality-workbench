@@ -1,5 +1,6 @@
 """Keyboard-first interface backed by the shared target registry."""
 
+import asyncio
 import sqlite3
 from functools import cached_property
 from pathlib import Path
@@ -95,6 +96,7 @@ class HelpScreen(ModalScreen[None]):
                     ("M / P", "Modules / plan preview"),
                     ("O / H", "Target overview / run history"),
                     ("A", "Add an existing target manifest"),
+                    ("F5", "Refresh the target registry"),
                     ("R", "Run selected target"),
                     ("F2", "Runtime and plugin diagnostics"),
                     ("Ctrl+Q", "Quit from any screen"),
@@ -166,6 +168,7 @@ class WorkbenchApp(App[None]):
         Binding("o", "overview", "Overview"),
         Binding("f2", "diagnostics", "Diagnostics"),
         Binding("a", "add_target", "Add target"),
+        Binding("f5", "refresh_targets", "Refresh"),
         Binding("down", "focus_run", show=False, priority=True),
         Binding("up", "focus_profile", show=False, priority=True),
     ]
@@ -223,6 +226,7 @@ class WorkbenchApp(App[None]):
         )
         self.targets: list[Target] = []
         self.selected_target: Target | None = None
+        self._pending_registration: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -253,22 +257,30 @@ class WorkbenchApp(App[None]):
     async def on_mount(self) -> None:
         await self._refresh_targets()
 
-    async def _refresh_targets(self, registered_id: str | None = None) -> None:
+    async def _refresh_targets(self) -> None:
         target_list = self.query_one("#targets", ListView)
         status = self.query_one("#status", Static)
+        registered_id = self._pending_registration
+        previous_target = self.selected_target
+        highlighted_id = registered_id or (previous_target.id if previous_target else None)
+        status.update("Reading the target registry…")
+        try:
+            targets = await asyncio.to_thread(self.target_source.list_targets)
+        except (OSError, sqlite3.Error, StoreError) as exc:
+            prefix = f"Registered {safe_text(registered_id)}. " if registered_id else ""
+            status.update(
+                f"{prefix}Unable to load target registry: {safe_text(str(exc))}. Press F5 to retry."
+            )
+            return
+        self._pending_registration = None
         self.selected_target = None
         self.query_one("#profile", Select).disabled = True
         self.query_one("#run-target", Button).disabled = True
         self.query_one("#selection", Static).update("Select a target to preview or run its plan.")
         self.screen.refresh_bindings()
-        self.targets = []
         await target_list.clear()
+        self.targets = targets
         self.query_one("#target-columns", Static).display = False
-        try:
-            self.targets = self.target_source.list_targets()
-        except (OSError, sqlite3.Error, StoreError) as exc:
-            status.update(f"Unable to load target registry: {safe_text(str(exc))}")
-            return
         if not self.targets:
             hint = (
                 "Press A to add a manifest."
@@ -293,9 +305,9 @@ class WorkbenchApp(App[None]):
             )
             rows.append(ListItem(Label(row)))
         await target_list.extend(rows)
-        if registered_id is not None:
+        if highlighted_id is not None:
             target_list.index = next(
-                (index for index, target in enumerate(self.targets) if target.id == registered_id),
+                (index for index, target in enumerate(self.targets) if target.id == highlighted_id),
                 None,
             )
         target_list.focus()
@@ -328,7 +340,11 @@ class WorkbenchApp(App[None]):
 
     async def _target_added(self, target_id: str | None) -> None:
         if target_id is not None:
-            await self._refresh_targets(target_id)
+            self._pending_registration = target_id
+            await self._refresh_targets()
+
+    async def action_refresh_targets(self) -> None:
+        await self._refresh_targets()
 
     def action_add_target(self) -> None:
         self.push_screen(TargetRegistrationScreen(self.store), self._target_added)
@@ -356,7 +372,7 @@ class WorkbenchApp(App[None]):
                 return False
         if action == "add_target":
             return self._can_add_target() and self.screen is self.screen_stack[0]
-        if action == "diagnostics":
+        if action in {"diagnostics", "refresh_targets"}:
             return self.screen is self.screen_stack[0]
         if isinstance(self.screen, (DiagnosticsScreen, TargetRegistrationScreen)) and action in {
             "history",

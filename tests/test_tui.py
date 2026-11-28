@@ -7,6 +7,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -25,10 +26,10 @@ from sarasec.cli.app import app as cli_app
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
 from sarasec.plugins.registry import Availability, InstalledPlugin, PluginRegistry, RegistryError
-from sarasec.tui import diagnostics
+from sarasec.tui import diagnostics, target_registration
 from sarasec.tui.app import HelpScreen, WorkbenchApp
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
-from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.models import RegistryTargetSource, Target
 from sarasec.tui.target_registration import TargetRegistrationScreen
 
 
@@ -670,6 +671,10 @@ async def test_add_target_and_open_it_without_restarting(tmp_path: Path) -> None
         field = screen.query_one(Input)
         submit = screen.query_one(Button)
         assert screen.focused is field
+        await pilot.press("shift+tab")
+        assert screen.focused is submit
+        await pilot.press("tab")
+        assert screen.focused is field
         field.value = str(path)
         await pilot.resize_terminal(80, 12)
         await pilot.press("down")
@@ -706,15 +711,95 @@ async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path
         assert isinstance(screen, TargetRegistrationScreen)
         field = screen.query_one(Input)
         status = screen.query_one("#registration-status", Static)
+        errors = screen.query_one("#registration-errors", Static)
         field.value = str(invalid)
         await pilot.press("enter", "enter")
         await app.workers.wait_for_complete()
-        assert "YAML mapping" in str(status.content)
+        assert "YAML mapping" in str(errors.content)
+        assert "Registration failed" in str(status.content)
+        assert screen.region.contains_region(status.region) and status.region.area
         assert screen.focused is field
         field.value = str(duplicate)
         await pilot.press("enter", "enter")
         await app.workers.wait_for_complete()
-        assert "already registered" in str(status.content)
+        assert "already registered" in str(errors.content)
         assert app.screen_stack[-1] is screen
         await pilot.press("escape")
     assert store.get_target("demo-app") == original
+
+
+async def test_quit_waits_for_a_registration_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = target_registration._register
+
+    def delayed(store: Store, value: str) -> str:
+        entered.set()
+        if not release.wait(10):
+            raise AssertionError("test did not release registration")
+        return original(store, value)
+
+    monkeypatch.setattr(target_registration, "_register", delayed)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        screen.query_one(Input).value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        await pilot.press("enter", "enter")
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            await pilot.press("escape", "question_mark", "ctrl+p")
+            assert app.screen_stack[-1] is screen
+            app.simulate_key("ctrl+q")
+            async with asyncio.timeout(5):
+                while not screen.quit_requested:
+                    await asyncio.sleep(0.01)
+            assert app.is_running and not store.list_targets()
+        finally:
+            release.set()
+        async with asyncio.timeout(5):
+            while app.is_running:
+                await asyncio.sleep(0.01)
+    assert store.get_target("demo-app") is not None
+
+
+async def test_target_registration_survives_a_failed_list_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "state")
+    source = RegistryTargetSource(store)
+    app = WorkbenchApp(source)
+    read_targets = source.list_targets
+    broken = False
+
+    def list_targets() -> list[Target]:
+        if broken:
+            raise OSError("temporary registry problem")
+        return read_targets()
+
+    monkeypatch.setattr(source, "list_targets", list_targets)
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        screen.query_one(Input).value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        broken = True
+        await pilot.press("enter", "enter")
+        await app.workers.wait_for_complete()
+        status = app.query_one("#status", Static)
+        async with asyncio.timeout(5):
+            while "Press F5 to retry" not in str(status.content):
+                await pilot.pause(0.02)
+        assert "Registered demo-app" in str(status.content)
+        assert store.get_target("demo-app") is not None
+        broken = False
+        await pilot.press("f5")
+        async with asyncio.timeout(5):
+            while "Press Enter to select" not in str(status.content):
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        assert app.selected_target is not None and app.selected_target.id == "demo-app"
