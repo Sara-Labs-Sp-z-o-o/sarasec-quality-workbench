@@ -41,6 +41,9 @@ def test_key_value_secrets_are_removed(text: str) -> None:
         r'{"API_KEY":"opaque\" value"}',
         r'{"body":"{\"access_token\":\"opaque value\"}"}',
         "Authorization: Token opaque_value\nNext log entry",
+        "Authorization: ApiKey opaque_value",
+        "Authorization: DPoP opaque_value",
+        'Authorization: Digest username="opaque", response="opaque_value"',
     ],
 )
 def test_quoted_fields_and_authentication_headers_are_redacted(text: str) -> None:
