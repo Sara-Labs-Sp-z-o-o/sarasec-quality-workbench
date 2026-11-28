@@ -33,7 +33,16 @@ def _report_summary(record: RunRecord) -> Group:
     report.append(f"Declared head  {clean(record.head_sha or 'not recorded')}\n")
     checkout = record.checkout
     if checkout is not None:
-        report.append(f"Observed head  {clean(checkout.observed_head or 'not recorded')}\n")
+        report.append(f"Observed head before  {clean(checkout.observed_head or 'not recorded')}\n")
+        report.append(f"Observed head after  {clean(checkout.head_after or 'not recorded')}\n")
+        match checkout.revision_matches:
+            case True:
+                revision_match = "yes"
+            case False:
+                revision_match = "no"
+            case None:
+                revision_match = "unknown"
+        report.append(f"Declared head matches observed  {revision_match}\n")
         report.append(
             f"Checkout  {clean(checkout.state_before)} before · "
             f"{clean(checkout.state_after)} after\n"
@@ -61,7 +70,7 @@ class TargetOverviewScreen(Screen[None]):
     AUTO_FOCUS = "#overview-content"
     BINDINGS = [
         Binding("escape", "back", "Back"),
-        Binding("enter", "open_results", "Open results"),
+        Binding("enter", "open_results", "Results"),
         Binding("f5", "reload", "Refresh"),
     ]
     CSS = """
@@ -87,16 +96,21 @@ class TargetOverviewScreen(Screen[None]):
                 target.append(f"Manifest invalid  {clean(self.target.error)}", style="red")
             yield Static(target, id="overview-target", markup=False)
             yield Static("Loading latest run…", id="overview-run", markup=False)
-        yield ShortcutFooter()
+        yield ShortcutFooter(include_app_navigation=False)
 
     def on_mount(self) -> None:
         self.action_reload()
 
     def _read_latest(self) -> tuple[RunRecord | None, Text]:
-        rows = self.store.list_runs(target_id=self.target.id, limit=1)
+        rows = self.store.list_runs(target_id=self.target.id, limit=2)
         if not rows:
             return None, Text("No runs recorded for this target.", style="dim")
         run_id, target_id, state, started_at = rows[0]
+        if len(rows) > 1 and rows[1][3] == started_at:
+            return None, Text(
+                "Multiple runs share the latest start time. Press H to choose a run in History.",
+                style="yellow",
+            )
         if target_id != self.target.id:
             raise StoreError("The run entry belongs to a different target.")
         record = self.store.get_run(run_id)
@@ -104,7 +118,7 @@ class TargetOverviewScreen(Screen[None]):
             latest = Text()
             latest.append("LATEST RUN ENTRY\n", style="bold cyan")
             latest.append(clean(state), style=status_style(state))
-            latest.append(" · No stored report is available. Open History to inspect earlier runs.")
+            latest.append(" · No stored report is available. Press H to inspect earlier runs.")
             return None, latest
         if record.target_id != target_id or record.repository != self.target.repository:
             raise StoreError("The stored report belongs to a different target or repository.")

@@ -19,12 +19,19 @@ from sarasec.baseline import LineMap
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Waiver
 from sarasec.core.store import Store, TriageAction
-from sarasec.findings.models import BaselineRelation, ModuleStatus, RunStatus, Severity
+from sarasec.findings.models import (
+    BaselineRelation,
+    CheckoutProvenance,
+    ModuleStatus,
+    RunStatus,
+    Severity,
+)
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
+from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
 from sarasec.tui.overview import TargetOverviewScreen
 from sarasec.tui.triage import TriageScreen
@@ -75,6 +82,17 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         viewport = screen.query_one("#overview-content", VerticalScroll)
         await until(pilot, lambda: viewport.max_scroll_y > 0, "short overview")
         await pilot.resize_terminal(36, 12)
+        footer = screen.query_one(ShortcutFooter)
+        await until(pilot, lambda: footer.region.width == 36, "compact footer")
+        keys = list(footer.query(ShortcutKey))
+        assert {key.active.binding.action for key in keys} == {
+            "back",
+            "open_results",
+            "reload",
+            "help",
+            "quit",
+        }
+        assert all(key.region.area and footer.region.contains_region(key.region) for key in keys)
         narrow = render_text(details.content, width=36)
         assert "Outcome" in narrow and "Coverage:" in narrow
         assert "-end" in narrow
@@ -87,6 +105,7 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         assert isinstance(app.screen, ResultsScreen)
         assert app.screen.record == run
         assert app.screen.store is store
+        assert "o" not in app.screen.active_bindings
         await pilot.press("escape")
         assert app.screen_stack[-1] is screen
         assert screen.focused is viewport and viewport.scroll_y > 0
@@ -106,6 +125,67 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         await pilot.press("enter")
         assert app.screen_stack[-1] is screen
     assert store.get_run(run.run_id) == run
+
+
+async def test_target_overview_handles_runs_with_the_same_start_time(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(), target="demo-app", repository="example-org/demo-app", head="declared-head"
+    ).model_copy(
+        update={
+            "checkout": CheckoutProvenance(
+                observed_head="before-head",
+                head_after="after-head",
+                state_before="clean",
+                state_after="clean",
+                revision_matches=False,
+            )
+        }
+    )
+    store.save_run(run)
+    async with app.run_test(size=(100, 28)) as pilot:
+        await pilot.press("down", "enter", "o")
+        screen = app.screen
+        assert isinstance(screen, TargetOverviewScreen)
+        details = screen.query_one("#overview-run", Static)
+        await until(pilot, lambda: screen.record is not None, "target summary")
+        summary = render_text(details.content)
+        assert "Observed head before  before-head" in summary
+        assert "Observed head after  after-head" in summary
+        assert "Declared head matches observed  no" in summary
+
+        store.begin_run("z-later", run.target_id, run.started_at)
+        await pilot.press("f5")
+        await until(
+            pilot,
+            lambda: "Multiple runs share the latest start time" in str(details.content),
+            "ambiguous latest start time",
+        )
+        assert screen.record is None
+        await pilot.press("enter")
+        assert app.screen_stack[-1] is screen
+        await pilot.press("h")
+        assert isinstance(app.screen, HistoryScreen)
+
+
+async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Path) -> None:
+    store = Store(tmp_path / "state")
+    store.register_target(
+        "missing-target", "example-org/demo-app", tmp_path / "missing.yaml", "digest"
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        footer = app.screen.query_one(ShortcutFooter)
+        await pilot.press("down", "enter")
+        await until(
+            pilot,
+            lambda: any(key.active.binding.action == "overview" for key in footer.query(ShortcutKey)),
+            "overview shortcut for invalid target",
+        )
+        key = next(key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview")
+        assert await pilot.click(key)
+        assert isinstance(app.screen, TargetOverviewScreen)
+        assert "Manifest invalid" in str(app.screen.query_one("#overview-target", Static).content)
 
 
 async def test_target_overview_rejects_a_report_for_another_repository(tmp_path: Path) -> None:

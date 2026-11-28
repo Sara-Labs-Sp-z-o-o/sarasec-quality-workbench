@@ -265,6 +265,7 @@ class WorkbenchApp(App[None]):
         self.query_one("#run-target", Button).disabled = profile.disabled
         if not profile.disabled:
             profile.focus()
+        self.screen.refresh_bindings()
 
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
@@ -285,8 +286,8 @@ class WorkbenchApp(App[None]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "overview":
-            return self.selected_target is not None and not isinstance(
-                self.screen, TargetOverviewScreen
+            return self.selected_target is not None and not any(
+                isinstance(screen, TargetOverviewScreen) for screen in self.screen_stack
             )
         if action == "history" and isinstance(self.screen, HistoryScreen):
             return False
