@@ -64,7 +64,7 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         await until(pilot, lambda: screen.record is not None, "target summary")
         rendered = render_text(details.content)
         assert "incomplete" in rendered and "not evaluated" in rendered
-        assert "1 check findings" in rendered and "1 advisory" in rendered
+        assert "Checks 1" in rendered and "Advisory 1" in rendered
         assert "analyzed 5 files" in rendered
         await pilot.resize_terminal(36, 12)
         narrow = render_text(details.content, width=36)

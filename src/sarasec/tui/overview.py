@@ -50,7 +50,7 @@ def _report_summary(record: RunRecord) -> Group:
         len(module.findings) for module in record.modules if module.mode == Mode.ADVISORY
     )
     checks = len(record.findings) - advisory
-    report.append(f"Findings  {checks} check findings · {advisory} advisory\n\n")
+    report.append(f"Findings  Checks {checks} · Advisory {advisory}\n\n")
     return Group(report, render_modules(record.modules))
 
 
@@ -98,7 +98,7 @@ class TargetOverviewScreen(Screen[None]):
         record = self.store.get_run(run_id)
         if record is None:
             return None, (
-                f"Latest run entry · {clean(state)}. No stored report is available yet. "
+                f"Latest run entry · {clean(state)}. No stored report is available. "
                 "Open History to inspect earlier runs."
             )
         if record.target_id != target_id or record.repository != self.target.repository:
