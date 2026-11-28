@@ -908,7 +908,7 @@ async def test_activity_shows_latest_error_and_copies_only_sanitized_events(tmp_
 
     from textual.widgets import Input, Static
 
-    from sarasec.findings.models import ModuleResult, ModuleStatus
+    from sarasec.findings.models import Coverage, ModuleResult, ModuleStatus
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.run import RunProgress, RunScreen
@@ -929,7 +929,11 @@ async def test_activity_shows_latest_error_and_copies_only_sanitized_events(tmp_
             "latest error Authorization: Token synthetic_header_value",
         ):
             result = ModuleResult(
-                key="quality.ruff", mode="audit", status=ModuleStatus.ERROR, reason=reason
+                key="quality.ruff",
+                mode="audit",
+                status=ModuleStatus.ERROR,
+                reason=reason,
+                coverage=Coverage(analyzed=3, unit="files\x1b[31m"),
             )
             screen.on_run_progress(RunProgress(result.key, result))
         screen.action_toggle_activity()
@@ -947,6 +951,7 @@ async def test_activity_shows_latest_error_and_copies_only_sanitized_events(tmp_
         assert "2 earlier events omitted" in app.clipboard
         assert r'older error {"body":"{\"access_token\":[REDACTED]' in app.clipboard
         assert "latest error Authorization: [REDACTED]" in app.clipboard
+        assert "analyzed 3 files" in app.clipboard and "\x1b" not in app.clipboard
         assert "synthetic_json_value" not in app.clipboard
         assert "synthetic_header_value" not in app.clipboard
 
