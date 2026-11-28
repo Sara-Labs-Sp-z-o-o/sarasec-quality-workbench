@@ -123,6 +123,94 @@ def test_prune_previews_removal_and_preserves_active_runs() -> None:
     )
 
 
+def test_state_check_reports_missing_and_invalid_state_without_rewriting_it() -> None:
+    from sarasec.core.store import Store
+
+    path = Store().path
+    missing = runner.invoke(app, ["state", "check"])
+    assert missing.exit_code == 3 and "No local state database" in missing.output
+    assert not path.exists()
+
+    path.parent.mkdir(parents=True)
+    path.touch()
+    uninitialized = runner.invoke(app, ["state", "check"])
+    assert uninitialized.exit_code == 3 and "Unsupported local state schema" in uninitialized.output
+    assert path.stat().st_size == 0
+
+    original = b"synthetic corrupt database"
+    path.write_bytes(original)
+    invalid = runner.invoke(app, ["state", "check"])
+    assert invalid.exit_code == 3 and "Cannot check local state" in invalid.output
+    assert path.read_bytes() == original
+
+
+def test_state_check_verifies_foreign_key_references() -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    healthy = runner.invoke(app, ["state", "check"])
+    assert healthy.exit_code == 0 and "integrity check passed" in healthy.output
+
+    with closing(sqlite3.connect(store.path)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO module_results (run_id, key, status, duration_ms) VALUES (?, ?, ?, ?)",
+            ("missing-run", "quality.ruff", "passed", 0),
+        )
+    orphan = runner.invoke(app, ["state", "check"])
+    assert orphan.exit_code == 3 and "integrity check failed" in orphan.output
+
+    with closing(sqlite3.connect(store.path)) as conn, conn:
+        conn.execute("DROP TABLE module_results")
+        conn.execute(
+            "CREATE TABLE module_results (run_id TEXT NOT NULL, key TEXT NOT NULL, "
+            "status TEXT NOT NULL, reason TEXT, duration_ms INTEGER NOT NULL, "
+            "PRIMARY KEY (run_id, key))"
+        )
+    missing_key = runner.invoke(app, ["state", "check"])
+    assert missing_key.exit_code == 3 and "missing required" in missing_key.output
+
+
+def test_state_check_matches_required_objects_to_the_recorded_version() -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sarasec.core.store import MIGRATIONS, Store, migrate
+
+    path = Store().path
+    path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(path)) as conn:
+        migrate(conn, MIGRATIONS[:1])
+    assert runner.invoke(app, ["state", "check"]).exit_code == 0
+    with closing(sqlite3.connect(path)) as conn, conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        conn.execute("DROP TABLE targets")
+    incomplete = runner.invoke(app, ["state", "check"])
+    assert incomplete.exit_code == 3 and "missing required objects" in incomplete.output
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE targets (id TEXT, repository TEXT NOT NULL, manifest_path TEXT NOT NULL, "
+            "manifest_digest TEXT NOT NULL, registered_at TEXT NOT NULL)"
+        )
+    missing_primary_key = runner.invoke(app, ["state", "check"])
+    assert missing_primary_key.exit_code == 3 and "missing required" in missing_primary_key.output
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TABLE targets")
+        conn.execute(
+            "CREATE TABLE targets (id INTEGER PRIMARY KEY, repository TEXT NOT NULL, "
+            "manifest_path TEXT NOT NULL, manifest_digest TEXT NOT NULL, "
+            "registered_at TEXT NOT NULL)"
+        )
+    wrong_type = runner.invoke(app, ["state", "check"])
+    assert wrong_type.exit_code == 3 and "missing required" in wrong_type.output
+
+
 def test_run_with_everything_disabled_is_incomplete(tmp_path: Path) -> None:
     m = tmp_path / "m.yaml"
     m.write_text(
