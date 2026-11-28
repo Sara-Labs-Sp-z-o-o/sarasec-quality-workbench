@@ -109,8 +109,8 @@ class DiagnosticsScreen(Screen[None]):
         with VerticalScroll(id="diagnostics-content"):
             yield Static(Text("DIAGNOSTICS", style="bold cyan"), markup=False)
             yield Static(
-                "Plan shows adapter availability. Declared tool requirements are checked "
-                "when a run needs them.",
+                "Plan shows adapter availability. Required executables are looked up "
+                "during a run.",
                 markup=False,
             )
             yield Static("Reading diagnostics…", id="diagnostics-report", markup=False)
@@ -150,7 +150,7 @@ class DiagnosticsScreen(Screen[None]):
         if self.summary:
             self.app.copy_to_clipboard(self.summary)
             self.notify(
-                "Clipboard copy requested. Press V for selectable text if unsupported."
+                "Clipboard copy requested. For manual copy, press V and use terminal selection."
             )
 
     def action_toggle_text(self) -> None:
