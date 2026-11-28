@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
-from policy_support import finding, module, record, sealed
+from policy_support import finding, module, plugin, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
@@ -22,10 +22,14 @@ from sarasec.core.store import Store, TriageAction
 from sarasec.findings.models import (
     BaselineRelation,
     CheckoutProvenance,
+    Confidence,
     ModuleStatus,
+    RawFinding,
     RunStatus,
     Severity,
+    Span,
 )
+from sarasec.findings.normalizer import normalize_findings
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
@@ -1502,10 +1506,20 @@ async def test_finding_location_copies_only_the_stored_coordinates(
 ) -> None:
     app, store = app_with_target(tmp_path)
     run = record(
-        module(findings=(finding(path="src/with spaces.py"),)),
+        module(findings=(finding(path="src/with spaces.py"),), provenance=plugin()),
         target="demo-app",
         repository="example-org/demo-app",
         head="declared-demo-head",
+    ).model_copy(
+        update={
+            "checkout": CheckoutProvenance(
+                observed_head="actual-head",
+                head_after="another-head",
+                state_before="dirty",
+                state_after="clean",
+                revision_matches=False,
+            )
+        }
     )
     store.save_run(run)
     copied: list[str] = []
@@ -1520,25 +1534,54 @@ async def test_finding_location_copies_only_the_stored_coordinates(
         await pilot.resize_terminal(36, 12)
         report = screen.query_one("#finding-location-report", Static)
         assert "declared-demo-head" in render_text(report.content)
-        assert "Checkout observations  not recorded" in render_text(report.content)
+        rendered = render_text(report.content)
+        assert "Observed before  actual-head" in rendered
+        assert "Observed after  another-head" in rendered
+        assert "Declared head matches pre-run HEAD  no" in rendered
+        assert "These coordinates may differ" in rendered
+        assert "org.sarasec.quality" in rendered
+        footer = screen.query_one(ShortcutFooter)
+        await until(pilot, lambda: footer.region.width == 36, "compact location footer")
+        keys = list(footer.query(ShortcutKey))
+        assert any(key.active.binding.action == "command_palette" for key in keys)
+        assert all(key.region.area and footer.region.contains_region(key.region) for key in keys)
+        viewport = screen.query_one(VerticalScroll)
+        assert screen.focused is viewport
+        await pilot.press("end")
+        await until(pilot, lambda: viewport.scroll_y > 0, "location viewport scroll")
         await pilot.press("c")
-        finding_span = screen.finding.span
-        coordinate = "src/with spaces.py"
-        if finding_span is not None:
-            coordinate += f":{finding_span.line_start}"
-        assert copied == [coordinate]
+        assert copied == ["src/with spaces.py:3"]
         await pilot.press("escape")
         assert app.screen_stack[-1] is detail
     assert store.get_run(run.run_id) == run
 
 
-@pytest.mark.parametrize("path", ["../outside.py", "/private/file", "C:/absolute.py", "[REDACTED]"])
+@pytest.mark.parametrize(
+    "path",
+    ["../outside.py", "<no report>", "[REDACTED]", "src/home/alice/module.py", "src/" + "a" * 520],
+)
 async def test_finding_location_disables_copy_for_unusable_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
     app, store = app_with_target(tmp_path)
+    normalized = normalize_findings(
+        [
+            RawFinding(
+                rule_id="E501",
+                category="lint",
+                severity=Severity.MEDIUM,
+                confidence=Confidence.HIGH,
+                path=path,
+                message="synthetic issue",
+                span=Span(line_start=3),
+            )
+        ],
+        engine="ruff",
+        engine_version="1.0",
+        seen_at="2026-01-01T00:00:00+00:00",
+    )
     run = record(
-        module(findings=(finding(path=path),)),
+        module(findings=tuple(normalized)),
         target="demo-app",
         repository="example-org/demo-app",
     )

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 from collections import Counter
-from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 from rich.console import Group
@@ -21,7 +20,8 @@ from sarasec.core.modules import Mode
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
-from sarasec.findings.redaction import redact
+from sarasec.findings.normalizer import normalize_path
+from sarasec.findings.redaction import REDACTED, redact
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
 from sarasec.tui.footer import ShortcutFooter
@@ -1070,21 +1070,17 @@ class ResultsScreen(Screen[None]):
 
 def _copyable_location(finding: Finding) -> str | None:
     raw = finding.path
-    path = PurePosixPath(raw)
     if (
-        path.is_absolute()
-        or not path.parts
-        or ".." in path.parts
-        or any(char in raw for char in ("\\", ":"))
+        normalize_path(raw) != raw
         or clean(raw) != raw
-        or "[REDACTED]" in raw
+        or any(marker in raw for marker in (REDACTED, "~", "…", ":", "<", ">"))
     ):
         return None
     return location(finding)
 
 
 class FindingLocationScreen(Screen[None]):
-    """Show the source coordinates and provenance recorded for a finding."""
+    """Show the location and provenance recorded for a finding."""
 
     AUTO_FOCUS = "#finding-location-content"
     BINDINGS = [
@@ -1096,22 +1092,29 @@ class FindingLocationScreen(Screen[None]):
     #finding-location-content Static { height: auto; }
     """
 
-    def __init__(self, module_key: str, finding: Finding, record: RunRecord) -> None:
+    def __init__(
+        self, module_key: str, finding: Finding, record: RunRecord, *, advisory: bool = False
+    ) -> None:
         super().__init__()
         self.finding = finding
         self.record = record
         self.module = next((module for module in record.modules if module.key == module_key), None)
         self.coordinate = _copyable_location(finding)
+        self.advisory = advisory
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="finding-location-content"):
-            detail = Text("FINDING LOCATION\n", style="bold cyan", overflow="fold")
+            detail = Text(overflow="fold")
+            detail.append("FINDING LOCATION\n", style="bold cyan")
             detail.append(clean(self.finding.rule_id) + "\n\n", style="bold")
-            detail.append("SOURCE\n", style="bold cyan")
+            detail.append("RECORDED PATH\n", style="bold cyan")
             detail.append(f"{location(self.finding)}\n", style="bold")
             detail.append(f"Repository  {clean(self.record.repository)}\n")
-            detail.append("Use these coordinates in the corresponding checkout.\n", style="dim")
+            if self.advisory:
+                detail.append("Advisory paths may point to artifacts.\n", style="dim")
+            else:
+                detail.append("Confirm the file and line in your checkout.\n", style="dim")
             if not self.coordinate:
                 detail.append(
                     "Location cannot be copied as a repository-relative path.\n", style="yellow"
@@ -1121,11 +1124,30 @@ class FindingLocationScreen(Screen[None]):
             checkout = self.record.checkout
             if checkout is None:
                 detail.append("Checkout observations  not recorded\n", style="dim")
+                detail.append("The report cannot identify the scanned checkout.\n", style="yellow")
             else:
                 before = clean(checkout.observed_head or "not recorded")
                 detail.append(f"Observed before  {before}\n")
                 detail.append(f"Observed after  {clean(checkout.head_after or 'not recorded')}\n")
-                detail.append(f"Checkout state  {checkout.state_before} / {checkout.state_after}\n")
+                detail.append(
+                    f"Checkout state  {checkout.state_before} / {checkout.state_after}\n"
+                )
+                match checkout.revision_matches:
+                    case True:
+                        revision_match = "yes"
+                    case False:
+                        revision_match = "no"
+                    case None:
+                        revision_match = "unknown"
+                detail.append(f"Declared head matches pre-run HEAD  {revision_match}\n")
+                if (
+                    checkout.revision_matches is not True
+                    or checkout.state_before != "clean"
+                    or checkout.state_after != "clean"
+                    or checkout.observed_head is None
+                    or checkout.observed_head != checkout.head_after
+                ):
+                    detail.append("These coordinates may differ from Git HEAD.\n", style="yellow")
             detail.append("\nSCANNER\n", style="bold cyan")
             detail.append(
                 f"{clean(self.finding.engine)}  {clean(self.finding.engine_version or 'unknown')}\n"
@@ -1136,7 +1158,7 @@ class FindingLocationScreen(Screen[None]):
                 detail.append(f"Check  {clean(plugin.check_id)}\n")
                 detail.append(f"Config digest  {clean(plugin.config_digest)}\n", style="dim")
             yield Static(detail, id="finding-location-report", markup=False)
-        yield ShortcutFooter(include_app_navigation=False)
+        yield ShortcutFooter(include_app_navigation=False, include_palette=True)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         return self.coordinate is not None if action == "copy_location" else True
@@ -1194,7 +1216,9 @@ class FindingScreen(Screen[None]):
         self.query_one("#finding-content", VerticalScroll).focus()
 
     def action_finding_location(self) -> None:
-        self.app.push_screen(FindingLocationScreen(self.module, self.finding, self.record))
+        self.app.push_screen(
+            FindingLocationScreen(self.module, self.finding, self.record, advisory=self.advisory)
+        )
 
     def action_export_run(self) -> None:
         self.app.push_screen(ExportScreen(self.record))

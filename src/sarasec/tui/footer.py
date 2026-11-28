@@ -167,8 +167,15 @@ class ShortcutFooter(Footer):
 
     _footer_width = 0
 
-    def __init__(self, *, id: str | None = None, include_app_navigation: bool = True) -> None:
-        super().__init__(id=id, show_command_palette=include_app_navigation)
+    def __init__(
+        self,
+        *,
+        id: str | None = None,
+        include_app_navigation: bool = True,
+        include_palette: bool | None = None,
+    ) -> None:
+        palette = include_app_navigation if include_palette is None else include_palette
+        super().__init__(id=id, show_command_palette=palette)
         self.include_app_navigation = include_app_navigation
 
     def _set_rows(self, available: int, local: tuple[int, int] = (0, 0)) -> int:
@@ -196,6 +203,7 @@ class ShortcutFooter(Footer):
             key: item
             for key, item in screen.active_bindings.items()
             if self.include_app_navigation
+            or (self.show_command_palette and key == app.COMMAND_PALETTE_BINDING)
             or item.node is screen
             or item.binding.action in {"help", "quit"}
         }
