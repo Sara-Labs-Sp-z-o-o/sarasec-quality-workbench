@@ -36,7 +36,7 @@ from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
 from sarasec.policy.engine import evaluate
-from sarasec.tui.findings import ResultsScreen, render_modules, status_style
+from sarasec.tui.findings import HistoryScreen, ResultsScreen, render_modules, status_style
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.health import HealthConfirmationScreen, service_health_scope
 from sarasec.tui.inputs import PrintableInput
@@ -208,6 +208,7 @@ class RunScreen(Screen[None]):
         Binding("down", "setup_next", show=False, priority=True),
         Binding("up", "setup_previous", show=False, priority=True),
         Binding("f", "results", "Results", id="run-key-results"),
+        Binding("h", "history", "History"),
         Binding("l", "toggle_activity", "Activity", id="run-key-activity"),
         Binding("slash", "search_activity", "Search activity"),
         Binding("y", "copy_activity", "Copy diagnostics"),
@@ -794,6 +795,8 @@ class RunScreen(Screen[None]):
             )
         if action == "results":
             return self.record is not None and not self.running
+        if action == "history":
+            return self.running or self.finished
         if action == "start_run":
             return self.ready and not self.running and not self.preparing and not self.finished
         return True
@@ -826,6 +829,10 @@ class RunScreen(Screen[None]):
     def action_results(self) -> None:
         if self.record is not None and not self.running:
             self.app.push_screen(ResultsScreen(self.record, store=self.store))
+
+    def action_history(self) -> None:
+        if self.running or self.finished:
+            self.app.push_screen(HistoryScreen(self.store, self.plan.target_id))
 
     def action_cancel_run(self) -> None:
         if self.running and not self.cancel_event.is_set():
