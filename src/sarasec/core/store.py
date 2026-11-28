@@ -728,17 +728,25 @@ class Store:
                 ),
             ).rowcount
 
-    def prune_runs(self, keep: int) -> int:
-        """Keep only the newest `keep` runs per target; findings cascade."""
+    def prune_runs(self, keep: int, *, target_id: str | None = None, preview: bool = False) -> int:
+        """Count or remove older non-running runs, keeping the newest per target."""
+        if not 0 <= keep <= 2**63 - 1:
+            raise StoreError("Retention count must fit a non-negative SQLite integer")
+        target_filter = " AND target_id = ?" if target_id is not None else ""
+        scope = (target_id,) if target_id is not None else ()
+        candidates = (
+            " SELECT run_id FROM ("
+            "  SELECT run_id, ROW_NUMBER() OVER ("
+            "   PARTITION BY target_id ORDER BY started_at DESC, run_id) AS rn FROM runs"
+            f"  WHERE status != ?{target_filter})"
+            " WHERE rn > ?"
+        )
+        args = (RunStatus.RUNNING.value, *scope, keep)
         with closing(self._connect()) as conn:
-            return conn.execute(
-                "DELETE FROM runs WHERE run_id IN ("
-                " SELECT run_id FROM ("
-                "  SELECT run_id, ROW_NUMBER() OVER ("
-                "   PARTITION BY target_id ORDER BY started_at DESC, run_id) AS rn FROM runs)"
-                " WHERE rn > ?)",
-                (keep,),
-            ).rowcount
+            if preview:
+                (count,) = conn.execute(f"SELECT count(*) FROM ({candidates})", args).fetchone()
+                return int(count)
+            return conn.execute(f"DELETE FROM runs WHERE run_id IN ({candidates})", args).rowcount
 
     def check_integrity(self) -> bool:
         with closing(self._connect()) as conn:

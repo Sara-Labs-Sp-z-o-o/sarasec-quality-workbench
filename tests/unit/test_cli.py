@@ -91,6 +91,38 @@ def test_run_rejects_missing_repo(demo_manifest: Path, tmp_path: Path) -> None:
     assert r.exit_code == 3
 
 
+def test_prune_previews_removal_and_preserves_active_runs() -> None:
+    from policy_support import module, record, sealed
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    for target in ("demo-app", "other-app"):
+        for name in ("a", "b"):
+            run = record(module(), target=target).model_copy(update={"run_id": f"{target}-{name}"})
+            store.save_run(sealed(run))
+    store.begin_run("active-old", "demo-app", "2020-01-01T00:00:00+00:00")
+    store.begin_run("active-new", "demo-app", "2030-01-01T00:00:00+00:00")
+
+    args = ["runs", "prune", "--target", "demo-app", "--keep", "1"]
+    preview = runner.invoke(app, args)
+    assert preview.exit_code == 0 and "Would remove 1 local run." in preview.output
+    assert len(store.list_runs()) == 6
+
+    result = runner.invoke(app, [*args, "--apply"])
+    assert result.exit_code == 0 and "Removed 1 local run." in result.output
+    assert [run_id for run_id, *_ in store.list_runs("demo-app")] == [
+        "active-new",
+        "demo-app-a",
+        "active-old",
+    ]
+    assert len(store.list_runs("other-app")) == 2
+    assert "Removed 0 local runs." in runner.invoke(app, [*args, "--apply"]).output
+    assert (
+        "Would remove 1 local run." in runner.invoke(app, ["runs", "prune", "--keep", "1"]).output
+    )
+
+
 def test_run_with_everything_disabled_is_incomplete(tmp_path: Path) -> None:
     m = tmp_path / "m.yaml"
     m.write_text(
