@@ -51,6 +51,11 @@ def test_quoted_fields_and_authentication_headers_are_redacted(text: str) -> Non
         assert out.endswith("\nNext log entry")
 
 
+def test_authorization_prose_keeps_the_diagnostic_outcome() -> None:
+    out = redact("broken authorization: incorrect access policy · request returned 403")
+    assert "request returned 403" in out
+
+
 def test_email_home_path_ansi_and_control_chars() -> None:
     out = redact(
         "\x1b[31mjane.doe@example.com\x1b[0m at /Users/jane/proj\x07 C:\\Users\\Jane\\x\x00"
