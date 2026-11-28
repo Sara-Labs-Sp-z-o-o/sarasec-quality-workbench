@@ -47,6 +47,7 @@ from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
 from sarasec.core.winstage import WindowsBundleCheck, outside_tool_config
 from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity
+from sarasec.findings.redaction import redact
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.descriptor import CheckKind
 from sarasec.plugins.package import PackageError, copy_package, package_digest
@@ -256,7 +257,8 @@ class PluginCheckAdapter:
         if result.status is ExecStatus.FAILED_TO_START:
             return _failure(f"plugin check failed to start: {safe_text(result.detail or '')}")
         if result.exit_code != 0:
-            excerpt = safe_text(result.stderr.decode("utf-8", "replace")[-_STDERR_EXCERPT:])
+            stderr = redact(result.stderr.decode("utf-8", "replace"), max_len=None)
+            excerpt = safe_text(stderr[-_STDERR_EXCERPT:])
             return _failure(
                 f"plugin check exited with status {result.exit_code}: {excerpt}".strip()
             )
