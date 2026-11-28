@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from importlib.metadata import PackageNotFoundError, version
 
+from rich.table import Table
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
@@ -89,6 +90,7 @@ class DiagnosticsScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
         Binding("c", "copy_summary", "Copy"),
+        Binding("v", "toggle_text", "Text"),
     ]
     CSS = """
     #diagnostics-content { height: 1fr; padding: 0 1; }
@@ -99,14 +101,16 @@ class DiagnosticsScreen(Screen[None]):
         super().__init__()
         self.store = store
         self.summary = ""
+        self.inventory: Table | None = None
+        self.show_text = False
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="diagnostics-content"):
             yield Static(Text("DIAGNOSTICS", style="bold cyan"), markup=False)
             yield Static(
-                "Local runtime and registered packages. Use Plan for check availability. "
-                "Tool requirements are declared by plugins.",
+                "Plan shows adapter availability. Declared tool requirements are checked "
+                "when a run needs them.",
                 markup=False,
             )
             yield Static("Reading diagnostics…", id="diagnostics-report", markup=False)
@@ -135,18 +139,25 @@ class DiagnosticsScreen(Screen[None]):
             f"{clean(name)}: {clean(value)}" + (f" · {clean(detail)}" if detail else "")
             for name, value, detail in rows
         )
+        self.inventory = table
         self.query_one("#diagnostics-report", Static).update(table)
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        return bool(self.summary) if action == "copy_summary" else True
+        return bool(self.summary) if action in {"copy_summary", "toggle_text"} else True
 
     def action_copy_summary(self) -> None:
         if self.summary:
             self.app.copy_to_clipboard(self.summary)
             self.notify(
-                "Clipboard copy requested. Use terminal text selection if unsupported."
+                "Clipboard copy requested. Press V for selectable text if unsupported."
             )
+
+    def action_toggle_text(self) -> None:
+        if self.inventory is not None:
+            self.show_text = not self.show_text
+            report = self.query_one("#diagnostics-report", Static)
+            report.update(Text(self.summary, overflow="fold") if self.show_text else self.inventory)
 
     def action_back(self) -> None:
         self.app.pop_screen()

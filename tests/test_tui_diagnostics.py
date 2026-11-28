@@ -1,8 +1,10 @@
-"""Exercise the keyboard-first diagnostics view without probing the host."""
+"""Exercise the keyboard-first diagnostics view without running real checks."""
 
 from pathlib import Path
 
 import pytest
+from rich.table import Table
+from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
@@ -33,6 +35,12 @@ async def test_open_and_copy_diagnostics(tmp_path: Path, monkeypatch: pytest.Mon
         assert "Python:" in copied[0] and "Textual:" in copied[0]
         assert "Plugin registry: Empty" in copied[0]
         assert str(tmp_path) not in copied[0]
+        report = screen.query_one("#diagnostics-report", Static)
+        await pilot.press("v")
+        source = report.content
+        assert isinstance(source, Text) and source.plain == copied[0]
+        await pilot.press("v")
+        assert isinstance(report.content, Table)
         await pilot.press("escape")
         assert app.screen_stack[-1] is home
 
