@@ -231,8 +231,10 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
         await pilot.press("down", "enter", "h", "enter", "s")
         await until(
             pilot,
-            lambda: isinstance(app.screen, CoordinatorPreviewScreen)
-            and bool(app.screen.query("#coordinator-summary")),
+            lambda: (
+                isinstance(app.screen, CoordinatorPreviewScreen)
+                and bool(app.screen.query("#coordinator-summary"))
+            ),
             "coordinator preview to mount",
         )
         preview = app.screen.query_one("#coordinator-summary", Static)
