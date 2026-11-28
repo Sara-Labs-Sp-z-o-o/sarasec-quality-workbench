@@ -179,8 +179,10 @@ async def test_invalid_manifest_is_not_offered_as_ready(tmp_path: Path) -> None:
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         assert await pilot.click("#targets ListItem Label")
-        await pilot.pause()
-        assert "Invalid:" in str(app.query_one("#selection", Static).render())
+        selection = app.query_one("#selection", Static)
+        async with asyncio.timeout(5):
+            while "Invalid:" not in str(selection.render()):
+                await pilot.pause(0.02)
         assert app.query_one("#profile", Select).disabled
 
 
