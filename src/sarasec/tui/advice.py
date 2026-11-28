@@ -1,0 +1,148 @@
+"""Preview the CLI's model review request from the repository manifest."""
+
+import asyncio
+import json
+from pathlib import Path
+
+from rich.syntax import Syntax
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import VerticalScroll
+from textual.screen import Screen
+from textual.widgets import Button, Checkbox, Header, Label, Static
+
+from sarasec.advisory import ollama
+from sarasec.advisory.contract import AdviceError
+from sarasec.config.loader import LoadedManifest
+from sarasec.core.text import safe_text
+from sarasec.plugins.config import CheckConfigError
+from sarasec.plugins.descriptor import DescriptorError
+from sarasec.tui.export import ExportFormScroll
+from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.inputs import PrintableInput
+
+
+class AdvicePreviewScreen(Screen[None]):
+    """Show exact outbound inputs without contacting the model provider."""
+
+    AUTO_FOCUS = "#advice-checkout"
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #advice-content { height: 1fr; padding: 0 1; }
+    #advice-content Static, #advice-preview-patch, #advice-status { height: auto; }
+    #advice-status { padding: 0 1; }
+    """
+
+    def __init__(self, manifest: LoadedManifest) -> None:
+        super().__init__()
+        self.manifest = manifest
+        self.prepared_request: str | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(id="advice-status", markup=False)
+        with ExportFormScroll(id="advice-content"):
+            yield Static(
+                "Model review preview · repository manifest loaded for this target\n"
+                "Inspect what sarasec assist review would submit. The preview runs locally.",
+                markup=False,
+            )
+            yield Label("Checkout containing the selected report")
+            yield PrintableInput(id="advice-checkout")
+            yield Checkbox("Include redacted review patch", id="advice-preview-patch")
+            yield Button("Preview request", id="advice-preview-request")
+        yield ShortcutFooter()
+
+    def on_input_changed(self, event: PrintableInput.Changed) -> None:
+        self.query_one("#advice-status", Static).update("")
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        self.query_one("#advice-status", Static).update("")
+
+    def on_input_submitted(self, event: PrintableInput.Submitted) -> None:
+        self.query_one("#advice-preview-patch", Checkbox).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self._prepare()
+
+    def on_screen_resume(self) -> None:
+        self._show_request()
+
+    def _show_request(self) -> None:
+        if self.prepared_request is not None and self.app.screen is self:
+            body, self.prepared_request = self.prepared_request, None
+            self.query_one("#advice-status", Static).update("")
+            self.app.push_screen(AdviceRequestScreen(body))
+
+    @work
+    async def _prepare(self) -> None:
+        checkout = self.query_one("#advice-checkout", PrintableInput)
+        patch = self.query_one("#advice-preview-patch", Checkbox)
+        button = self.query_one("#advice-preview-request", Button)
+        status = self.query_one("#advice-status", Static)
+        if button.disabled:
+            return
+        if not checkout.value.strip():
+            status.update("Enter the checkout directory.")
+            checkout.focus()
+            return
+        try:
+            root = Path(checkout.value).expanduser()
+        except RuntimeError:
+            status.update("Cannot expand the checkout directory.")
+            return
+        include_diff = patch.value
+        checkout.disabled = patch.disabled = button.disabled = True
+        status.update("Preparing the request preview…")
+        try:
+            config, _, _, selected, request = await asyncio.to_thread(
+                ollama.prepare, self.manifest, root, include_diff=include_diff
+            )
+            result = ollama.preview(config, selected, request)
+        except AdviceError as exc:
+            status.update(safe_text(str(exc)))
+            return
+        except (CheckConfigError, DescriptorError):
+            status.update("Advice configuration rejected. Check the repository manifest.")
+            return
+        except (OSError, RuntimeError, ValueError):
+            status.update("Cannot prepare the preview. Check the checkout and report artifact.")
+            return
+        finally:
+            if self.is_attached:
+                checkout.disabled = patch.disabled = button.disabled = False
+                if self.app.screen is self:
+                    button.focus()
+        self.prepared_request = json.dumps(result, indent=2)
+        self._show_request()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
+class AdviceRequestScreen(Screen[None]):
+    """Read the preview from the beginning and scroll through all outgoing inputs."""
+
+    AUTO_FOCUS = "#advice-request"
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #advice-request { height: 1fr; padding: 0 1; }
+    #advice-request Static { height: auto; }
+    """
+
+    def __init__(self, body: str) -> None:
+        super().__init__()
+        self.body = body
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="advice-request"):
+            yield Static("MODEL REVIEW REQUEST PREVIEW")
+            yield Static(
+                Syntax(self.body, "json", word_wrap=True), id="advice-preview-output", markup=False
+            )
+        yield ShortcutFooter()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()

@@ -18,6 +18,7 @@ from textual.events import Resize
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, DataTable, Header, Input, Select, Static
 
+from sarasec.advisory.ollama import OWNER as ADVICE_CHECK_ID
 from sarasec.config.loader import ConfigError, LoadedManifest
 from sarasec.config.schema import Manifest
 from sarasec.core.module_config import (
@@ -32,6 +33,7 @@ from sarasec.core.store import ModuleRevision, StoreError
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
+from sarasec.tui.advice import AdvicePreviewScreen
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
@@ -410,6 +412,7 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     BINDINGS = [
         Binding("escape", "cancel", "Back"),
         Binding("ctrl+f", "fields", "Edit fields", priority=True),
+        Binding("ctrl+r", "preview_advice", "Advice preview", priority=True),
     ]
     CSS = """
     PluginSettingsScreen { align: center middle; }
@@ -421,10 +424,16 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     #plugin-message { height: auto; max-height: 2; padding: 0 1; }
     """
 
-    def __init__(self, registered: RegisteredCheck, settings: dict[str, object]) -> None:
+    def __init__(
+        self,
+        registered: RegisteredCheck,
+        settings: dict[str, object],
+        advice_manifest: LoadedManifest | None = None,
+    ) -> None:
         super().__init__()
         self.registered = registered
         self.settings = settings
+        self.advice_manifest = advice_manifest
 
     def compose(self) -> ComposeResult:
         check, plugin = self.registered.check, self.registered.plugin
@@ -499,7 +508,13 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "fields":
             return self.registered.available and bool(self.registered.check.config.options)
+        if action == "preview_advice":
+            return self.advice_manifest is not None
         return True
+
+    def action_preview_advice(self) -> None:
+        if self.advice_manifest is not None:
+            self.app.push_screen(AdvicePreviewScreen(self.advice_manifest))
 
     def action_fields(self) -> None:
         try:
@@ -567,11 +582,13 @@ class ModulesScreen(Screen[None]):
         registry: PluginRegistry | None = None,
         *,
         local: tuple[ModuleConfiguration, ModuleConfigurationState] | None = None,
+        repository_manifest: LoadedManifest | None = None,
     ) -> None:
         super().__init__()
         self.draft = ModuleDraft(manifest, registry)
         self._table_width: int | None = None
         self.local = local
+        self.repository_manifest = repository_manifest
         self.visible_keys: list[str] = []
         self.invalid_plugins = [
             f"{plugin.plugin_id}: {plugin.reason or plugin.availability.value}"
@@ -795,8 +812,11 @@ class ModulesScreen(Screen[None]):
             return
         config = self.draft.manifest().plugin_checks.get(registered.check_id)
         settings = dict(config.settings) if config else {}
+        advice_manifest = (
+            self.repository_manifest if registered.check_id == ADVICE_CHECK_ID else None
+        )
         self.app.push_screen(
-            PluginSettingsScreen(registered, settings),
+            PluginSettingsScreen(registered, settings, advice_manifest),
             lambda result: self._after_plugin_settings(registered.check_id, result),
         )
 
