@@ -457,6 +457,10 @@ This fixture makes no model calls, reads no source and charges nothing. Vulnerab
 
 `org.sarasec.security/posthog` takes over `signals.posthog`, stays **off by default**, and accepts only `off/advisory`. It reads a sanitized JSON snapshot offline through the ordinary plugin runner. It receives no API credentials or network grant and does not execute suggestions. Its `runtime_signal` findings are low-confidence, unverified observations with no code span or claimed revision correlation. A source API link in each finding supports triage in PostHog. Findings alone cannot fail a gate; invalid, missing, stale or capped snapshots remain visible as errors/incomplete (exit 2), under the existing runner policy.
 
+Add `--preview` to a `sarasec signals posthog` or `sarasec signals posthog-errors` command to check the destination, request parameters, credential environment variable and required read scope offline. The relative scout window is computed again at fetch time. Verify the key's project restriction and assigned scope in PostHog before fetching.
+
+In the TUI, open `signals.posthog` in Modules, set the project and destination, then press `Ctrl+R` for **Request preview**. Choose the signal source and result limit. Scout previews also accept a lookback window. Previewing uses the settings in the editor and leaves them in the draft.
+
 ### Fetch selected project metadata
 
 Provision a personal API key restricted to the selected project with **only `signal_scout:read`**, using PostHog's [key settings](https://posthog.com/docs/api/personal-api-keys) and [scope guidance](https://posthog.com/docs/api/scopes). The command does not inspect the key's full scope list: the operator must restrict it. Neither a write scope nor an inbox/replay/event scope is needed. Set `SARASEC_POSTHOG_API_KEY` through your shell or CI secret manager, then:
@@ -538,7 +542,7 @@ The generated fixture is explicitly synthetic, makes no network request and need
 
 `sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from the selected provider and print a receipt. Cloud providers also require the current preview digest. The operator can redirect stdout to retain the receipt. Error diagnostics omit raw provider text and rejected configuration values.
 
-In the TUI, open `assist.llm_review` in Modules, press `Ctrl+R` for **Advice preview**, and enter the checkout with the selected report. The screen uses the repository manifest loaded when you opened Modules. It displays the same request preview as the CLI, including permission, limits and the estimated cloud reservation. **Include redacted review patch** matches `--include-diff`.
+In the TUI, open `assist.llm_review` in Modules, press `Ctrl+R` for **Request preview**, and enter the checkout with the selected report. The screen uses the repository manifest loaded when you opened Modules. It displays the same request preview as the CLI, including permission, limits and the estimated cloud reservation. **Include redacted review patch** matches `--include-diff`.
 
 By default the request contains only opaque handles, fixed host-owned diagnostic kinds and severity. The host maps exact Ruff `E501`, `F401` and `F821` IDs in `quality.ruff` to `line_length`, `unused_import` and `undefined_name`. Every other rule becomes `unspecified`. The preview shows the outgoing inputs. Report paths, spans, raw rule IDs, finding messages, evidence, project identity and fingerprints stay local. Local receipts retain source anchors for offline validation. The fixed system prompt treats repository and provider text as untrusted. Model output must be structured JSON with at most one short printable suggestion per known handle. Unknown handles, extra keys/actions, tool calls, partial generations, missing/invalid usage and oversized responses are errors. Recognized secrets and email addresses are redacted before a receipt reaches stdout.
 
@@ -633,6 +637,6 @@ uv run sarasec assist review --manifest "$work/sarasec.yaml" --repo "$work" --se
 uv run sarasec run --manifest "$work/sarasec.yaml" --repo "$work" --profile advice
 ```
 
-This fixture uses port 11435, synthetic model metadata/usage and fixed advice. It never loads a model, downloads weights, reads source or calls a cloud account. Ruff alone reads the disposable source file. The fixture's retention permission is deliberately enabled for demonstration. Expect one informational, unverified model suggestion and advisory exit 0. Scanner execution still requires a supported OS sandbox. Cloud providers and source/diff context are separate follow-up work.
+This fixture uses port 11435, synthetic model metadata/usage and fixed advice. It never loads a model, downloads weights, reads source or calls a cloud account. Ruff alone reads the disposable source file. The fixture's retention permission is deliberately enabled for demonstration. Expect one informational, unverified model suggestion and advisory exit 0. Scanner execution still requires a supported OS sandbox. See the [OpenAI](#openai-provider-boundary), [Anthropic](#anthropic-provider-boundary) and [Gemini](#gemini-provider-boundary) sections for cloud review. The [optional review patch](#optional-review-patch) section explains how to preview approved code context.
 
 ![Actual TUI detail of explicitly synthetic local model advice](assets/screenshots/09-local-advice.png)

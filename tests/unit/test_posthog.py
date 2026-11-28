@@ -106,6 +106,72 @@ def test_fetch_projects_only_minimal_metadata(monkeypatch: pytest.MonkeyPatch) -
     assert RUN in findings[0]["remediation_guidance"]
 
 
+@pytest.mark.parametrize(
+    ("args", "host", "route", "key_env", "scope"),
+    [
+        (
+            ["posthog", "--region", "eu", "--lookback-hours", "6", "--max-signals", "12"],
+            "eu.posthog.com",
+            "signals/scout/runs/emissions/recent/",
+            "SARASEC_POSTHOG_API_KEY",
+            "signal_scout:read",
+        ),
+        (
+            ["posthog-errors", "--region", "us", "--max-issues", "12"],
+            "us.posthog.com",
+            "error_tracking/issues/",
+            "SARASEC_POSTHOG_ERROR_KEY",
+            "error_tracking:read",
+        ),
+        (
+            [
+                "posthog-errors",
+                "--self-hosted-origin",
+                "https://posthog.example:8443",
+                "--max-issues",
+                "12",
+            ],
+            "posthog.example:8443",
+            "error_tracking/issues/",
+            "SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY",
+            "error_tracking:read",
+        ),
+    ],
+)
+def test_request_preview_is_available_without_credentials_or_network(
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    host: str,
+    route: str,
+    key_env: str,
+    scope: str,
+) -> None:
+    calls = fake_fetch(monkeypatch, [])
+    monkeypatch.delenv(key_env, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+
+    result = runner.invoke(app, ["signals", *args, "--project-id", "17", "--preview"])
+    assert result.exit_code == 0, result.output
+    assert not calls and TOKEN not in result.output
+    preview = json.loads(result.stdout)
+    assert preview["kind"] == "posthog_request_preview" and preview["method"] == "GET"
+    assert preview["credential_env"] == key_env and preview["required_scope"] == scope
+    assert preview["max_response_bytes"] == signals.MAX_BYTES
+    assert preview["fetch_blocked_reason"]
+    url = urlsplit(preview["url"])
+    assert (url.scheme, url.netloc, url.path) == ("https", host, f"/api/projects/17/{route}")
+    query = parse_qs(url.query)
+    if args[0] == "posthog":
+        assert query.pop("limit") == ["12"]
+        assert set(query) == {"date_from", "date_to"}
+        start = datetime.fromisoformat(query["date_from"][0])
+        end = datetime.fromisoformat(query["date_to"][0])
+        assert end - start == timedelta(hours=6)
+    else:
+        assert query == {"limit": ["12"], "offset": ["0"]}
+
+
 def test_error_tracking_fetch_keeps_only_issue_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     private = "private customer text " + TOKEN
     calls = fake_fetch(
@@ -171,6 +237,8 @@ def test_self_hosted_error_fetch_and_origin_binding(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("SARASEC_POSTHOG_SELF_HOSTED_ERROR_KEY", dedicated)
     assert runner.invoke(app, [*args, "--region", "eu"]).exit_code == 3
     assert runner.invoke(app, [*args[:-1], origin + "/unexpected"]).exit_code == 3
+    rejected = runner.invoke(app, [*args[:-1], f"https://{TOKEN}@posthog.example", "--preview"])
+    assert rejected.exit_code == 3 and TOKEN not in rejected.output
     assert not calls
 
     result = runner.invoke(app, args)

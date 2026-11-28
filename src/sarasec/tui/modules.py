@@ -36,6 +36,7 @@ from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 from sarasec.tui.advice import AdvicePreviewScreen
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.plugin_fields import PluginFieldsScreen
+from sarasec.tui.posthog import POSTHOG_CHECK_ID, PostHogPreviewScreen
 from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
 
 
@@ -412,7 +413,7 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     BINDINGS = [
         Binding("escape", "cancel", "Back"),
         Binding("ctrl+f", "fields", "Edit fields", priority=True),
-        Binding("ctrl+r", "preview_advice", "Advice preview", priority=True),
+        Binding("ctrl+r", "preview_request", "Request preview", priority=True),
     ]
     CSS = """
     PluginSettingsScreen { align: center middle; }
@@ -508,13 +509,31 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "fields":
             return self.registered.available and bool(self.registered.check.config.options)
-        if action == "preview_advice":
-            return self.advice_manifest is not None
+        if action == "preview_request":
+            return self.advice_manifest is not None or (
+                self.registered.available and self.registered.check_id == POSTHOG_CHECK_ID
+            )
         return True
 
-    def action_preview_advice(self) -> None:
+    def action_preview_request(self) -> None:
         if self.advice_manifest is not None:
             self.app.push_screen(AdvicePreviewScreen(self.advice_manifest))
+        elif self.registered.available and self.registered.check_id == POSTHOG_CHECK_ID:
+            try:
+                settings = self._read_settings(self.query_one(Input).value)
+                values = effective_check_config(
+                    self.registered.check_id, self.registered.check, settings
+                ).values
+            except (ValueError, CheckConfigError):
+                self.query_one("#plugin-message", Static).update(
+                    "Review the PostHog plugin settings before previewing."
+                )
+                return
+            self.app.push_screen(
+                PostHogPreviewScreen(
+                    values["project_id"], values["region"], values.get("origin", "")
+                )
+            )
 
     def action_fields(self) -> None:
         try:
