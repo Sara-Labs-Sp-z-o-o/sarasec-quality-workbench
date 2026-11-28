@@ -83,7 +83,18 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         await until(pilot, lambda: viewport.max_scroll_y > 0, "short overview")
         await pilot.resize_terminal(36, 12)
         footer = screen.query_one(ShortcutFooter)
-        await until(pilot, lambda: footer.region.width == 36, "compact footer")
+
+        def compact_footer_is_laid_out() -> bool:
+            keys = list(footer.query(ShortcutKey))
+            return (
+                footer.region.width == 36
+                and bool(keys)
+                and all(
+                    key.region.area and footer.region.contains_region(key.region) for key in keys
+                )
+            )
+
+        await until(pilot, compact_footer_is_laid_out, "compact footer key layout")
         keys = list(footer.query(ShortcutKey))
         assert {key.active.binding.action for key in keys} == {
             "back",
