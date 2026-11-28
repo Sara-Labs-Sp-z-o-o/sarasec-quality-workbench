@@ -68,7 +68,8 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         assert "Checks 1" in rendered and "Advisory 1" in rendered
         assert "analyzed 5 files" in rendered and "Coverage and notes" in rendered
         assert "Checkout observations  not recorded" in rendered
-        assert "\x1b" not in rendered and "�[31m" in rendered
+        assert "\x1b" not in rendered and "[31m" not in rendered
+        assert "long-" in rendered
 
         await pilot.resize_terminal(80, 12)
         viewport = screen.query_one("#overview-content", VerticalScroll)
