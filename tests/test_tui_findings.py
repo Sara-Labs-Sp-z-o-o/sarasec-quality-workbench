@@ -75,7 +75,7 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         assert app.screen.record == run
         assert app.screen.store is store
         await pilot.press("escape")
-        assert app.screen is screen
+        assert app.screen_stack[-1] is screen
 
         store.begin_run("new-attempt", run.target_id, "2027-01-02T00:00:00+00:00")
         await pilot.press("f5")
@@ -87,7 +87,7 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         assert "running" in str(details.render())
         assert not screen.check_action("open_results", ())
         await pilot.press("enter")
-        assert app.screen is screen
+        assert app.screen_stack[-1] is screen
     assert store.get_run(run.run_id) == run
 
 
