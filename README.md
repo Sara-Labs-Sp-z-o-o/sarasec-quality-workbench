@@ -103,7 +103,7 @@ uv run mypy
 uv run pytest
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development, testing, review conventions and known limitations. The [documentation index](docs/README.md) links to the architecture, plugin standard and bundle guide.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development, testing, review conventions and known limitations. The [pull request CI guide](CONTRIBUTING.md#pull-request-ci) explains automatic lane selection and the full-suite override. The [documentation index](docs/README.md) links to the architecture, plugin standard and bundle guide.
 
 ## Contributors
 
