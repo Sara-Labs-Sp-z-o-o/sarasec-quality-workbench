@@ -6,6 +6,7 @@ from functools import cached_property
 from pathlib import Path
 
 from rich.text import Text
+from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
@@ -227,6 +228,7 @@ class WorkbenchApp(App[None]):
         self.targets: list[Target] = []
         self.selected_target: Target | None = None
         self._pending_registration: str | None = None
+        self._targets_refreshing = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -261,8 +263,6 @@ class WorkbenchApp(App[None]):
         target_list = self.query_one("#targets", ListView)
         status = self.query_one("#status", Static)
         registered_id = self._pending_registration
-        previous_target = self.selected_target
-        highlighted_id = registered_id or (previous_target.id if previous_target else None)
         status.update("Reading the target registry…")
         try:
             targets = await asyncio.to_thread(self.target_source.list_targets)
@@ -273,11 +273,14 @@ class WorkbenchApp(App[None]):
             )
             return
         self._pending_registration = None
-        self.selected_target = None
-        self.query_one("#profile", Select).disabled = True
-        self.query_one("#run-target", Button).disabled = True
-        self.query_one("#selection", Static).update("Select a target to preview or run its plan.")
-        self.screen.refresh_bindings()
+        previous_target = self.selected_target
+        highlighted_id = registered_id or (previous_target.id if previous_target else None)
+        preserve_selection = registered_id is None and previous_target in targets
+        if not preserve_selection:
+            self.selected_target = None
+            self.query_one("#profile", Select).disabled = True
+            self.query_one("#run-target", Button).disabled = True
+            self.query_one("#selection", Static).update("Select a target to preview or run.")
         await target_list.clear()
         self.targets = targets
         self.query_one("#target-columns", Static).display = False
@@ -289,11 +292,15 @@ class WorkbenchApp(App[None]):
             )
             status.update(f"No targets registered. {hint}")
             return
-        status.update(
-            f"Registered {safe_text(registered_id)}. Press Enter to select."
-            if registered_id is not None
-            else "Select a target. No scan will be started."
-        )
+        if registered_id is not None:
+            tip = (
+                "Press Enter to select."
+                if any(target.id == registered_id for target in self.targets)
+                else "That target is no longer listed."
+            )
+            status.update(f"Registered {safe_text(registered_id)}. {tip}")
+        else:
+            status.update("Select a target. No scan will be started.")
         self.query_one("#target-columns", Static).display = True
         rows = []
         for target in self.targets:
@@ -310,7 +317,8 @@ class WorkbenchApp(App[None]):
                 (index for index, target in enumerate(self.targets) if target.id == highlighted_id),
                 None,
             )
-        target_list.focus()
+        if not preserve_selection:
+            target_list.focus()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         index = event.list_view.index
@@ -338,13 +346,25 @@ class WorkbenchApp(App[None]):
     def _can_add_target(self) -> bool:
         return isinstance(self.target_source, RegistryTargetSource)
 
-    async def _target_added(self, target_id: str | None) -> None:
+    def _target_added(self, target_id: str | None) -> None:
         if target_id is not None:
             self._pending_registration = target_id
-            await self._refresh_targets()
+            self.action_refresh_targets()
 
-    async def action_refresh_targets(self) -> None:
-        await self._refresh_targets()
+    def action_refresh_targets(self) -> None:
+        if not self._targets_refreshing:
+            self._targets_refreshing = True
+            self.screen.refresh_bindings()
+            self._refresh_targets_background()
+
+    @work(exclusive=True)
+    async def _refresh_targets_background(self) -> None:
+        try:
+            await self._refresh_targets()
+        finally:
+            self._targets_refreshing = False
+            if self.screen_stack:
+                self.screen_stack[0].refresh_bindings()
 
     def action_add_target(self) -> None:
         self.push_screen(TargetRegistrationScreen(self.store), self._target_added)
@@ -370,9 +390,13 @@ class WorkbenchApp(App[None]):
         if isinstance(self.screen, TargetRegistrationScreen) and self.screen.busy:
             if action in {"help", "command_palette"}:
                 return False
-        if action == "add_target":
-            return self._can_add_target() and self.screen is self.screen_stack[0]
-        if action in {"diagnostics", "refresh_targets"}:
+        if action in {"add_target", "refresh_targets"}:
+            return (
+                self.screen is self.screen_stack[0]
+                and not self._targets_refreshing
+                and (action != "add_target" or self._can_add_target())
+            )
+        if action == "diagnostics":
             return self.screen is self.screen_stack[0]
         if isinstance(self.screen, (DiagnosticsScreen, TargetRegistrationScreen)) and action in {
             "history",
@@ -440,7 +464,7 @@ class WorkbenchApp(App[None]):
                     target.repository,
                     Path(target.manifest_path).resolve(),
                 ):
-                    raise ConfigError("Target registration changed. Restart the TUI to refresh.")
+                    raise ConfigError("Target registration changed. Press F5 on Targets.")
                 return state, registry, config
             loaded = load_manifest(Path(target.manifest_path))
             if (loaded.manifest.target.id, loaded.manifest.target.repository) != (

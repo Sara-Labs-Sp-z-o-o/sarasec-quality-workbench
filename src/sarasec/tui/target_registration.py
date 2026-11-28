@@ -40,6 +40,8 @@ class TargetRegistrationScreen(Screen[str | None]):
         Binding("escape", "back", "Back"),
         Binding("down", "focus_next", priority=True, show=False),
         Binding("up", "focus_previous", priority=True, show=False),
+        Binding("pagedown", "page_form(1)", "Details", priority=True),
+        Binding("pageup", "page_form(-1)", show=False, priority=True),
     ]
     CSS = """
     #target-form { height: 1fr; padding: 0 1; }
@@ -54,6 +56,7 @@ class TargetRegistrationScreen(Screen[str | None]):
         self.store = store
         self.busy = False
         self.quit_requested = False
+        self.has_errors = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -63,10 +66,10 @@ class TargetRegistrationScreen(Screen[str | None]):
                 "Choose an existing manifest. Registration stores its location in SaraSec.",
                 markup=False,
             )
-            yield Static("", id="registration-errors", markup=False)
             yield Label("Manifest path")
             yield Input(placeholder="path/to/sarasec.yaml", id="manifest-path")
             yield Button("Add target", id="register-target")
+            yield Static("", id="registration-errors", markup=False)
         yield Static("", id="registration-status", markup=False)
         yield ShortcutFooter(include_app_navigation=False)
 
@@ -82,6 +85,8 @@ class TargetRegistrationScreen(Screen[str | None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in {"back", "focus_next", "focus_previous"}:
             return not self.busy
+        if action == "page_form":
+            return self.has_errors
         return True
 
     def action_focus_next(self) -> None:
@@ -89,6 +94,13 @@ class TargetRegistrationScreen(Screen[str | None]):
 
     def action_focus_previous(self) -> None:
         self.focus_previous()
+
+    def action_page_form(self, direction: int) -> None:
+        form = self.query_one("#target-form", RegistrationFormScroll)
+        if direction > 0:
+            form.scroll_page_down(animate=False)
+        else:
+            form.scroll_page_up(animate=False)
 
     def action_back(self) -> None:
         self.dismiss(None)
@@ -107,10 +119,12 @@ class TargetRegistrationScreen(Screen[str | None]):
         status = self.query_one("#registration-status", Static)
         errors = self.query_one("#registration-errors", Static)
         errors.update("")
+        self.has_errors = False
         value = field.value
         if not value.strip():
             status.update(Text("Enter a manifest path.", style="yellow"))
             field.focus()
+            self.refresh_bindings()
             return
         self.busy = field.disabled = button.disabled = True
         self.refresh_bindings()
@@ -124,12 +138,12 @@ class TargetRegistrationScreen(Screen[str | None]):
                     details.append(f"\n• {clean(problem)}")
                 if len(exc.problems) > 5:
                     details.append(f"\n{len(exc.problems) - 5} more validation problems.")
-            status.update(Text("Registration failed. Review the details above.", style="red"))
+            status.update(Text("Registration failed. Page Down shows the details.", style="red"))
             errors.update(details)
-            errors.scroll_visible(top=True, animate=False)
+            self.has_errors = True
             self.busy = field.disabled = button.disabled = False
             if not self.quit_requested:
-                field.focus(scroll_visible=False)
+                field.focus()
                 self.refresh_bindings()
         else:
             self.busy = False

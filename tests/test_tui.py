@@ -686,7 +686,9 @@ async def test_add_target_and_open_it_without_restarting(tmp_path: Path) -> None
         assert not store.list_targets()
         await pilot.press("enter")
         await app.workers.wait_for_complete()
-        await pilot.pause()
+        async with asyncio.timeout(5):
+            while "Registered demo-app" not in str(home.query_one("#status", Static).content):
+                await pilot.pause(0.02)
         assert app.screen_stack[-1] is home
         assert home.focused is home.query_one(ListView)
         assert "Registered demo-app" in str(home.query_one("#status", Static).content)
@@ -719,6 +721,7 @@ async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path
         assert "Registration failed" in str(status.content)
         assert screen.region.contains_region(status.region) and status.region.area
         assert screen.focused is field
+        assert screen.region.contains_region(field.region) and field.region.area
         field.value = str(duplicate)
         await pilot.press("enter", "enter")
         await app.workers.wait_for_complete()
