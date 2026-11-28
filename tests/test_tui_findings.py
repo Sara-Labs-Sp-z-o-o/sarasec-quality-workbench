@@ -229,9 +229,14 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
     store.save_run(run)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "enter", "h", "enter", "s")
-        assert isinstance(app.screen, CoordinatorPreviewScreen)
-        await app.workers.wait_for_complete()
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, CoordinatorPreviewScreen)
+            and bool(app.screen.query("#coordinator-summary")),
+            "coordinator preview to mount",
+        )
         preview = app.screen.query_one("#coordinator-summary", Static)
+        await until(pilot, lambda: isinstance(preview.content, Syntax), "the prepared summary")
         assert isinstance(preview.content, Syntax)
         assert sensitive_path not in preview.content.code
         assert json.loads(preview.content.code) == summarize(run).model_dump(mode="json")
