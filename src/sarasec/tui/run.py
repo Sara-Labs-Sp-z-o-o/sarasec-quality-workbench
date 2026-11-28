@@ -637,6 +637,10 @@ class RunScreen(Screen[None]):
             line = f"{_display(module.key, 200)} · {module.status.value}"
             if module.duration_ms:
                 line += f" · {module.duration_ms / 1000:.1f}s"
+            if module.coverage is not None:
+                line += (
+                    f" · analyzed {module.coverage.analyzed} {_display(module.coverage.unit, 100)}"
+                )
             if module.note:
                 line += f" · {_display(module.note, 300)}"
             self._log_activity(
