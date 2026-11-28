@@ -28,7 +28,7 @@ from sarasec.tui.findings import (
     HistoryScreen,
     ResultsScreen,
 )
-from sarasec.tui.footer import ShortcutFooter, single_row_width
+from sarasec.tui.footer import ShortcutFooter, footer_fit_widths
 from sarasec.tui.health import HealthConfirmationScreen
 from sarasec.tui.models import RegistryTargetSource, Target, TargetSource
 from sarasec.tui.modules import (
@@ -155,7 +155,7 @@ class WorkbenchApp(App[None]):
     """
 
     @cached_property
-    def footer_single_row_width(self) -> int:
+    def footer_fit_widths(self) -> tuple[int, int]:
         screens = (
             ComparisonChangesScreen,
             ComparisonScreen,
@@ -178,7 +178,7 @@ class WorkbenchApp(App[None]):
             TriageScreen,
             WaiverProposalScreen,
         )
-        return single_row_width(self, ((), *(screen.BINDINGS for screen in screens)))
+        return footer_fit_widths(self, ((), *(screen.BINDINGS for screen in screens)))
 
     def __init__(self, target_source: TargetSource | None = None) -> None:
         super().__init__()

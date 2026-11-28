@@ -52,7 +52,7 @@ To try the History comparison, run `uv run --locked python examples/demo_tui_fin
 
 Press `A` in Results to see the advisory modules and their findings when a run includes advisories. The advisory view has its own search and shows model suggestions and runtime observations for human review.
 
-Press `T` on a stored finding to record an acknowledgement or assignment with an owner, reason and expiry. The workbench shows the recent local decisions for that finding.
+Press `T` on a stored finding to record an acknowledgement or assignment with an owner, reason and expiry. The workbench shows the recent local decisions for that finding. Set `SARASEC_TRIAGE_OWNER` to prefill the owner for **Acknowledge**. **Assign** starts with an empty owner.
 
 Press `W` on an eligible blocking finding to prepare a waiver proposal. Enter a reason, proposed approver and expiry, then preview and save a YAML file for the policy owner. The proposal covers the selected finding's fingerprint and its recorded occurrence count. The policy owner can review it as a change to the repository manifest's waivers list. Findings with replaced occurrences require separate policy review.
 

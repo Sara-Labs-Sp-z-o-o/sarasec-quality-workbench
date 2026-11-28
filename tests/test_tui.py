@@ -532,7 +532,8 @@ async def test_integration_network_metadata_is_visible(tmp_path: Path) -> None:
 async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> None:
     store, _ = register_demo(tmp_path)
     app = WorkbenchApp(RegistryTargetSource(store))
-    async with app.run_test(size=(100, 24)) as pilot:
+    one_row, two_rows = app.footer_fit_widths
+    async with app.run_test(size=(two_rows, 24)) as pilot:
         await pilot.press("down", "enter")
         targets = app.screen.query_one(ShortcutFooter)
         assert targets.region.height == 2
@@ -552,13 +553,19 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
         await pilot.pause()
         assert plan is not targets and plan.region.height == 2
 
-        await pilot.resize_terminal(240, 24)
+        await pilot.resize_terminal(one_row, 24)
         await pilot.pause()
         assert plan.region.height == 1
         await pilot.press("escape")
         assert app.screen.query_one(ShortcutFooter) is targets
         assert targets.region.height == 1
 
-        await pilot.resize_terminal(100, 24)
+        await pilot.resize_terminal(two_rows - 1, 24)
         await pilot.pause()
-        assert targets.region.height == 2
+        assert targets.region.height == 3
+        await pilot.press("m")
+        await pilot.pause()
+        modules = app.screen.query_one(ShortcutFooter)
+        assert modules.region.height == 3
+        assert len(modules.query(".shortcut-row")) == 3
+        assert footer_sections(modules) == ["Navigation", "Actions", "More"]

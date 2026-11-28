@@ -746,7 +746,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert screen.ready
-        assert screen.query_one("#run-shortcuts").region.height == 2
+        assert screen.query_one("#run-shortcuts").region.height == 3
         assert not screen.query("#run-key-cancel")
         screen.query_one(Input).value = str(repo)
         await pilot.press("ctrl+enter")

@@ -188,6 +188,7 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
         write(*args, **kwargs)
 
     monkeypatch.setattr(store, "add_finding_triage", blocked_write)
+    monkeypatch.setenv("SARASEC_TRIAGE_OWNER", " Local Reviewer ")
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.press("down", "enter", "h", "enter", "enter", "t")
         screen = app.screen
@@ -195,10 +196,11 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
         save = screen.query_one("#triage-save", Button)
         await until(pilot, lambda: not save.disabled, "triage history to load")
 
+        owner = screen.query_one("#triage-owner", Input)
+        assert owner.value == "Local Reviewer"
         await pilot.press("enter", "down", "enter", "down")
         assert screen.query_one("#triage-action", Select).value == TriageAction.ASSIGNED
-        owner = screen.query_one("#triage-owner", Input)
-        assert owner.has_focus
+        assert owner.has_focus and owner.value == ""
         owner.value = "[Quality Team]x"
         await pilot.press("end", "backspace", "enter")
         reason = screen.query_one("#triage-reason", Input)

@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from enum import IntEnum
-from itertools import groupby
+from itertools import combinations, groupby
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -84,8 +84,34 @@ def _visible_bindings(bindings: Iterable[Binding], palette_key: str) -> Iterable
             yield binding
 
 
-def single_row_width(app: App[None], screens: Iterable[Iterable[BindingType]]) -> int:
-    """Measure the widest footer across the application's screen bindings."""
+def _row_breaks(
+    widths: list[tuple[ShortcutGroup, int]], rows: int, available: int
+) -> tuple[int, ...]:
+    if not widths:
+        return ()
+
+    def score(cuts: tuple[int, ...]) -> tuple[int, int, int]:
+        starts, ends = (0, *cuts), (*cuts, len(widths))
+        sizes = [_row_width(widths[start:end]) for start, end in zip(starts, ends, strict=True)]
+        split_groups = sum(widths[index - 1][0] == widths[index][0] for index in cuts)
+        return max(0, max(sizes) - available), split_groups, max(sizes) - min(sizes)
+
+    cuts = min(combinations(range(1, len(widths)), min(rows, len(widths)) - 1), key=score)
+    return (*cuts, len(widths))
+
+
+def _fit_widths(widths: list[tuple[ShortcutGroup, int]]) -> tuple[int, int]:
+    ends = _row_breaks(widths, 2, 0)
+    starts = (0, *ends)[:-1]
+    two_rows = max(
+        (_row_width(widths[start:end]) for start, end in zip(starts, ends, strict=True)),
+        default=0,
+    )
+    return _row_width(widths), two_rows
+
+
+def footer_fit_widths(app: App[None], screens: Iterable[Iterable[BindingType]]) -> tuple[int, int]:
+    """Measure the widths needed for one and two rows across all screens."""
     common = list(Binding.make_bindings(app.BINDINGS))
     if app.ENABLE_COMMAND_PALETTE:
         common.append(
@@ -96,7 +122,7 @@ def single_row_width(app: App[None], screens: Iterable[Iterable[BindingType]]) -
                 key_display=app.COMMAND_PALETTE_DISPLAY,
             )
         )
-    widest = 0
+    one_row = two_rows = 0
     for bindings in screens:
         by_key = {binding.key: binding for binding in common}
         by_key.update((binding.key, binding) for binding in Binding.make_bindings(bindings))
@@ -104,8 +130,9 @@ def single_row_width(app: App[None], screens: Iterable[Iterable[BindingType]]) -
         widths = sorted(
             (_group(binding), _shortcut_text(app, binding).cell_len + 2) for binding in shown
         )
-        widest = max(widest, _row_width(widths))
-    return widest
+        single, double = _fit_widths(widths)
+        one_row, two_rows = max(one_row, single), max(two_rows, double)
+    return one_row, two_rows
 
 
 class ShortcutKey(Static, can_focus=False):
@@ -124,7 +151,7 @@ class ShortcutKey(Static, can_focus=False):
 
 
 class ShortcutFooter(Footer):
-    """Use two rows on every screen whenever a full footer would overflow."""
+    """Allow up to three rows at the same breakpoints across screens."""
 
     DEFAULT_CSS = """
     ShortcutFooter { layout: vertical; }
@@ -141,11 +168,12 @@ class ShortcutFooter(Footer):
         super().__init__(id=id, show_command_palette=include_app_navigation)
         self.include_app_navigation = include_app_navigation
 
-    def _set_rows(self, available: int, total: int = 0) -> bool:
-        widest = max(total, getattr(self.app, "footer_single_row_width", 0))
-        two_rows = available < widest
-        self.styles.height = 2 if two_rows else 1
-        return two_rows
+    def _set_rows(self, available: int, local: tuple[int, int] = (0, 0)) -> int:
+        app_single, app_double = getattr(self.app, "footer_fit_widths", (0, 0))
+        single, double = max(app_single, local[0]), max(app_double, local[1])
+        rows = 1 + int(available < single) + int(available < double)
+        self.styles.height = rows
+        return rows
 
     def on_mount(self) -> None:
         self._set_rows(self.screen.size.width or self.app.size.width)
@@ -178,22 +206,13 @@ class ShortcutFooter(Footer):
         entries.sort(key=lambda entry: entry[0])
         widths = [(group, label.cell_len + 2) for group, _, label in entries]
         available = self.size.width or self.screen.size.width
-        two_rows = self._set_rows(available, _row_width(widths))
-        split = len(entries)
-        if two_rows and len(entries) > 1:
-
-            def split_score(index: int) -> tuple[int, bool, int]:
-                upper = _row_width(widths[:index])
-                lower = _row_width(widths[index:])
-                inside_group = widths[index - 1][0] == widths[index][0]
-                return max(0, max(upper, lower) - available), inside_group, abs(upper - lower)
-
-            split = min(range(1, len(entries)), key=split_score)
-
-        rows = (entries[:split], entries[split:]) if two_rows else (entries,)
-        for row in rows:
+        rows = self._set_rows(available, _fit_widths(widths))
+        ends = _row_breaks(widths, rows, available)
+        start = 0
+        for end in ends + (len(entries),) * (rows - len(ends)):
             with Horizontal(classes="shortcut-row"):
-                for group, shortcuts in groupby(row, key=lambda entry: entry[0]):
+                for group, shortcuts in groupby(entries[start:end], key=lambda entry: entry[0]):
                     yield Static(group.label, classes="shortcut-section", markup=False)
                     for _, shortcut, label in shortcuts:
                         yield ShortcutKey(shortcut, label)
+            start = end
