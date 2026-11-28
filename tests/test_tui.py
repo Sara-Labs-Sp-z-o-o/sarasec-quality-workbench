@@ -177,8 +177,7 @@ async def test_invalid_manifest_is_not_offered_as_ready(tmp_path: Path) -> None:
     manifest.write_text("schema_version: invalid", encoding="utf-8")
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.pause()
-        assert await pilot.click("#targets ListItem Label")
+        await pilot.press("down", "enter")
         selection = app.query_one("#selection", Static)
         async with asyncio.timeout(5):
             while "Invalid:" not in str(selection.render()):
@@ -536,38 +535,33 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
     app = WorkbenchApp(RegistryTargetSource(store))
     one_row, two_rows = app.footer_fit_widths
     async with app.run_test(size=(two_rows, 24)) as pilot:
+
+        async def check_footer(rows: int, sections: list[str]) -> ShortcutFooter:
+            footer = app.screen.query_one(ShortcutFooter)
+            async with asyncio.timeout(5):
+                while True:
+                    headings = footer.query(".shortcut-section").results(Static)
+                    labels = list(dict.fromkeys(str(heading.content) for heading in headings))
+                    if footer.region.height == rows and labels == sections:
+                        break
+                    await pilot.pause(0.02)
+            assert len(footer.query(".shortcut-row")) == rows
+            return footer
+
         await pilot.press("down", "enter")
-        targets = app.screen.query_one(ShortcutFooter)
-        assert targets.region.height == 2
-
-        def footer_sections(footer: ShortcutFooter) -> list[str]:
-            headings = footer.query(".shortcut-section").results(Static)
-            return list(dict.fromkeys(str(heading.content) for heading in headings))
-
-        assert footer_sections(targets) == ["Navigation", "More"]
+        targets = await check_footer(2, ["Navigation", "More"])
         await pilot.press("m")
-        await pilot.pause()
-        modules = app.screen.query_one(ShortcutFooter)
-        assert modules.region.height == 2
-        assert footer_sections(modules) == ["Navigation", "Actions", "More"]
-        await pilot.press("escape", "p")
-        plan = app.screen.query_one(ShortcutFooter)
-        await pilot.pause()
-        assert plan is not targets and plan.region.height == 2
+        await check_footer(2, ["Navigation", "Actions", "More"])
 
+        await pilot.press("escape", "p")
+        plan = await check_footer(2, ["Navigation", "More"])
+        assert plan is not targets
         await pilot.resize_terminal(one_row, 24)
-        await pilot.pause()
-        assert plan.region.height == 1
+        await check_footer(1, ["Navigation", "More"])
         await pilot.press("escape")
-        assert app.screen.query_one(ShortcutFooter) is targets
-        assert targets.region.height == 1
+        assert await check_footer(1, ["Navigation", "More"]) is targets
 
         await pilot.resize_terminal(two_rows - 1, 24)
-        await pilot.pause()
-        assert targets.region.height == 3
+        await check_footer(3, ["Navigation", "More"])
         await pilot.press("m")
-        await pilot.pause()
-        modules = app.screen.query_one(ShortcutFooter)
-        assert modules.region.height == 3
-        assert len(modules.query(".shortcut-row")) == 3
-        assert footer_sections(modules) == ["Navigation", "Actions", "More"]
+        await check_footer(3, ["Navigation", "Actions", "More"])
