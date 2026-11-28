@@ -129,7 +129,7 @@ class DiagnosticsScreen(Screen[None]):
             elif value in {*_PACKAGE_STATES.values(), "Unavailable", "Missing"}:
                 style = "yellow"
             else:
-                style = None
+                style = ""
             cell = Text(clean(value), style=style)
             if detail:
                 cell.append(f" · {clean(detail)}")
@@ -148,9 +148,12 @@ class DiagnosticsScreen(Screen[None]):
     def action_copy_summary(self) -> None:
         if self.summary:
             self.app.copy_to_clipboard(self.summary)
-            self.notify(
-                "Clipboard copy requested. For manual copy, press V and use terminal selection."
+            manual = (
+                "Use the terminal selection controls for manual copy."
+                if self.show_text
+                else "Press V for text, then use the terminal selection controls."
             )
+            self.notify(f"Clipboard copy requested. {manual}")
 
     def action_toggle_text(self) -> None:
         if self.inventory is not None:
