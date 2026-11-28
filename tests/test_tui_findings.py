@@ -186,7 +186,8 @@ async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Pat
     )
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 24)) as pilot:
-        footer = app.screen.query_one(ShortcutFooter)
+        targets = app.screen
+        footer = targets.query_one(ShortcutFooter)
         await pilot.press("down", "enter")
         await until(
             pilot,
@@ -199,8 +200,20 @@ async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Pat
             key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview"
         )
         assert await pilot.click(key)
-        assert isinstance(app.screen, TargetOverviewScreen)
-        assert "Manifest invalid" in str(app.screen.query_one("#overview-target", Static).content)
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, TargetOverviewScreen)
+                and bool(app.screen.query("#overview-run"))
+            ),
+            "invalid target overview to mount",
+        )
+        overview = app.screen
+        assert "Manifest invalid" in str(overview.query_one("#overview-target", Static).content)
+        latest = overview.query_one("#overview-run", Static)
+        await until(pilot, lambda: "No runs recorded" in str(latest.content), "empty history")
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is targets, "return to Targets")
 
 
 async def test_target_overview_rejects_a_report_for_another_repository(tmp_path: Path) -> None:
