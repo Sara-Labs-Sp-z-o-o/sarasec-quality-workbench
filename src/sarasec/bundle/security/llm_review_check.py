@@ -57,13 +57,21 @@ def run(config: dict[str, Any]) -> Result:
         )
         findings.append(found)
     versions = {"advice-receipt": artifacts.fingerprint(), "advice-model": model_identity}
+    inputs = "Diagnostic metadata"
     if "diff_context_sha256" in receipt:
         versions["advice-diff"] = receipt["diff_context_sha256"]
+        inputs = "Metadata + redacted patch lines"
+    detail = f"{inputs}. {provider}/{config['model']}."
+    if provider in _advice.CLOUD_MODELS:
+        cost_usd = _advice.estimated_cost(config) / 1_000_000
+        detail += f" Estimated maximum cost: ${cost_usd:.6f} USD."
+    if not findings:
+        detail = f"No advice supplied. {detail}"
     return Result(
         findings=findings,
         analyzed=len(selected),
         unit="advisory inputs",
-        detail="Unverified model advice only; absence of advice does not establish correctness",
+        detail=detail,
         versions=versions,
     )
 
