@@ -326,7 +326,11 @@ class WorkbenchApp(App[None]):
         if selected is not None:
             state, registry, config = selected
             local = (config, state) if config is not None and config.local else None
-            self.push_screen(ModulesScreen(state.effective.manifest, registry, local=local))
+            self.push_screen(
+                ModulesScreen(
+                    state.effective.manifest, registry, local=local, repository_manifest=state.base
+                )
+            )
 
     def _selected_configuration(
         self, destination: str

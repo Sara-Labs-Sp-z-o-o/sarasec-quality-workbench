@@ -490,3 +490,175 @@ async def test_plugin_details_keep_settings_visible_while_browsing(tmp_path: Pat
         assert screen.draft.manifest().plugin_checks["org.sarasec.quality/coverage"].settings == {
             "min_line_percent": 80
         }
+
+
+async def test_advice_preview_uses_the_cli_request_without_sending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from threading import Event
+    from typing import Any
+
+    import yaml
+    from policy_support import finding, module, record, sealed
+    from rich.syntax import Syntax
+    from textual.widgets import Button, Checkbox, DataTable, Input, Static
+    from typer.testing import CliRunner
+
+    from sarasec.advisory import ollama
+    from sarasec.advisory.contract import OPENAI_MODEL
+    from sarasec.bundle import BUNDLE_DIR
+    from sarasec.cli.app import app as cli_app
+    from sarasec.tui.advice import AdvicePreviewScreen, AdviceRequestScreen
+    from sarasec.tui.app import HelpScreen, WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen, PluginSettingsScreen
+
+    def unexpected_send(*args: object, **kwargs: object) -> None:
+        pytest.fail("The preview must never request advice")
+
+    prepare = ollama.prepare
+    started, resume = Event(), Event()
+
+    def prepare_after_help(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        assert resume.wait(timeout=15)
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(ollama, "generate", unexpected_send)
+    monkeypatch.setattr(ollama, "prepare", prepare_after_help)
+    source = sealed(record(module(findings=(finding(message="PRIVATE_DIAGNOSTIC"),))))
+    (tmp_path / "source.json").write_text(source.model_dump_json(), encoding="utf-8")
+    (tmp_path / "review.patch").write_text(
+        "diff --git a/src/a.py b/src/a.py\nindex a00abcd..b00abcd 100644\n"
+        "--- a/src/a.py\n+++ b/src/a.py\n"
+        '@@ -1 +1,2 @@\n line\n+api_token = "private-value"\n',
+        encoding="utf-8",
+    )
+    path = tmp_path / "sarasec.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "target": {
+                    "id": source.target_id,
+                    "repository": source.repository,
+                    "languages": ["python"],
+                },
+                "plugin_checks": {
+                    ollama.OWNER: {
+                        "mode": "advisory",
+                        "settings": {
+                            "target_id": source.target_id,
+                            "repository": source.repository,
+                            "source_report": "source.json",
+                            "receipt": "advice.json",
+                            "allowed_modules": ["quality.ruff"],
+                            "provider": "openai",
+                            "model": OPENAI_MODEL,
+                            "max_cost_micro_usd": 1000,
+                            "allow_diff_context": True,
+                            "allow_cloud_diff_context": True,
+                            "diff_context": "review.patch",
+                            "diff_paths": ["src/a.py"],
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_manifest(path)
+    store = Store(tmp_path / "state")
+    package = BUNDLE_DIR / "security"
+    register_package(store, package, package_digest(package))
+    store.register_target(source.target_id, source.repository, path, loaded.digest)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    args = ["assist", "review", "--manifest", str(path), "--repo", str(tmp_path)]
+
+    async with app.run_test(size=(100, 28)) as pilot:
+
+        async def wait_for(condition: Callable[[], bool]) -> None:
+            async with asyncio.timeout(5):
+                while not condition():
+                    await pilot.pause(0.02)
+
+        await pilot.press("down", "enter", "m")
+        await wait_for(
+            lambda: (
+                isinstance(app.screen, ModulesScreen)
+                and "assist.llm_review" in app.screen.visible_keys
+            )
+        )
+        modules = app.screen
+        assert isinstance(modules, ModulesScreen)
+        table = modules.query_one(DataTable)
+        table.move_cursor(row=modules.visible_keys.index("assist.llm_review"))
+        table.focus()
+        await pilot.press("enter")
+        await wait_for(
+            lambda: isinstance(app.screen, PluginSettingsScreen) and app.screen.is_mounted
+        )
+        await pilot.press("ctrl+r")
+        await wait_for(
+            lambda: isinstance(app.screen, AdvicePreviewScreen) and app.screen.is_mounted
+        )
+        screen = app.screen
+        checkout = screen.query_one("#advice-checkout", Input)
+        patch = screen.query_one("#advice-preview-patch", Checkbox)
+        button = screen.query_one("#advice-preview-request", Button)
+        status = screen.query_one("#advice-status", Static)
+
+        async def submit() -> None:
+            await wait_for(lambda: not button.has_class("-active") and not button.disabled)
+            button.focus()
+            await pilot.press("enter")
+
+        await pilot.resize_terminal(80, 10)
+        await submit()
+        await wait_for(lambda: "Enter the checkout directory" in str(status.content))
+        assert screen.region.contains_region(status.region)
+        checkout.value = str(tmp_path)
+        assert not patch.value
+
+        for include_diff in (False, True):
+            patch.value = include_diff
+            await submit()
+            if not include_diff:
+                try:
+                    await wait_for(started.is_set)
+                    await pilot.press("question_mark")
+                    await wait_for(lambda: isinstance(app.screen, HelpScreen))
+                finally:
+                    resume.set()
+                await app.workers.wait_for_complete()
+                assert isinstance(app.screen, HelpScreen)
+                await pilot.press("escape")
+            await wait_for(
+                lambda: isinstance(app.screen, AdviceRequestScreen) and app.screen.is_mounted
+            )
+            output = app.screen.query_one("#advice-preview-output", Static)
+            assert isinstance(output.content, Syntax)
+            await wait_for(
+                lambda: app.screen.query_one("#advice-preview-output").region.overlaps(
+                    app.screen.region
+                )
+            )
+            assert output.region.y < app.screen.region.bottom - 2
+            result = CliRunner().invoke(
+                cli_app, [*args, "--include-diff"] if include_diff else args
+            )
+            assert result.exit_code == 0, result.output
+            assert json.loads(output.content.code) == json.loads(result.output)
+            assert "PRIVATE_DIAGNOSTIC" not in output.content.code
+            assert "private-value" not in output.content.code
+            assert ("[REDACTED]" in output.content.code) is include_diff
+            await pilot.press("escape")
+            await wait_for(lambda: app.screen is screen)
+
+        checkout.value = str(tmp_path / "missing")
+        await submit()
+        await wait_for(lambda: "cannot read the configured source report" in str(status.content))
+        await pilot.press("escape")
+        assert isinstance(app.screen, PluginSettingsScreen)
+    assert not (tmp_path / "advice.json").exists()
