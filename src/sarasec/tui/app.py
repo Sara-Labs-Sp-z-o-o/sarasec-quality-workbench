@@ -38,6 +38,7 @@ from sarasec.tui.modules import (
     ModulesScreen,
     RevisionScreen,
 )
+from sarasec.tui.overview import TargetOverviewScreen
 from sarasec.tui.plan import PlanScreen
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.run import RunScreen
@@ -78,7 +79,8 @@ class HelpScreen(ModalScreen[None]):
                 "Targets",
                 (
                     ("M / P", "Modules / plan preview"),
-                    ("R / H", "Run selected target / run history"),
+                    ("O / H", "Target overview / run history"),
+                    ("R", "Run selected target"),
                     ("Ctrl+Q", "Quit from any screen"),
                 ),
             )
@@ -136,6 +138,7 @@ class WorkbenchApp(App[None]):
         Binding("p", "plan", "Plan"),
         Binding("r", "run", "Run"),
         Binding("h", "history", "History"),
+        Binding("o", "overview", "Overview"),
         Binding("down", "focus_run", show=False, priority=True),
         Binding("up", "focus_profile", show=False, priority=True),
     ]
@@ -175,6 +178,7 @@ class WorkbenchApp(App[None]):
             ResultsScreen,
             RevisionScreen,
             RunScreen,
+            TargetOverviewScreen,
             TriageScreen,
             WaiverProposalScreen,
         )
@@ -265,6 +269,10 @@ class WorkbenchApp(App[None]):
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
+    def action_overview(self) -> None:
+        if self.selected_target is not None:
+            self.push_screen(TargetOverviewScreen(self.store, self.selected_target))
+
     def action_history(self) -> None:
         if self.selected_target is None:
             self.query_one("#selection", Static).update("Select a target first.")
@@ -276,6 +284,10 @@ class WorkbenchApp(App[None]):
             self.action_run()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "overview":
+            return self.selected_target is not None and not isinstance(
+                self.screen, TargetOverviewScreen
+            )
         if action == "history" and isinstance(self.screen, HistoryScreen):
             return False
         profile = next(iter(self.query("#profile").results(Select)), None)

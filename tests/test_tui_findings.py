@@ -26,6 +26,7 @@ from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
 from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.overview import TargetOverviewScreen
 from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
@@ -38,6 +39,77 @@ def app_with_target(tmp_path: Path) -> tuple[WorkbenchApp, Store]:
         loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
     )
     return WorkbenchApp(RegistryTargetSource(store)), store
+
+
+async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
+    tmp_path: Path,
+) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding(),)),
+        module("signals.posthog", (finding("advice"),), mode="advisory"),
+        status=RunStatus.INCOMPLETE,
+        target="demo-app",
+        repository="example-org/demo-app",
+    )
+    store.save_run(run)
+    store.begin_run("other-target", "different", "2027-01-01T00:00:00+00:00")
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        assert "o" not in app.active_bindings
+        await pilot.press("down", "enter", "o")
+        screen = app.screen
+        assert isinstance(screen, TargetOverviewScreen)
+        details = screen.query_one("#overview-run", Static)
+        await until(pilot, lambda: screen.record is not None, "target summary")
+        rendered = render_text(details.content)
+        assert "incomplete" in rendered and "not evaluated" in rendered
+        assert "1 check findings" in rendered and "1 advisory" in rendered
+        assert "analyzed 5 files" in rendered
+        await pilot.resize_terminal(36, 12)
+        narrow = render_text(details.content, width=36)
+        assert "Outcome" in narrow and "Coverage:" in narrow
+
+        await pilot.press("enter")
+        assert isinstance(app.screen, ResultsScreen)
+        assert app.screen.record == run
+        assert app.screen.store is store
+        await pilot.press("escape")
+        assert app.screen is screen
+
+        store.begin_run("new-attempt", run.target_id, "2027-01-02T00:00:00+00:00")
+        await pilot.press("f5")
+        await until(
+            pilot,
+            lambda: "No stored report is available" in str(details.render()),
+            "unfinished attempt summary",
+        )
+        assert "running" in str(details.render())
+        assert not screen.check_action("open_results", ())
+        await pilot.press("enter")
+        assert app.screen is screen
+    assert store.get_run(run.run_id) == run
+
+
+async def test_target_overview_rejects_a_report_for_another_repository(tmp_path: Path) -> None:
+    app, store = app_with_target(tmp_path)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.press("down", "enter", "o")
+        screen = app.screen
+        assert isinstance(screen, TargetOverviewScreen)
+        details = screen.query_one("#overview-run", Static)
+        await until(pilot, lambda: "No runs recorded" in str(details.render()), "empty history")
+        assert not screen.check_action("open_results", ())
+
+        other = record(module(), target="demo-app", repository="example-org/other-repository")
+        store.save_run(other)
+        await pilot.press("f5")
+        await until(
+            pilot,
+            lambda: "different target or repository" in str(details.render()),
+            "repository mismatch",
+        )
+        assert not screen.check_action("open_results", ())
 
 
 async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) -> None:

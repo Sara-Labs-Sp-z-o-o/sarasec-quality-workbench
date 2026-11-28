@@ -1,0 +1,132 @@
+"""Read-only summary of the most recent recorded attempt for a target."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+
+from rich.console import Group
+from rich.text import Text
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import VerticalScroll
+from textual.screen import Screen
+from textual.widgets import Header, Static
+
+from sarasec.core.modules import Mode
+from sarasec.core.store import Store, StoreError
+from sarasec.findings.models import RunRecord
+from sarasec.tui.findings import ResultsScreen, clean, render_modules, status_style
+from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.models import Target
+
+
+def _report_summary(record: RunRecord) -> Group:
+    report = Text("LATEST STORED RUN\n", style="bold cyan")
+    report.append("Run status  ", style="bold")
+    report.append(clean(record.status.value), style=status_style(record.status.value))
+    report.append(f"  ·  {clean(record.profile)} / {clean(record.context)}\n")
+    report.append(f"Run  {clean(record.run_id)}\n")
+    report.append(f"Finished  {clean(record.finished_at)}\n")
+    report.append(f"Declared head  {clean(record.head_sha or 'not recorded')}\n")
+    checkout = record.checkout
+    if checkout is not None:
+        report.append(f"Observed head  {clean(checkout.observed_head or 'not recorded')}\n")
+        report.append(
+            f"Checkout  {clean(checkout.state_before)} before · "
+            f"{clean(checkout.state_after)} after\n"
+        )
+
+    report.append("\nPolicy  ", style="bold")
+    verdict = record.verdict
+    if verdict is None:
+        report.append("not evaluated\n")
+    else:
+        report.append(clean(verdict.status.value), style=status_style(verdict.status.value))
+        report.append(f"  ·  {len(verdict.blocking)} blocking · {len(verdict.waived)} waived\n")
+
+    advisory = sum(
+        len(module.findings) for module in record.modules if module.mode == Mode.ADVISORY
+    )
+    checks = len(record.findings) - advisory
+    report.append(f"Findings  {checks} check findings · {advisory} advisory\n\n")
+    return Group(report, render_modules(record.modules))
+
+
+class TargetOverviewScreen(Screen[None]):
+    AUTO_FOCUS = "#overview-content"
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("enter", "open_results", "Open results"),
+        Binding("f5", "reload", "Refresh"),
+    ]
+    CSS = """
+    #overview-content { height: 1fr; padding: 0 1; }
+    #overview-content Static { height: auto; }
+    #overview-target { margin-bottom: 1; }
+    """
+
+    def __init__(self, store: Store, target: Target) -> None:
+        super().__init__()
+        self.store = store
+        self.target = target
+        self.record: RunRecord | None = None
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="overview-content"):
+            target = Text(f"TARGET OVERVIEW  {clean(self.target.id)}\n", style="bold cyan")
+            target.append(f"Repository  {clean(self.target.repository)}\n")
+            target.append(f"Manifest  {clean(self.target.manifest_path)}\n")
+            if self.target.error:
+                target.append(f"Manifest invalid  {clean(self.target.error)}", style="red")
+            yield Static(target, id="overview-target", markup=False)
+            yield Static("Loading latest run…", id="overview-run", markup=False)
+        yield ShortcutFooter()
+
+    def on_mount(self) -> None:
+        self.action_reload()
+
+    def _read_latest(self) -> tuple[RunRecord | None, str]:
+        rows = self.store.list_runs(target_id=self.target.id, limit=1)
+        if not rows:
+            return None, "No runs recorded for this target."
+        run_id, target_id, state, started_at = rows[0]
+        if target_id != self.target.id:
+            raise StoreError("The run entry belongs to a different target.")
+        record = self.store.get_run(run_id)
+        if record is None:
+            return None, (
+                f"Latest run entry · {clean(state)}. No stored report is available yet. "
+                "Open History to inspect earlier runs."
+            )
+        if record.target_id != target_id or record.repository != self.target.repository:
+            raise StoreError("The stored report belongs to a different target or repository.")
+        if (record.run_id, record.started_at, record.status.value) != (run_id, started_at, state):
+            raise StoreError("The run changed while loading. Refresh to read it again.")
+        return record, ""
+
+    @work(exclusive=True)
+    async def action_reload(self) -> None:
+        self.record = None
+        self.refresh_bindings()
+        details = self.query_one("#overview-run", Static)
+        details.update("Loading latest run…")
+        try:
+            self.record, message = await asyncio.to_thread(self._read_latest)
+        except (StoreError, OSError, sqlite3.Error, ValueError) as exc:
+            details.update(f"Cannot load latest run: {clean(exc)}")
+        else:
+            details.update(_report_summary(self.record) if self.record else message)
+        self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return self.record is not None if action == "open_results" else True
+
+    def action_open_results(self) -> None:
+        if self.record is not None:
+            self.app.push_screen(ResultsScreen(self.record, store=self.store))
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
