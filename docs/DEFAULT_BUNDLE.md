@@ -459,6 +459,8 @@ This fixture makes no model calls, reads no source and charges nothing. Vulnerab
 
 Add `--preview` to a `sarasec signals posthog` or `sarasec signals posthog-errors` command to check the destination, request parameters, credential environment variable and required read scope offline. The relative scout window is computed again at fetch time. Verify the key's project restriction and assigned scope in PostHog before fetching.
 
+In the TUI, open `signals.posthog` in Modules, set the project and destination, then press `Ctrl+R` for **Request preview**. Choose the signal source and result limit. Scout previews also accept a lookback window. Previewing uses the settings in the editor and leaves them in the draft.
+
 ### Fetch selected project metadata
 
 Provision a personal API key restricted to the selected project with **only `signal_scout:read`**, using PostHog's [key settings](https://posthog.com/docs/api/personal-api-keys) and [scope guidance](https://posthog.com/docs/api/scopes). The command does not inspect the key's full scope list: the operator must restrict it. Neither a write scope nor an inbox/replay/event scope is needed. Set `SARASEC_POSTHOG_API_KEY` through your shell or CI secret manager, then:
@@ -540,7 +542,7 @@ The generated fixture is explicitly synthetic, makes no network request and need
 
 `sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from the selected provider and print a receipt. Cloud providers also require the current preview digest. The operator can redirect stdout to retain the receipt. Error diagnostics omit raw provider text and rejected configuration values.
 
-In the TUI, open `assist.llm_review` in Modules, press `Ctrl+R` for **Advice preview**, and enter the checkout with the selected report. The screen uses the repository manifest loaded when you opened Modules. It displays the same request preview as the CLI, including permission, limits and the estimated cloud reservation. **Include redacted review patch** matches `--include-diff`.
+In the TUI, open `assist.llm_review` in Modules, press `Ctrl+R` for **Request preview**, and enter the checkout with the selected report. The screen uses the repository manifest loaded when you opened Modules. It displays the same request preview as the CLI, including permission, limits and the estimated cloud reservation. **Include redacted review patch** matches `--include-diff`.
 
 By default the request contains only opaque handles, fixed host-owned diagnostic kinds and severity. The host maps exact Ruff `E501`, `F401` and `F821` IDs in `quality.ruff` to `line_length`, `unused_import` and `undefined_name`. Every other rule becomes `unspecified`. The preview shows the outgoing inputs. Report paths, spans, raw rule IDs, finding messages, evidence, project identity and fingerprints stay local. Local receipts retain source anchors for offline validation. The fixed system prompt treats repository and provider text as untrusted. Model output must be structured JSON with at most one short printable suggestion per known handle. Unknown handles, extra keys/actions, tool calls, partial generations, missing/invalid usage and oversized responses are errors. Recognized secrets and email addresses are redacted before a receipt reaches stdout.
 
