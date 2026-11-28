@@ -477,7 +477,18 @@ async def test_target_replacement_requires_the_tui_to_refresh(tmp_path: Path) ->
         replacement.write_bytes(manifest.read_bytes())
         store.register_target("demo-app", "example-org/demo-app", replacement, "base")
         await pilot.press("m")
-        assert "Target registration changed" in str(app.query_one("#selection", Static).render())
+        status = str(app.query_one("#selection", Static).render())
+        assert "Target registration changed" in status and "F5" in status
+        targets = app.query_one("#targets", ListView)
+        original_row = targets.children[0]
+        assert isinstance(original_row, ListItem)
+        await pilot.press("f5")
+        await app.workers.wait_for_complete()
+        app.on_list_view_selected(ListView.Selected(targets, original_row, 0))
+        assert app.selected_target is None
+        await pilot.press("enter")
+        assert app.selected_target is not None
+        assert Path(app.selected_target.manifest_path) == replacement.resolve()
 
 
 def test_save_preserves_a_local_override_from_a_removed_plugin(

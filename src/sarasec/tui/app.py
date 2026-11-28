@@ -321,8 +321,9 @@ class WorkbenchApp(App[None]):
             target_list.focus()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
-        index = event.list_view.index
-        if index is None or index >= len(self.targets):
+        index = event.index
+        rows = event.list_view.children
+        if not 0 <= index < min(len(rows), len(self.targets)) or rows[index] is not event.item:
             return
         target = self.targets[index]
         self.selected_target = target
