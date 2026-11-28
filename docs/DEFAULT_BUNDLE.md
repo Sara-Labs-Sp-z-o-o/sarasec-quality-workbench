@@ -635,6 +635,6 @@ uv run sarasec assist review --manifest "$work/sarasec.yaml" --repo "$work" --se
 uv run sarasec run --manifest "$work/sarasec.yaml" --repo "$work" --profile advice
 ```
 
-This fixture uses port 11435, synthetic model metadata/usage and fixed advice. It never loads a model, downloads weights, reads source or calls a cloud account. Ruff alone reads the disposable source file. The fixture's retention permission is deliberately enabled for demonstration. Expect one informational, unverified model suggestion and advisory exit 0. Scanner execution still requires a supported OS sandbox. Cloud providers and source/diff context are separate follow-up work.
+This fixture uses port 11435, synthetic model metadata/usage and fixed advice. It never loads a model, downloads weights, reads source or calls a cloud account. Ruff alone reads the disposable source file. The fixture's retention permission is deliberately enabled for demonstration. Expect one informational, unverified model suggestion and advisory exit 0. Scanner execution still requires a supported OS sandbox. See the [OpenAI](#openai-provider-boundary), [Anthropic](#anthropic-provider-boundary) and [Gemini](#gemini-provider-boundary) sections for cloud review. The [optional review patch](#optional-review-patch) section explains how to preview approved code context.
 
 ![Actual TUI detail of explicitly synthetic local model advice](assets/screenshots/09-local-advice.png)
