@@ -23,7 +23,8 @@ from sarasec.tui.models import Target
 
 
 def _report_summary(record: RunRecord) -> Group:
-    report = Text("LATEST STORED RUN\n", style="bold cyan")
+    report = Text()
+    report.append("LATEST STORED RUN\n", style="bold cyan")
     report.append("Run status  ", style="bold")
     report.append(clean(record.status.value), style=status_style(record.status.value))
     report.append(f"  ·  {clean(record.profile)} / {clean(record.context)}\n")
@@ -76,7 +77,8 @@ class TargetOverviewScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="overview-content"):
-            target = Text(f"TARGET OVERVIEW  {clean(self.target.id)}\n", style="bold cyan")
+            target = Text()
+            target.append(f"TARGET OVERVIEW  {clean(self.target.id)}\n", style="bold cyan")
             target.append(f"Repository  {clean(self.target.repository)}\n")
             target.append(f"Manifest  {clean(self.target.manifest_path)}\n")
             if self.target.error:
