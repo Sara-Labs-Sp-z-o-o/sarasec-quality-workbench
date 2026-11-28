@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
@@ -39,6 +40,14 @@ class TriageScreen(Screen[None]):
         self.saving = False
         self.quit_requested = False
         self.rule_id = finding.rule_id
+        configured_owner = os.environ.get("SARASEC_TRIAGE_OWNER", "").strip()
+        default_owner = (
+            configured_owner
+            if len(configured_owner) <= 100 and configured_owner.isprintable()
+            else ""
+        )
+        self.owner_action = TriageAction.ACKNOWLEDGED
+        self.owner_drafts = {TriageAction.ACKNOWLEDGED: default_owner, TriageAction.ASSIGNED: ""}
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -52,7 +61,9 @@ class TriageScreen(Screen[None]):
                 id="triage-action",
             )
             yield Label("Owner")
-            yield PrintableInput(id="triage-owner", max_length=100)
+            yield PrintableInput(
+                value=self.owner_drafts[self.owner_action], id="triage-owner", max_length=100
+            )
             yield Label("Reason")
             yield PrintableInput(id="triage-reason", max_length=500)
             yield Label("Expiry (YYYY-MM-DD, UTC)")
@@ -90,6 +101,15 @@ class TriageScreen(Screen[None]):
 
     def action_previous_field(self) -> None:
         self.focus_previous()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        action = event.value
+        if not isinstance(action, TriageAction) or action == self.owner_action:
+            return
+        owner = self.query_one("#triage-owner", Input)
+        self.owner_drafts[self.owner_action] = owner.value
+        self.owner_action = action
+        owner.value = self.owner_drafts[action]
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()

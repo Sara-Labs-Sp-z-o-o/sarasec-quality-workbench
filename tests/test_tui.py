@@ -23,7 +23,7 @@ from sarasec.cli.app import app as cli_app
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
 from sarasec.tui.app import HelpScreen, WorkbenchApp
-from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
 
 
@@ -177,10 +177,11 @@ async def test_invalid_manifest_is_not_offered_as_ready(tmp_path: Path) -> None:
     manifest.write_text("schema_version: invalid", encoding="utf-8")
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.pause()
-        assert await pilot.click("#targets ListItem Label")
-        await pilot.pause()
-        assert "Invalid:" in str(app.query_one("#selection", Static).render())
+        await pilot.press("down", "enter")
+        selection = app.query_one("#selection", Static)
+        async with asyncio.timeout(5):
+            while "Invalid:" not in str(selection.render()):
+                await pilot.pause(0.02)
         assert app.query_one("#profile", Select).disabled
 
 
@@ -532,23 +533,50 @@ async def test_integration_network_metadata_is_visible(tmp_path: Path) -> None:
 async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> None:
     store, _ = register_demo(tmp_path)
     app = WorkbenchApp(RegistryTargetSource(store))
-    async with app.run_test(size=(100, 24)) as pilot:
+    one_row, two_rows = app.footer_fit_widths
+    async with app.run_test(size=(two_rows, 24)) as pilot:
+
+        async def check_footer(rows: int, sections: list[str]) -> ShortcutFooter:
+            footer = app.screen.query_one(ShortcutFooter)
+            async with asyncio.timeout(5):
+                while True:
+                    headings = footer.query(".shortcut-section").results(Static)
+                    labels = list(dict.fromkeys(str(heading.content) for heading in headings))
+                    if footer.region.height == rows and labels == sections:
+                        break
+                    await pilot.pause(0.02)
+            assert len(footer.query(".shortcut-row")) == rows
+            return footer
+
         await pilot.press("down", "enter")
-        targets = app.screen.query_one(ShortcutFooter)
-        assert targets.region.height == 2
+        targets = await check_footer(2, ["Navigation", "More"])
+        await pilot.press("m")
+        await check_footer(2, ["Navigation", "Actions", "More"])
 
-        await pilot.press("p")
-        plan = app.screen.query_one(ShortcutFooter)
-        await pilot.pause()
-        assert plan is not targets and plan.region.height == 2
-
-        await pilot.resize_terminal(240, 24)
-        await pilot.pause()
-        assert plan.region.height == 1
+        await pilot.press("escape", "p")
+        plan = await check_footer(2, ["Navigation", "More"])
+        assert plan is not targets
+        await pilot.resize_terminal(one_row, 24)
+        await check_footer(1, ["Navigation", "More"])
         await pilot.press("escape")
-        assert app.screen.query_one(ShortcutFooter) is targets
-        assert targets.region.height == 1
+        assert await check_footer(1, ["Navigation", "More"]) is targets
 
-        await pilot.resize_terminal(100, 24)
-        await pilot.pause()
-        assert targets.region.height == 2
+        await pilot.resize_terminal(two_rows - 1, 24)
+        await check_footer(3, ["Navigation", "More"])
+        await pilot.press("m")
+        await check_footer(3, ["Navigation", "Actions", "More"])
+
+        await pilot.resize_terminal(two_rows, 24)
+        await check_footer(2, ["Navigation", "Actions", "More"])
+        await pilot.resize_terminal(80, 12)
+        footer = await check_footer(3, ["Navigation", "Actions", "More"])
+        help_key = next(
+            key for key in footer.query(ShortcutKey) if key.active.binding.action == "help"
+        )
+        assert footer.region.contains_region(help_key.region) and help_key.region.area
+        assert await pilot.click(help_key)
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, HelpScreen):
+                await pilot.pause(0.02)
+        await pilot.press("escape", "question_mark")
+        assert isinstance(app.screen, HelpScreen)
