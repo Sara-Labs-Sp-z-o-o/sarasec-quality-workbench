@@ -75,6 +75,18 @@ class HelpScreen(ModalScreen[None]):
                 ),
             )
             yield self._shortcuts(
+                "First run",
+                (
+                    ("Select", "On Targets, select a repository and choose a profile."),
+                    ("M", "Review module modes. Save changes with Ctrl+S."),
+                    ("P / R", "Preview the plan, then open run setup."),
+                    ("Start", "Choose a checkout and activate Start run or press Ctrl+Enter."),
+                    ("F / H", "Open results after the run, or browse saved runs from Targets."),
+                    ("Enter", "Inspect the selected finding."),
+                    ("E", "Preview and export the stored run from Results or Finding Detail."),
+                ),
+            )
+            yield self._shortcuts(
                 "Targets",
                 (
                     ("M / P", "Modules / plan preview"),
@@ -103,14 +115,23 @@ class HelpScreen(ModalScreen[None]):
                     ("D", "Scanner and configuration changes in Compare"),
                 ),
             )
+            yield Static(Text("CLI equivalents", style="bold cyan"), classes="help-section")
             yield Static(
-                Text("CLI and advisory integrations", style="bold cyan"), classes="help-section"
+                "sarasec targets add <manifest>\n"
+                "sarasec plan --target <id> --profile <profile> --dry-run\n"
+                "sarasec run --target <id> --profile <profile> --repo <checkout>\n"
+                "sarasec runs list --target <id>\n"
+                "sarasec runs show <run-id> --json\n"
+                "sarasec export --run-id <run-id> --format json --out <new-file>",
+                id="help-cli",
+                markup=False,
             )
+            yield Static(Text("Advisory integrations", style="bold cyan"), classes="help-section")
             yield Static(
-                "Register a target: sarasec targets add <manifest>\n"
-                "PostHog: sarasec signals posthog fetches sanitized snapshots for offline advice.\n"
-                "Local AI: sarasec assist review previews diagnostic metadata. Use --send "
-                "to request local advice. Receipts stay advisory.",
+                "sarasec signals posthog --project-id <id> --region <us-or-eu> fetches a "
+                "sanitized snapshot for offline review.\n"
+                "sarasec assist review --manifest <manifest> --repo <checkout> previews the "
+                "configured model request. Model advice stays advisory.",
                 markup=False,
             )
 
