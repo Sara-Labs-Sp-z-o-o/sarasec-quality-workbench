@@ -315,6 +315,14 @@ class WorkbenchApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "diagnostics":
             return self.screen is self.screen_stack[0]
+        if isinstance(self.screen, DiagnosticsScreen) and action in {
+            "history",
+            "modules",
+            "overview",
+            "plan",
+            "run",
+        }:
+            return False
         if action == "overview":
             return self.selected_target is not None and not any(
                 isinstance(screen, TargetOverviewScreen) for screen in self.screen_stack

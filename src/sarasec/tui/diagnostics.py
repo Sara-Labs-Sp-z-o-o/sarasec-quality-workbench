@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import platform
+import shutil
 import sqlite3
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -18,10 +19,19 @@ from textual.widgets import Header, Static
 
 from sarasec.core.executor import sandbox_available
 from sarasec.core.store import Store, StoreError
-from sarasec.plugins.registry import RegistryError, load_registry
+from sarasec.plugins.registry import Availability, RegistryError, load_registry
 from sarasec.tui.findings import clean
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.tables import report_table
+
+
+_PACKAGE_STATES = {
+    Availability.AVAILABLE: "Verified package",
+    Availability.INCOMPATIBLE: "Incompatible host API",
+    Availability.MISSING: "Package missing",
+    Availability.DIGEST_MISMATCH: "Package changed",
+    Availability.INVALID: "Invalid descriptor",
+}
 
 
 def _version(distribution: str) -> str:
@@ -36,6 +46,7 @@ def _inventory(store: Store) -> list[tuple[str, str, str]]:
         ("SaraSec", _version("sarasec-quality-workbench"), ""),
         ("Python", platform.python_version(), sys.platform),
         ("Textual", _version("textual"), ""),
+        ("Git", "Found" if shutil.which("git") else "Missing", "Launcher PATH"),
     ]
     if sys.platform == "win32":
         rows.append(("POSIX sandbox", "Not applicable", "Windows uses separate execution rules."))
@@ -53,9 +64,23 @@ def _inventory(store: Store) -> list[tuple[str, str, str]]:
     else:
         if not plugins:
             rows.append(("Plugin registry", "Empty", "No plugins are registered."))
+        tools: set[tuple[str, str]] = set()
         for plugin in plugins:
-            state = "Available" if plugin.available else "Unavailable"
-            rows.append((clean(plugin.plugin_id), state, f"Version {clean(plugin.version)}"))
+            rows.append(
+                (
+                    plugin.plugin_id,
+                    _PACKAGE_STATES[plugin.availability],
+                    f"Version {plugin.version}",
+                )
+            )
+            if plugin.descriptor is not None:
+                tools.update(
+                    (requirement.name, requirement.version or "any version")
+                    for check in plugin.descriptor.checks
+                    for requirement in check.tools
+                )
+        for name, requirement in sorted(tools):
+            rows.append((name, "Declared tool", requirement))
     return rows
 
 
@@ -68,7 +93,6 @@ class DiagnosticsScreen(Screen[None]):
     CSS = """
     #diagnostics-content { height: 1fr; padding: 0 1; }
     #diagnostics-content Static { height: auto; }
-    #diagnostics-feedback { margin-top: 1; }
     """
 
     def __init__(self, store: Store) -> None:
@@ -80,9 +104,12 @@ class DiagnosticsScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="diagnostics-content"):
             yield Static(Text("DIAGNOSTICS", style="bold cyan"), markup=False)
-            yield Static("Local runtime and registered plugins. No checks run.", markup=False)
+            yield Static(
+                "Local runtime and registered packages. Use Plan for check availability. "
+                "Tool requirements are declared by plugins.",
+                markup=False,
+            )
             yield Static("Reading diagnostics…", id="diagnostics-report", markup=False)
-            yield Static("", id="diagnostics-feedback", markup=False)
         yield ShortcutFooter(include_app_navigation=False)
 
     @work(exclusive=True)
@@ -92,11 +119,18 @@ class DiagnosticsScreen(Screen[None]):
         table.add_column("Component", style="bold", ratio=4, overflow="fold")
         table.add_column("Details", ratio=6, overflow="fold")
         for name, value, detail in rows:
-            style = {"Available": "green", "Unavailable": "yellow", "Empty": "dim"}.get(value)
+            if value in {"Available", "Found", "Verified package"}:
+                style = "green"
+            elif value in {"Empty", "Not applicable", "Declared tool"}:
+                style = "dim"
+            elif value in {*_PACKAGE_STATES.values(), "Unavailable", "Missing"}:
+                style = "yellow"
+            else:
+                style = None
             cell = Text(clean(value), style=style)
             if detail:
                 cell.append(f" · {clean(detail)}")
-            table.add_row(Text(name), cell)
+            table.add_row(Text(clean(name)), cell)
         self.summary = "\n".join(
             f"{clean(name)}: {clean(value)}" + (f" · {clean(detail)}" if detail else "")
             for name, value, detail in rows
@@ -110,7 +144,9 @@ class DiagnosticsScreen(Screen[None]):
     def action_copy_summary(self) -> None:
         if self.summary:
             self.app.copy_to_clipboard(self.summary)
-            self.query_one("#diagnostics-feedback", Static).update("Clipboard copy requested.")
+            self.notify(
+                "Clipboard copy requested. Use terminal text selection if unsupported."
+            )
 
     def action_back(self) -> None:
         self.app.pop_screen()

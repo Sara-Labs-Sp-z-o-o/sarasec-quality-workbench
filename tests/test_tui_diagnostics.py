@@ -7,7 +7,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from sarasec.core.store import Store
-from sarasec.plugins.registry import RegistryError
+from sarasec.plugins.registry import Availability, InstalledPlugin, PluginRegistry, RegistryError
 from sarasec.tui import diagnostics
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.models import RegistryTargetSource
@@ -21,9 +21,10 @@ async def test_open_and_copy_diagnostics(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(diagnostics, "sandbox_available", lambda: False)
     async with app.run_test(size=(100, 28)) as pilot:
         home = app.screen
-        await pilot.press("f2")
+        await pilot.press("f2", "r", "h")
         screen = app.screen
         assert isinstance(screen, diagnostics.DiagnosticsScreen)
+        assert not {"m", "p", "r", "h", "o"} & screen.active_bindings.keys()
         await app.workers.wait_for_complete()
         await pilot.resize_terminal(36, 12)
         assert screen.focused is screen.query_one(VerticalScroll)
@@ -53,3 +54,19 @@ async def test_diagnostics_keeps_runtime_visible_when_registry_cannot_load(
         assert "SaraSec" in screen.summary and "Plugin registry: Unavailable" in screen.summary
         assert "private registry details" not in screen.summary
         assert screen.query_one("#diagnostics-report", Static).content
+
+
+def test_diagnostics_distinguishes_package_registration_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = PluginRegistry(
+        InstalledPlugin(state.value, "1.0.0", "", "/private/path", "", None, state)
+        for state in Availability
+    )
+    monkeypatch.setattr(diagnostics, "load_registry", lambda store: registry)
+    monkeypatch.setattr(diagnostics, "sandbox_available", lambda: False)
+    rows = diagnostics._inventory(Store(tmp_path / "state"))
+    assert ("missing", "Package missing", "Version 1.0.0") in rows
+    assert ("digest_mismatch", "Package changed", "Version 1.0.0") in rows
+    assert ("incompatible", "Incompatible host API", "Version 1.0.0") in rows
+    assert "/private/path" not in str(rows)
