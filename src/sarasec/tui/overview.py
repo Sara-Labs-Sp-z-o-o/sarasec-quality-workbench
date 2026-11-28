@@ -42,7 +42,7 @@ def _report_summary(record: RunRecord) -> Group:
                 revision_match = "no"
             case None:
                 revision_match = "unknown"
-        report.append(f"Declared head matches observed  {revision_match}\n")
+        report.append(f"Declared head matches pre-run HEAD  {revision_match}\n")
         report.append(
             f"Checkout  {clean(checkout.state_before)} before · "
             f"{clean(checkout.state_after)} after\n"

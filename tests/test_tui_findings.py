@@ -152,7 +152,7 @@ async def test_target_overview_handles_runs_with_the_same_start_time(tmp_path: P
         summary = render_text(details.content)
         assert "Observed head before  before-head" in summary
         assert "Observed head after  after-head" in summary
-        assert "Declared head matches observed  no" in summary
+        assert "Declared head matches pre-run HEAD  no" in summary
 
         store.begin_run("z-later", run.target_id, run.started_at)
         await pilot.press("f5")
@@ -179,10 +179,14 @@ async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Pat
         await pilot.press("down", "enter")
         await until(
             pilot,
-            lambda: any(key.active.binding.action == "overview" for key in footer.query(ShortcutKey)),
+            lambda: any(
+                key.active.binding.action == "overview" for key in footer.query(ShortcutKey)
+            ),
             "overview shortcut for invalid target",
         )
-        key = next(key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview")
+        key = next(
+            key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview"
+        )
         assert await pilot.click(key)
         assert isinstance(app.screen, TargetOverviewScreen)
         assert "Manifest invalid" in str(app.screen.query_one("#overview-target", Static).content)
