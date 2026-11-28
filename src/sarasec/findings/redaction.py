@@ -30,8 +30,9 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _AUTHORIZATION = re.compile(
     r"""(?i)(\bauthorization["']?[ \t]*[:=][ \t]*)"""
-    r"(?:(?:aws4-hmac-sha256|digest|oauth|signature)[ \t]+[^\r\n]+"
-    r"|[a-z][a-z0-9_.+-]*[ \t]+[^\s,;]+)"
+    r"(?:(?:aws4-[a-z0-9-]+|digest|oauth|signature)[ \t]+[^\r\n]+"
+    r"|(?:apikey|basic|bearer|dpop|negotiate|ntlm|token)[ \t]+[^\s,;]+"
+    r"|[a-z][a-z0-9_.+-]*[ \t]+[a-z0-9._~+/=-]{8,}(?=$|[\s,;]))"
 )
 _KEY_VALUE = re.compile(
     r"(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|"

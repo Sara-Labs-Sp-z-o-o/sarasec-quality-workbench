@@ -44,6 +44,7 @@ def test_key_value_secrets_are_removed(text: str) -> None:
         "Authorization: ApiKey opaque_value",
         "Authorization: DPoP opaque_value",
         'Authorization: Digest username="opaque", response="opaque_value"',
+        "Authorization: AWS4-ECDSA-P256-SHA256 Credential=opaque, Signature=opaque_value",
     ],
 )
 def test_quoted_fields_and_authentication_headers_are_redacted(text: str) -> None:
@@ -57,6 +58,7 @@ def test_quoted_fields_and_authentication_headers_are_redacted(text: str) -> Non
 def test_authorization_prose_keeps_the_diagnostic_outcome() -> None:
     out = redact("broken authorization: incorrect access policy · request returned 403")
     assert "request returned 403" in out
+    assert redact("broken authorization: got 403").endswith("403")
 
 
 def test_email_home_path_ansi_and_control_chars() -> None:
