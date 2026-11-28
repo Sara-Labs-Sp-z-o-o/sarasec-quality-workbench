@@ -28,9 +28,14 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
 )
 
+_AUTHORIZATION = re.compile(
+    r"""(?i)(\bauthorization["']?[ \t]*[:=][ \t]*)[a-z][a-z0-9_-]*[ \t]+[^\r\n]+"""
+)
 _KEY_VALUE = re.compile(
     r"(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|"
-    r"credential|private[_-]?key)[A-Za-z0-9_.-]*)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+    r"credential|private[_-]?key)[A-Za-z0-9_.-]*)"
+    r"""((?:\\*["'])?\s*[:=]\s*)"""
+    r"""(\[REDACTED\]|\\+["'][^\r\n]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,;]+)"""
 )
 
 _HOME_POSIX = re.compile(r"/(?:Users|home)/[^/\s:\"']+")
@@ -47,6 +52,7 @@ def redact(text: str, max_len: int | None = DEFAULT_MAX_LEN) -> str:
     Idempotent: redacting already-redacted text returns it unchanged.
     """
     out = strip_control(text)
+    out = _AUTHORIZATION.sub(lambda m: f"{m.group(1)}{REDACTED}", out)
     for pattern in _PATTERNS:
         out = pattern.sub(REDACTED, out)
     out = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", out)

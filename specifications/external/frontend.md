@@ -139,7 +139,7 @@ The run preview must include:
 
 ## 6. Run monitor and diagnostics
 
-The local monitor shows the active check, handled plan entries, and recent recorded outcomes. The activity view (`L`) shows check events and sanitized diagnostics from the current run. Press `/` in Activity to filter the retained events as they arrive. The final policy verdict and exportable results become available after the report is saved.
+The local monitor shows the active check, handled plan entries, and recent recorded outcomes. The activity view (`L`) shows check events, sanitized diagnostics and the latest error from the current run. Press `/` in Activity to filter the retained events as they arrive. Press `Y` to copy all retained events when the terminal supports clipboard requests. The final policy verdict and exportable results become available after the report is saved.
 
 Use an event-driven monitor showing each adapter's lifecycle (`queued -> running -> done/error/cancelled`) and progress if known. The display must account for checks that emit no progress or time out.
 
