@@ -168,6 +168,26 @@ def test_finding_triage_refuses_a_replaced_report(tmp_path: Path) -> None:
     assert not store.list_finding_triage(replacement, *subject)
 
 
+@pytest.mark.parametrize("configured", [None, "local\x1b[31m", "x" * 101])
+async def test_triage_leaves_owner_blank_for_missing_or_invalid_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: str | None
+) -> None:
+    if configured is None:
+        monkeypatch.delenv("SARASEC_TRIAGE_OWNER", raising=False)
+    else:
+        monkeypatch.setenv("SARASEC_TRIAGE_OWNER", configured)
+    app, store = app_with_target(tmp_path)
+    item = finding()
+    run = record(module(findings=(item,)), target="demo-app")
+    store.save_run(run)
+    async with app.run_test() as pilot:
+        screen = TriageScreen(store, run, "quality.ruff", item)
+        await app.push_screen(screen)
+        save = screen.query_one("#triage-save", Button)
+        await until(pilot, lambda: not save.disabled, "triage to load")
+        assert screen.query_one("#triage-owner", Input).value == ""
+
+
 async def test_finding_triage_persists_decisions_without_mutating_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,10 +218,16 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
 
         owner = screen.query_one("#triage-owner", Input)
         assert owner.value == "Local Reviewer"
+        owner.value = "Acknowledgement draft"
         await pilot.press("enter", "down", "enter", "down")
-        assert screen.query_one("#triage-action", Select).value == TriageAction.ASSIGNED
+        action = screen.query_one("#triage-action", Select)
+        assert action.value == TriageAction.ASSIGNED
         assert owner.has_focus and owner.value == ""
         owner.value = "[Quality Team]x"
+        action.value = TriageAction.ACKNOWLEDGED
+        await until(pilot, lambda: owner.value == "Acknowledgement draft", "acknowledgement draft")
+        action.value = TriageAction.ASSIGNED
+        await until(pilot, lambda: owner.value == "[Quality Team]x", "assignment draft")
         await pilot.press("end", "backspace", "enter")
         reason = screen.query_one("#triage-reason", Input)
         assert reason.has_focus

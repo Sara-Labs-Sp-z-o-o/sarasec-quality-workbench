@@ -23,7 +23,7 @@ from sarasec.cli.app import app as cli_app
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
 from sarasec.tui.app import HelpScreen, WorkbenchApp
-from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
 
 
@@ -565,3 +565,18 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
         await check_footer(3, ["Navigation", "More"])
         await pilot.press("m")
         await check_footer(3, ["Navigation", "Actions", "More"])
+
+        await pilot.resize_terminal(two_rows, 24)
+        await check_footer(2, ["Navigation", "Actions", "More"])
+        await pilot.resize_terminal(80, 12)
+        footer = await check_footer(3, ["Navigation", "Actions", "More"])
+        help_key = next(
+            key for key in footer.query(ShortcutKey) if key.active.binding.action == "help"
+        )
+        assert footer.region.contains_region(help_key.region) and help_key.region.area
+        assert await pilot.click(help_key)
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, HelpScreen):
+                await pilot.pause(0.02)
+        await pilot.press("escape", "question_mark")
+        assert isinstance(app.screen, HelpScreen)
