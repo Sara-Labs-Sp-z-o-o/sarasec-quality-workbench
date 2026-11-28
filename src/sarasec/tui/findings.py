@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections import Counter
+from pathlib import PurePosixPath
 
 from pydantic import ValidationError
 from rich.console import Group
@@ -1067,6 +1068,88 @@ class ResultsScreen(Screen[None]):
             self.app.pop_screen()
 
 
+def _copyable_location(finding: Finding) -> str | None:
+    raw = finding.path
+    path = PurePosixPath(raw)
+    if (
+        path.is_absolute()
+        or not path.parts
+        or ".." in path.parts
+        or any(char in raw for char in ("\\", ":"))
+        or clean(raw) != raw
+        or "[REDACTED]" in raw
+    ):
+        return None
+    return location(finding)
+
+
+class FindingLocationScreen(Screen[None]):
+    """Show the source coordinates and provenance recorded for a finding."""
+
+    AUTO_FOCUS = "#finding-location-content"
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("c", "copy_location", "Copy location"),
+    ]
+    CSS = """
+    #finding-location-content { height: 1fr; padding: 0 1; }
+    #finding-location-content Static { height: auto; }
+    """
+
+    def __init__(self, module_key: str, finding: Finding, record: RunRecord) -> None:
+        super().__init__()
+        self.finding = finding
+        self.record = record
+        self.module = next((module for module in record.modules if module.key == module_key), None)
+        self.coordinate = _copyable_location(finding)
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="finding-location-content"):
+            detail = Text("FINDING LOCATION\n", style="bold cyan", overflow="fold")
+            detail.append(clean(self.finding.rule_id) + "\n\n", style="bold")
+            detail.append("SOURCE\n", style="bold cyan")
+            detail.append(f"{location(self.finding)}\n", style="bold")
+            detail.append(f"Repository  {clean(self.record.repository)}\n")
+            detail.append("Use these coordinates in the corresponding checkout.\n", style="dim")
+            if not self.coordinate:
+                detail.append(
+                    "Location cannot be copied as a repository-relative path.\n", style="yellow"
+                )
+            detail.append("\nRECORDED REVISION\n", style="bold cyan")
+            detail.append(f"Declared  {clean(self.record.head_sha or 'not recorded')}\n")
+            checkout = self.record.checkout
+            if checkout is None:
+                detail.append("Checkout observations  not recorded\n", style="dim")
+            else:
+                before = clean(checkout.observed_head or "not recorded")
+                detail.append(f"Observed before  {before}\n")
+                detail.append(f"Observed after  {clean(checkout.head_after or 'not recorded')}\n")
+                detail.append(f"Checkout state  {checkout.state_before} / {checkout.state_after}\n")
+            detail.append("\nSCANNER\n", style="bold cyan")
+            detail.append(
+                f"{clean(self.finding.engine)}  {clean(self.finding.engine_version or 'unknown')}\n"
+            )
+            if self.module is not None and self.module.plugin is not None:
+                plugin = self.module.plugin
+                detail.append(f"Plugin  {clean(plugin.plugin_id)} {clean(plugin.plugin_version)}\n")
+                detail.append(f"Check  {clean(plugin.check_id)}\n")
+                detail.append(f"Config digest  {clean(plugin.config_digest)}\n", style="dim")
+            yield Static(detail, id="finding-location-report", markup=False)
+        yield ShortcutFooter(include_app_navigation=False)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return self.coordinate is not None if action == "copy_location" else True
+
+    def action_copy_location(self) -> None:
+        if self.coordinate is not None:
+            self.app.copy_to_clipboard(self.coordinate)
+            self.notify("Clipboard copy requested. Use terminal selection for manual copy.")
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
 class FindingScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
@@ -1074,6 +1157,7 @@ class FindingScreen(Screen[None]):
         Binding("e", "export_run", "Export run"),
         Binding("w", "propose_waiver", "Waiver proposal"),
         Binding("t", "triage", "Triage"),
+        Binding("l", "finding_location", "Location"),
     ]
     CSS = """
     #finding-content { height: 1fr; padding: 0 1; }
@@ -1108,6 +1192,9 @@ class FindingScreen(Screen[None]):
 
     def on_mount(self) -> None:
         self.query_one("#finding-content", VerticalScroll).focus()
+
+    def action_finding_location(self) -> None:
+        self.app.push_screen(FindingLocationScreen(self.module, self.finding, self.record))
 
     def action_export_run(self) -> None:
         self.app.push_screen(ExportScreen(self.record))

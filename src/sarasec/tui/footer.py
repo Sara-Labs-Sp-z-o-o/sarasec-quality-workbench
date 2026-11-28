@@ -27,6 +27,7 @@ _NAVIGATION_ACTIONS = {
     "cancel",
     "dismiss",
     "finding_counts",
+    "finding_location",
     "history",
     "inspect_plugin",
     "launch",

@@ -30,7 +30,7 @@ from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
-from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
+from sarasec.tui.findings import FindingLocationScreen, FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
 from sarasec.tui.overview import TargetOverviewScreen
@@ -1495,3 +1495,59 @@ async def test_help_scrolls_in_a_short_terminal(tmp_path: Path) -> None:
         await until(pilot, lambda: viewport.max_scroll_y > 0, "help overflow")
         await pilot.press("end")
         await until(pilot, lambda: viewport.scroll_y == viewport.max_scroll_y, "help bottom")
+
+
+async def test_finding_location_copies_only_the_stored_coordinates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding(path="src/with spaces.py"),)),
+        target="demo-app",
+        repository="example-org/demo-app",
+        head="declared-demo-head",
+    )
+    store.save_run(run)
+    copied: list[str] = []
+    monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+    async with app.run_test(size=(100, 28)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter")
+        detail = app.screen
+        assert isinstance(detail, FindingScreen)
+        await pilot.press("l")
+        screen = app.screen
+        assert isinstance(screen, FindingLocationScreen)
+        await pilot.resize_terminal(36, 12)
+        report = screen.query_one("#finding-location-report", Static)
+        assert "declared-demo-head" in render_text(report.content)
+        assert "Checkout observations  not recorded" in render_text(report.content)
+        await pilot.press("c")
+        finding_span = screen.finding.span
+        coordinate = "src/with spaces.py"
+        if finding_span is not None:
+            coordinate += f":{finding_span.line_start}"
+        assert copied == [coordinate]
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is detail
+    assert store.get_run(run.run_id) == run
+
+
+@pytest.mark.parametrize("path", ["../outside.py", "/private/file", "C:/absolute.py", "[REDACTED]"])
+async def test_finding_location_disables_copy_for_unusable_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding(path=path),)),
+        target="demo-app",
+        repository="example-org/demo-app",
+    )
+    store.save_run(run)
+    copied: list[str] = []
+    monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter", "l")
+        assert isinstance(app.screen, FindingLocationScreen)
+        assert "c" not in app.screen.active_bindings
+        await pilot.press("c")
+        assert not copied
