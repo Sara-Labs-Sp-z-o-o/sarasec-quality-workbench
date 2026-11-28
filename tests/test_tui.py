@@ -114,6 +114,10 @@ async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
         assert select.value in app.selected_target.profiles
         await pilot.press("question_mark")
         assert isinstance(app.screen, HelpScreen)
+        commands = str(app.screen.query_one("#help-cli", Static).content)
+        assert "sarasec plan --target <id> --profile <profile> --dry-run" in commands
+        assert "sarasec runs show <run-id> --json" in commands
+        assert "sarasec export --run-id <run-id> --format json --out <new-file>" in commands
         await pilot.press("escape")
         assert not isinstance(app.screen, HelpScreen)
         await quit_with_ctrl_q(app)
