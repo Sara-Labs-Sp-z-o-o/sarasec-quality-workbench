@@ -554,6 +554,7 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
         assert isinstance(app.screen, WaiverProposalScreen)
         screen = app.screen
         save = screen.query_one("#waiver-save", Button)
+        preview = screen.query_one("#waiver-preview", Button)
         assert save.disabled
         assert screen.focused is screen.query_one("#waiver-reason", Input)
         await pilot.press("down")
@@ -564,14 +565,18 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
         screen.query_one("#waiver-approver", Input).value = "Policy Team"
         destination = tmp_path / "proposal.yaml"
         screen.query_one("#waiver-destination", Input).value = str(destination)
-        await pilot.click("#waiver-preview")
-        assert not save.disabled and not destination.exists()
+        await pilot.pause()
+        assert await pilot.click(preview)
+        await until(pilot, lambda: not save.disabled, "the waiver preview to enable Save")
+        assert not destination.exists()
         screen.query_one("#waiver-reason", Input).value = "Follow-up during the next release."
-        await pilot.pause(0.25)
-        assert save.disabled
-        await pilot.click("#waiver-preview")
-        assert not save.disabled
-        await pilot.click("#waiver-save")
+        await until(
+            pilot, lambda: save.disabled and not preview.has_class("-active"), "an edited preview"
+        )
+        assert await pilot.click(preview)
+        await until(pilot, lambda: not save.disabled, "the updated waiver preview")
+        assert await pilot.click(save)
+        await until(pilot, destination.exists, "the saved waiver file")
         raw = yaml.safe_load(destination.read_text(encoding="utf-8"))
         waiver = Waiver.model_validate(raw["waivers"][0])
         assert (waiver.module, waiver.fingerprint, waiver.occurrences) == (
@@ -583,9 +588,10 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
             "Policy Team",
             "Follow-up during the next release.",
         )
-        await pilot.pause(0.25)
-        await pilot.click("#waiver-save")
-        assert "already exists" in str(screen.query_one("#waiver-status", Static).render())
+        await until(pilot, lambda: not save.has_class("-active"), "Save to accept another click")
+        assert await pilot.click(save)
+        status = screen.query_one("#waiver-status", Static)
+        await until(pilot, lambda: "already exists" in str(status.render()), "overwrite refusal")
         await pilot.press("escape")
         assert isinstance(app.screen, FindingScreen)
     assert path.read_bytes() == original
