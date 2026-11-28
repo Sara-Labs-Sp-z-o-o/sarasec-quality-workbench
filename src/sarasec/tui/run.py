@@ -39,6 +39,7 @@ from sarasec.policy.engine import evaluate
 from sarasec.tui.findings import ResultsScreen, render_modules, status_style
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.health import HealthConfirmationScreen, service_health_scope
+from sarasec.tui.inputs import PrintableInput
 from sarasec.tui.tables import report_table
 
 
@@ -208,6 +209,7 @@ class RunScreen(Screen[None]):
         Binding("up", "setup_previous", show=False, priority=True),
         Binding("f", "results", "Results", id="run-key-results"),
         Binding("l", "toggle_activity", "Activity", id="run-key-activity"),
+        Binding("slash", "search_activity", "Search activity"),
     ]
     CSS = """
     #run-layout { height: 1fr; padding: 0 1; }
@@ -217,6 +219,7 @@ class RunScreen(Screen[None]):
     .section-help { height: auto; color: $text-muted; margin-bottom: 1; }
     #run-intro, #run-status, #run-result, #run-baseline-info, #run-head-info { height: auto; }
     #run-progress, #run-activity { height: auto; display: none; }
+    #run-activity-filter { display: none; }
     #run-repo, #run-head, #run-base { height: 3; }
     #run-baseline { width: 100%; }
     #run-start { height: 3; margin-top: 1; }
@@ -315,6 +318,12 @@ class RunScreen(Screen[None]):
                     markup=False,
                 )
                 yield Static("", id="run-progress", markup=False)
+                yield PrintableInput(
+                    placeholder="Filter activity",
+                    id="run-activity-filter",
+                    max_length=300,
+                    compact=True,
+                )
                 yield Static("", id="run-activity", markup=False)
                 yield Static("", id="run-result", markup=False)
             yield Button("Start run", id="run-start", disabled=True)
@@ -414,6 +423,8 @@ class RunScreen(Screen[None]):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "run-base":
             self._update_baseline_info()
+        elif event.input.id == "run-activity-filter" and self.showing_activity:
+            self._render_activity()
         elif event.input.id == "run-head":
             self.head_manually_edited = event.value.strip() != self.head_default
             if self.head_manually_edited:
@@ -425,6 +436,10 @@ class RunScreen(Screen[None]):
                 self.query_one("#run-head-info", Static).update(
                     "Head will be refreshed from the selected checkout when the run starts."
                 )
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "run-activity-filter":
+            self.query_one("#run-content", VerticalScroll).focus()
 
     def _update_baseline_info(self) -> None:
         selected = self.query_one("#run-baseline", Select).value
@@ -641,13 +656,18 @@ class RunScreen(Screen[None]):
         omitted = self.activity_count - len(self.activity)
         if omitted:
             text.append(f"{omitted} earlier events omitted\n\n", style="dim")
-        for line in self.activity:
+        query = self.query_one("#run-activity-filter", Input).value.strip().casefold()
+        matches = [line for line in self.activity if query in line.plain.casefold()]
+        if query:
+            text.append(f"{len(matches)} matches in {len(self.activity)} retained events\n\n")
+        for line in matches:
             text.append_text(line)
             text.append("\n")
         self.query_one("#run-activity", Static).update(text)
 
     def _sync_run_view(self) -> None:
         self.query_one("#run-progress", Static).display = self.running and not self.showing_activity
+        self.query_one("#run-activity-filter", Input).display = self.showing_activity
         self.query_one("#run-activity", Static).display = self.showing_activity
         self.query_one("#run-result", Static).display = self.finished and not self.showing_activity
 
@@ -656,7 +676,13 @@ class RunScreen(Screen[None]):
         if self.showing_activity:
             self._render_activity()
         self._sync_run_view()
-        self.query_one("#run-content", VerticalScroll).scroll_home(animate=False)
+        content = self.query_one("#run-content", VerticalScroll)
+        content.scroll_home(animate=False)
+        content.focus()
+        self.refresh_bindings()
+
+    def action_search_activity(self) -> None:
+        self.query_one("#run-activity-filter", Input).focus()
 
     def on_run_finished(self, event: RunFinished) -> None:
         self._finish(event.record, event.error)
@@ -737,6 +763,8 @@ class RunScreen(Screen[None]):
             return self.running and not self.cancel_event.is_set()
         if action == "toggle_activity":
             return self.running or self.finished
+        if action == "search_activity":
+            return self.showing_activity and focused_id != "run-activity-filter"
         if action == "results":
             return self.record is not None and not self.running
         if action == "start_run":

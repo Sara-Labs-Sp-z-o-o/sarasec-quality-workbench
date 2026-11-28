@@ -748,7 +748,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         assert screen.ready
         assert screen.query_one("#run-shortcuts").region.height == 3
         assert not screen.query("#run-key-cancel")
-        screen.query_one(Input).value = str(repo)
+        screen.query_one("#run-repo", Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(30):
             if started.is_set():
@@ -784,12 +784,19 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         activity = screen.query_one("#run-activity", Static)
         assert activity.display and "Started: quality.ruff" in str(activity.render())
         assert not monitor.display
+        search = screen.query_one("#run-activity-filter", Input)
+        await pilot.press("slash")
+        assert screen.focused is search
+        search.value = "CANCEL"
+        await _until(pilot, lambda: "0 matches" in str(activity.render()), "filtered activity")
+        assert "Started: quality.ruff" not in str(activity.render())
         await pilot.press("ctrl+x")
         for _ in range(50):
             if screen.finished:
                 break
             await pilot.pause(0.1)
         assert screen.finished and screen.cancel_event.is_set()
+        await pilot.press("enter")
         await _until(
             pilot,
             lambda: (
@@ -802,6 +809,11 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         timeline = str(activity.render())
         assert "Cancellation requested" in timeline and "Run cancelled · report saved" in timeline
         assert timeline.index("Cancellation requested") < timeline.index("report saved")
+        assert "Started: quality.ruff" not in timeline
+        search.value = ""
+        await _until(
+            pilot, lambda: "Started: quality.ruff" in str(activity.render()), "unfiltered activity"
+        )
         await pilot.press("escape")
         assert app.screen_stack[-1] is screen and not activity.display
         assert screen.query_one("#run-result", Static).display
@@ -1009,7 +1021,7 @@ async def test_run_screen_shows_runner_failure_without_claiming_success(
                 break
             await pilot.pause(0.1)
         assert screen.ready
-        screen.query_one(Input).value = str(repo)
+        screen.query_one("#run-repo", Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(50):
             if screen.finished:
@@ -1108,7 +1120,7 @@ async def _exercise_registered_plugin(
                 break
             await pilot.pause(0.1)
         assert screen.ready
-        screen.query_one(Input).value = str(repo)
+        screen.query_one("#run-repo", Input).value = str(repo)
         await pilot.press("ctrl+enter")
         for _ in range(100):
             if screen.finished:
