@@ -681,19 +681,19 @@ async def test_add_target_and_open_it_without_restarting(tmp_path: Path) -> None
         assert isinstance(screen, TargetRegistrationScreen)
         field = screen.query_one(Input)
         submit = screen.query_one(Button)
-        assert screen.focused is field
+        assert field.has_focus
         await pilot.press("shift+tab")
-        assert screen.focused is submit
+        assert submit.has_focus
         await pilot.press("tab")
-        assert screen.focused is field
+        assert field.has_focus
         field.value = str(path)
         await pilot.resize_terminal(80, 12)
         await pilot.press("down")
-        assert screen.focused is submit
+        assert submit.has_focus
         await pilot.press("up")
-        assert screen.focused is field
+        assert field.has_focus
         await pilot.press("enter")
-        assert screen.focused is submit
+        assert submit.has_focus
         assert not store.list_targets()
         await pilot.press("enter")
         await app.workers.wait_for_complete()
@@ -731,7 +731,7 @@ async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path
         assert "YAML mapping" in str(errors.content)
         assert "Registration failed" in str(status.content)
         assert screen.region.contains_region(status.region) and status.region.area
-        assert screen.focused is field
+        assert field.has_focus
         assert screen.region.contains_region(field.region) and field.region.area
         field.value = str(duplicate)
         await pilot.press("enter", "enter")
@@ -767,7 +767,7 @@ async def test_quit_waits_for_a_registration_in_progress(
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             await pilot.press("escape", "question_mark", "ctrl+p")
-            assert app.screen_stack[-1] is screen
+            assert screen.is_active
             app.simulate_key("ctrl+q")
             async with asyncio.timeout(5):
                 while not screen.quit_requested:
