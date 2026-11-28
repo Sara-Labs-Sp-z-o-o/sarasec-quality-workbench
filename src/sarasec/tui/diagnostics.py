@@ -25,7 +25,6 @@ from sarasec.tui.findings import clean
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.tables import report_table
 
-
 _PACKAGE_STATES = {
     Availability.AVAILABLE: "Verified package",
     Availability.INCOMPATIBLE: "Incompatible host API",
