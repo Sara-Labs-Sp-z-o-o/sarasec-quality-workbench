@@ -14,6 +14,26 @@ Each check takes over an existing built-in module key through a registered alias
 | `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines |
 | `org.sarasec.quality/performance_budget` | `quality.performance_budget` | Ingests Lighthouse JSON and pytest-benchmark JSON against declared budgets | Budgets judged |
 
+## Try the offline artifact demo
+
+From the SaraSec repository root, use the [checked-in synthetic target](../examples/targets/artifact-demo). It needs the workbench and its OS sandbox. On Linux, install bubblewrap and ensure user namespaces are available. Native Windows uses the [supported AppContainer path](WINDOWS_SCANS.md). The demo reads the bundled JUnit and coverage artifacts with network access denied.
+
+```bash
+uv sync --locked
+uv run --locked sarasec plugins bundle add
+uv run --locked sarasec plan --manifest examples/targets/artifact-demo/sarasec.yaml --profile fast --dry-run
+uv run --locked sarasec run --manifest examples/targets/artifact-demo/sarasec.yaml --repo examples/targets/artifact-demo --profile fast
+uv run --locked sarasec run --manifest examples/targets/artifact-demo/sarasec.yaml --repo examples/targets/artifact-demo --profile standard
+```
+
+Fast reads the JUnit report and shows one failing test. Standard also reads the coverage report and shows 75% line coverage against an 80% floor. Both findings are recorded in audit mode, so the policy verdict passes when the checks complete. A missing report or unavailable sandbox produces an incomplete check.
+
+Copy the ID printed after `run` in the standard output and substitute it for `RUN_ID` to view the verdict and findings as Markdown:
+
+```bash
+uv run --locked sarasec export --run-id RUN_ID --format markdown
+```
+
 ## Install, upgrade and remove
 
 ```bash

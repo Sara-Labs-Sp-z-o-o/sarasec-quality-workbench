@@ -1,0 +1,6 @@
+{
+  "meta": {"version": "7.0", "branch_coverage": false},
+  "files": {
+    "sample.py": {"executed_lines": [1, 2, 4], "missing_lines": [3]}
+  }
+}
