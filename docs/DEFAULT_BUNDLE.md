@@ -11,7 +11,7 @@ Each check takes over an existing built-in module key through a registered alias
 | `org.sarasec.quality/typescript` | `quality.typescript` | Ingests `tsc --noEmit --pretty false --listFiles` output | Project source files in the listing |
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
 | `org.sarasec.quality/tests` | `quality.tests` | Ingests JUnit XML (pytest `--junitxml`, Vitest, Playwright and others) | Tests that actually ran |
-| `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines |
+| `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines and optional coverage.py branch counts |
 | `org.sarasec.quality/performance_budget` | `quality.performance_budget` | Ingests Lighthouse JSON and pytest-benchmark JSON against declared budgets | Budgets judged |
 
 ## Try the offline artifact demo
@@ -309,7 +309,8 @@ plugin_checks:
 |---|---|---|
 | `paths` | `ruff`, `mypy` | Repository-relative paths to check. Empty uses the tool's own configuration. |
 | `reports` | `typescript`, `eslint`, `tests`, `coverage`, `performance_budget` | Repository-relative paths or globs (`*`, `?`, `**`). At most 16 patterns, 32 files, 8 MiB each. |
-| `min_line_percent` | `coverage` | Declared minimum total line coverage; `0` declares none. |
+| `min_line_percent` | `coverage` | Declared minimum total line coverage. Set to `0` to disable. |
+| `min_branch_percent` | `coverage` | Optional minimum total branch coverage from branch-enabled coverage.py JSON. Set to `0` to disable. |
 | `critical_paths`, `min_critical_percent` | `coverage` | Globs that need their own minimum; a pattern with no data in the reports is a finding. |
 | `budgets`, `form_factor`, `min_samples` | `performance_budget` | Budgets (`metric <= number`), the Lighthouse form factor they apply to and the samples a metric needs before it is judged (1-100, default 3); see [Performance budgets](#performance-budgets). |
 | `base_url`, `environment`, `matrix`, `allow_unsafe_methods` | `authorization` | The isolated API (host must be in `network_tests.allowed_hosts`), the environment it belongs to (default `isolated_test`), the repository-relative matrix file and whether unsafe methods may be sent. |
@@ -343,7 +344,7 @@ The [plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11)
 
 - `tsc`, ESLint and the target's test commands are not run directly; only their reports are read. A report carries no proof of when or from which revision it was produced, so a stale report reads as current. Only the digest of what was read is recorded.
 - Paths in reports from another machine are mapped onto the checkout by stripping the checkout prefix or by the longest matching suffix that is a real file. A path that cannot be placed is not invented: coverage still counts it, and other findings point at the report instead.
-- Coverage is line coverage. Branch coverage and changed-line coverage are not evaluated. Findings are compared with a baseline by the policy, but coverage is not gated on its change. Coverage never shows that tests are meaningful.
+- With `min_branch_percent` above zero, generate each configured report using [coverage.py branch measurement](https://coverage.readthedocs.io/en/latest/branch.html) and `coverage json`. Use reports from the same source revision and compatible coverage configurations. SaraSec combines per-file source and destination pairs, counting a branch as covered when any report recorded it. The check emits `coverage.branch-below-threshold` when coverage falls below the declared floor. Missing per-branch data, a mixed report format, or zero measurable branches makes the check incomplete. Line coverage continues to accept coverage.py JSON, Cobertura XML and LCOV. Changed-line coverage and changes in coverage percentages between revisions are outside the current policy.
 - Flaky detection recognizes duplicate results within one report and the retry markers some runners write. It cannot see retries a runner does not report.
 - The host does not enforce Ruff's or mypy's version constraints. Windows mypy uses its staged environment, so unresolved dependency types can make the check incomplete.
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.

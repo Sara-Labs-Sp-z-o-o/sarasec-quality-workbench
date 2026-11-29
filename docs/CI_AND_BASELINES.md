@@ -1,6 +1,6 @@
 # CI, baselines and policy
 
-> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), branch coverage or changed-line policy, and published GitHub check runs or annotations. Only the job summary is written.
+> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), changed-line coverage policy, and published GitHub check runs or annotations. Only the job summary is written.
 
 ## How a verdict is reached
 
@@ -168,7 +168,7 @@ Use `sarasec state backup --out backups/sarasec.db` to save a consistent snapsho
 - Without `--diff`, one occurrence that is replaced by a textually identical finding elsewhere in the same file cannot be told from a move. Supply the line diff (the example does) to close that. The fingerprint is not built from source text, because the bundled checks report none.
 - Rename mapping needs the git diff or rename list; without it a moved file's findings are `new`.
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
-- Policy does not yet consume branch coverage, changed-line coverage or flaky-test history.
+- Policy does not yet consume changed-line coverage or flaky-test history.
 - No GitHub check runs or inline annotations are published.
 
 ## Shareable run summary

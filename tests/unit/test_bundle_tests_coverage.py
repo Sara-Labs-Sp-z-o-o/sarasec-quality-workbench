@@ -286,9 +286,9 @@ def counts(lines: dict[str, dict[int, bool]]) -> dict[str, tuple[int, int]]:
     ("text", "version"), [(COVERAGE_JSON, "7.6.1"), (COBERTURA, "7.6.1"), (LCOV, None)]
 )
 def test_all_formats_agree_on_line_counts(text: str, version: str | None, repo: Path) -> None:
-    lines, seen = coverage_check.parse_report(art(text, "reports/c"), str(repo))
-    assert counts(lines) == {"src/a.py": (3, 4), "src/b.py": (1, 1)}
-    assert seen == version
+    parsed = coverage_check.parse_report(art(text, "reports/c"), str(repo))
+    assert counts(parsed.lines) == {"src/a.py": (3, 4), "src/b.py": (1, 1)}
+    assert parsed.version == version
 
 
 @pytest.mark.parametrize(
@@ -361,6 +361,69 @@ def test_reports_are_merged_so_any_covering_report_counts(tmp_path: Path, repo: 
     assert (
         module.status is ModuleStatus.PASSED and module.coverage and module.coverage.analyzed == 3
     )
+
+
+def branch_report(executed: list[list[int]], missing: list[list[int]]) -> str:
+    return json.dumps(
+        {
+            "meta": {"version": "7.6.1", "branch_coverage": True},
+            "files": {
+                "src/a.py": {
+                    "executed_lines": [1, 2],
+                    "missing_lines": [3],
+                    "executed_branches": executed,
+                    "missing_branches": missing,
+                },
+            },
+            "totals": {"num_branches": 100, "covered_branches": 100},
+        }
+    )
+
+
+def test_branch_minimum_is_based_on_pairs_and_reports_merge(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/first.json", branch_report([[2, 3]], [[2, -1]]))
+    config = reports("reports/first.json", min_branch_percent=51)
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", config))
+    assert result.status is ModuleStatus.FINDINGS
+    (issue,) = result.findings
+    assert issue.rule_id == "coverage.branch-below-threshold"
+    assert "50.0%" in issue.message and "1 of 2 branches" in issue.message
+    assert result.coverage and "branch coverage 50.0% (1/2)" in (result.coverage.detail or "")
+
+    put(repo, "reports/second.json", branch_report([[2, -1]], [[2, 3]]))
+    config = reports("reports/*.json", min_branch_percent=100)
+    merged = module_of(run_key(tmp_path, repo, "quality.coverage", config))
+    assert merged.status is ModuleStatus.PASSED
+    assert merged.coverage and "branch coverage 100.0% (2/2)" in (merged.coverage.detail or "")
+
+
+@pytest.mark.parametrize("text", [COVERAGE_JSON, LCOV, COBERTURA])
+def test_missing_branch_evidence_is_incomplete_and_keeps_line_findings(
+    tmp_path: Path, repo: Path, text: str
+) -> None:
+    put(repo, "reports/branch.json", branch_report([[2, 3]], [[2, -1]]))
+    put(repo, "reports/line-only", text)
+    config = reports("reports/*", min_branch_percent=100, min_line_percent=100)
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", config))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "per-branch data unavailable in reports/line-only" in (result.reason or "")
+    assert [issue.rule_id for issue in result.findings] == ["coverage.below-threshold"]
+
+
+def test_empty_branch_data_cannot_satisfy_an_explicit_floor(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/branch.json", branch_report([], []))
+    config = reports("reports/branch.json", min_branch_percent=80)
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", config))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "no measurable branches" in (result.reason or "")
+
+
+@pytest.mark.parametrize("bad_arc", [[True, 2], [2, 0], [2], [-1, 3]])
+def test_malformed_branch_pairs_are_rejected_when_requested(bad_arc: list[int], repo: Path) -> None:
+    report = art(branch_report([bad_arc], []), "branch.json")
+    with pytest.raises(CheckError, match="invalid branch"):
+        coverage_check.parse_report(report, str(repo), collect_branches=True)
+    assert coverage_check.parse_report(report, str(repo)).lines
 
 
 def test_critical_path_meeting_its_minimum_passes(tmp_path: Path, repo: Path) -> None:
@@ -461,5 +524,5 @@ def test_staged_coverage_uses_the_original_windows_prefix(
         ),
         "coverage.json",
     )
-    lines, _ = coverage_check.parse_report(report, str(tmp_path))
-    assert lines == {"src/payment.py": {1: False}, "repo/src/payment.py": {1: True}}
+    parsed = coverage_check.parse_report(report, str(tmp_path))
+    assert parsed.lines == {"src/payment.py": {1: False}, "repo/src/payment.py": {1: True}}
