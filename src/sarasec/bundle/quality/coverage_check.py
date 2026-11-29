@@ -5,7 +5,7 @@ Accepted formats are coverage.py JSON (``coverage json``), Cobertura XML (``cove
 Istanbul). Anything else is refused. Line coverage is recomputed from the per-line data of every
 report rather than trusting a total the report states, and reports are merged: a line counts as
 covered when any report covers it. Branch thresholds additionally use per-branch data
-from coverage.py JSON, merging missed branch pairs against recorded executions.
+from coverage.py JSON or LCOV.
 
 Coverage shows which lines ran, not that the tests are meaningful, so a threshold is only a
 declared floor. Changed-line coverage needs a baseline comparison and is not evaluated here.
@@ -31,7 +31,7 @@ type Lines = dict[str, dict[int, bool]]
 type Arcs = dict[tuple[int, int], bool]
 _LCOV_TAGS = (
     "TN:", "SF:", "DA:", "FN:", "FNDA:", "FNF:", "FNH:", "BRDA:", "BRF:", "BRH:", "LF:", "LH:",
-    "VER:",
+    "VER:", "FNL:", "FNA:", "MCDC:", "MCDCF:", "MCDCH:",
 )  # fmt: skip
 
 
@@ -39,6 +39,13 @@ _LCOV_TAGS = (
 class FileBranches:
     total: int
     arcs: Arcs
+    lcov_missing: int | None = None
+
+    @property
+    def missing(self) -> int:
+        if self.lcov_missing is not None:
+            return self.lcov_missing
+        return len(self.arcs) - sum(self.arcs.values())
 
 
 @dataclass
@@ -87,12 +94,19 @@ def _read_file_branches(entry: dict[str, Any], path: str, report_path: str) -> F
 
 def _merge_branches(dest: dict[str, FileBranches], source: dict[str, FileBranches]) -> str | None:
     for path, report in source.items():
-        current = dest.setdefault(path, FileBranches(report.total, {}))
-        if current.total != report.total:
+        current = dest.get(path)
+        if current is None:
+            dest[path] = report
+            continue
+        if (
+            current.total != report.total
+            or current.lcov_missing is not None
+            or report.lcov_missing is not None
+        ):
             return path
         for arc, covered in report.arcs.items():
             current.arcs[arc] = current.arcs.get(arc, False) or covered
-        if len(current.arcs) - sum(current.arcs.values()) > current.total:
+        if current.missing > current.total:
             return path
     return None
 
@@ -167,22 +181,73 @@ def parse_cobertura(artifact: Artifact, root: str) -> CoverageReport:
 
 
 def _int_attr(value: str | None) -> int | None:
-    return int(value) if value is not None and value.isdigit() else None
+    if value is None or not value.isdecimal():
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
 
 
-def parse_lcov(artifact: Artifact, root: str) -> CoverageReport:
+def _lcov_file_branches(records: list[str], report: str, path: str) -> FileBranches | None:
+    branches: dict[tuple[int, int, str], bool] = {}
+    summary: dict[str, int] = {}
+    for record in records:
+        tag, _, value = record.partition(":")
+        if tag != "BRDA":
+            count = _int_attr(value)
+            if count is None or tag in summary:
+                raise CheckError(f"{report}: invalid LCOV {tag} record in {path}")
+            summary[tag] = count
+            continue
+        fields = value.split(",", 2)
+        if len(fields) != 3:
+            raise CheckError(f"{report}: invalid LCOV BRDA record in {path}")
+        line, block, tail = fields
+        branch, separator, taken = tail.rpartition(",")
+        at, block_id = _int_attr(line), _int_attr(block)
+        hits = 0 if taken == "-" else _int_attr(taken)
+        if at is None or at < 1 or not separator or not branch or hits is None:
+            raise CheckError(f"{report}: invalid LCOV BRDA record in {path}")
+        if block_id is None:
+            # Newer LCOV exclusion and edge flags need their own accounting.
+            return None
+        key = (at, block_id, branch)
+        if key in branches:
+            raise CheckError(f"{report}: repeated LCOV branch record in {path}")
+        branches[key] = hits > 0
+    total, hit = len(branches), sum(branches.values())
+    if summary.get("BRF") != total or summary.get("BRH", 0 if not branches else None) != hit:
+        return None
+    return FileBranches(total, {}, lcov_missing=total - hit)
+
+
+def parse_lcov(artifact: Artifact, root: str, *, collect_branches: bool = False) -> CoverageReport:
     lines: Lines = {}
     current: str | None = None
+    branch_records: list[str] = []
+    branches: dict[str, FileBranches] = {}
+    complete_branches = collect_branches
     try:
         text = artifact.data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise CheckError(f"{artifact.path} is not an LCOV report") from exc
     for number, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
+        if not line.strip() or line.startswith("#"):
             continue
         if line == "end_of_record":
+            if collect_branches and current is not None:
+                file_branches = _lcov_file_branches(branch_records, artifact.path, current)
+                if file_branches is None or current in branches:
+                    complete_branches = False
+                else:
+                    branches[current] = file_branches
+            branch_records.clear()
             current = None
         elif line.startswith("SF:"):
+            if collect_branches and (current is not None or not line[3:].strip()):
+                complete_branches = False
+            branch_records.clear()
             current = _path(line[3:], root)
             lines.setdefault(current, {})
         elif line.startswith("DA:"):
@@ -191,9 +256,15 @@ def parse_lcov(artifact: Artifact, root: str) -> CoverageReport:
             if current is None or at is None or at < 1 or hits is None:
                 raise CheckError(f"{artifact.path}: line {number} is not a valid LCOV DA record")
             _mark(lines, current, at, hits > 0)
+        elif collect_branches and line.startswith(("BRDA:", "BRF:", "BRH:")):
+            if current is None:
+                raise CheckError(f"{artifact.path}: line {number} has no LCOV source record")
+            branch_records.append(line)
         elif not line.startswith(_LCOV_TAGS):
             raise CheckError(f"{artifact.path}: line {number} is not LCOV")
-    return CoverageReport(lines, None)
+    if current is not None:
+        complete_branches = False
+    return CoverageReport(lines, None, branches if complete_branches and branches else None)
 
 
 def parse_report(
@@ -204,7 +275,7 @@ def parse_report(
         return parse_coverage_json(artifact, root, collect_branches=collect_branches)
     if head == b"<":
         return parse_cobertura(artifact, root)
-    return parse_lcov(artifact, root)
+    return parse_lcov(artifact, root, collect_branches=collect_branches)
 
 
 def percent(covered: int, total: int) -> str:
@@ -288,7 +359,8 @@ def run(config: dict[str, Any]) -> Result:
         if missing_branch_reports:
             missing = ", ".join(missing_branch_reports)
             branch_gap = (
-                f"per-branch data unavailable in {missing}; use coverage.py JSON with branches"
+                f"per-branch data unavailable in {missing}; "
+                "use branch-enabled coverage.py JSON or LCOV"
             )
         elif conflicting_paths:
             branch_gap = f"incompatible branch data for {', '.join(conflicting_paths)}"
@@ -298,9 +370,7 @@ def run(config: dict[str, Any]) -> Result:
             # Coverage.py can omit suppressed exits from both lists and include
             # unexpected executed exits. Only its static total and missing pairs
             # determine the denominator and how many branches are still uncovered.
-            branch_missing = sum(
-                len(report.arcs) - sum(report.arcs.values()) for report in merged_branches.values()
-            )
+            branch_missing = sum(report.missing for report in merged_branches.values())
             branch_covered = branch_total - branch_missing
             branch_percent = percent(branch_covered, branch_total)
             branch_detail = f"; branch coverage {branch_percent} ({branch_covered}/{branch_total})"

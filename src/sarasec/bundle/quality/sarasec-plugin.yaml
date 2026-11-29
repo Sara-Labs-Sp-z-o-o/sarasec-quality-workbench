@@ -153,7 +153,7 @@ checks:
     title: Coverage (CI report)
     description: >-
       Ingests coverage.py JSON, Cobertura XML or LCOV from the target's CI and compares line
-      coverage with declared minimums. A branch minimum uses branch-enabled coverage.py JSON.
+      coverage with declared minimums. A branch minimum uses branch-enabled coverage.py JSON or LCOV.
     category: quality
     kind: deterministic
     contexts: [local, pull_request, scheduled, manual]
@@ -180,7 +180,7 @@ checks:
           minimum: 0
           maximum: 100
           default: 0
-          description: Total branch coverage minimum for coverage.py JSON; 0 disables it.
+          description: Total branch coverage minimum for coverage.py JSON or LCOV; 0 disables it.
         critical_paths:
           type: string_list
           max_items: 32
