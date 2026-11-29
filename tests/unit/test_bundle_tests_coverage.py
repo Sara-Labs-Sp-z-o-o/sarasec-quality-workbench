@@ -449,6 +449,55 @@ def test_missing_branch_evidence_is_incomplete_and_keeps_line_findings(
     assert [issue.rule_id for issue in result.findings] == ["coverage.below-threshold"]
 
 
+LCOV_BRANCHES = """\
+SF:src/a.py
+DA:1,1
+BRDA:1,0,0,1
+BRDA:1,0,1,-
+BRF:2
+BRH:1
+end_of_record
+"""
+
+
+def test_lcov_branch_floor_counts_hit_and_unreached_edges(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/lcov.info", LCOV_BRANCHES)
+    result = module_of(
+        run_key(
+            tmp_path, repo, "quality.coverage", reports("reports/lcov.info", min_branch_percent=75)
+        )
+    )
+    assert result.status is ModuleStatus.FINDINGS
+    assert [issue.rule_id for issue in result.findings] == ["coverage.branch-below-threshold"]
+    assert result.coverage and "branch coverage 50.0% (1/2)" in (result.coverage.detail or "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        LCOV_BRANCHES.replace("BRF:2", "BRF:3"),
+        LCOV_BRANCHES.replace("BRH:1", "BRH:0"),
+        LCOV_BRANCHES.replace("end_of_record", ""),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,e0,0,1"),
+        LCOV_BRANCHES * 2,
+    ],
+)
+def test_unverifiable_lcov_branches_preserve_line_coverage(text: str, repo: Path) -> None:
+    artifact = art(text, "lcov.info")
+    parsed = coverage_check.parse_report(artifact, str(repo), collect_branches=True)
+    assert parsed.branches is None
+    assert parsed.lines == {"src/a.py": {1: True}}
+
+
+def test_lcov_overlap_requires_a_precombined_tracefile(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/first.info", LCOV_BRANCHES)
+    put(repo, "reports/second.info", LCOV_BRANCHES)
+    config = reports("reports/*.info", min_branch_percent=100)
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", config))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "incompatible branch data for src/a.py" in (result.reason or "")
+
+
 def test_empty_branch_data_cannot_satisfy_an_explicit_floor(tmp_path: Path, repo: Path) -> None:
     put(repo, "reports/branch.json", branch_report([], []))
     config = reports("reports/branch.json", min_branch_percent=80)
