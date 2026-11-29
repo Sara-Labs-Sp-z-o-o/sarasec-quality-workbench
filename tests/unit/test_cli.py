@@ -49,7 +49,22 @@ def test_unknown_target_and_no_execution() -> None:
 
 def test_no_dry_run_is_refused(demo_manifest: Path) -> None:
     r = runner.invoke(app, ["plan", "--manifest", str(demo_manifest), "--no-dry-run"])
-    assert r.exit_code == 3
+    assert r.exit_code == 3 and "sarasec run" in r.output
+
+
+def test_plan_preview_distinguishes_missing_and_registered_adapters(demo_manifest: Path) -> None:
+    args = ["plan", "--manifest", str(demo_manifest), "--profile", "fast"]
+    unregistered = runner.invoke(app, args)
+    assert unregistered.exit_code == 0
+    ruff = next(line for line in unregistered.output.splitlines() if "quality.ruff" in line)
+    assert "planned  adapter missing" in ruff
+
+    installed = runner.invoke(app, ["plugins", "bundle", "add"])
+    assert installed.exit_code == 0, installed.output
+    registered = runner.invoke(app, args)
+    assert registered.exit_code == 0
+    ruff = next(line for line in registered.output.splitlines() if "quality.ruff" in line)
+    assert "planned  adapter registered" in ruff
 
 
 def test_modules_lists_everything() -> None:

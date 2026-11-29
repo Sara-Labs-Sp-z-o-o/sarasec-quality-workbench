@@ -23,7 +23,7 @@ from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
 from sarasec.core.module_config import ModuleConfiguration
 from sarasec.core.modules import MODULES
-from sarasec.core.planner import Context, PlanError, build_plan
+from sarasec.core.planner import Context, PlanError, PlanStatus, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text, tab_row
@@ -176,11 +176,9 @@ def plan(
     ] = True,
     as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON output.")] = False,
 ) -> None:
-    """Show which modules would run. Executing a plan is not implemented yet."""
+    """Preview planned checks and their registered adapters."""
     if not dry_run:
-        raise _fail(
-            "only --dry-run is supported in this version; scan execution is not implemented"
-        )
+        raise _fail("Use sarasec run to execute checks. The plan command is a preview.")
     try:
         registry = _registry(Store())
         loaded = _resolve(target, manifest, context, registry)
@@ -190,6 +188,7 @@ def plan(
     if as_json:
         typer.echo(result.to_json())
         return
+    adapters = merged_adapters(default_adapters(), result, loaded.manifest, registry)
     typer.echo(
         f"target {result.target_id}  profile {result.profile}  context {result.context.value}"
     )
@@ -199,7 +198,10 @@ def plan(
     )
     for e in result.entries:
         note = f"  ({e.reason})" if e.reason else ""
-        typer.echo(f"  {e.key:<28} {e.mode:<9} {e.status.value}{note}")
+        adapter = ""
+        if e.status == PlanStatus.PLANNED:
+            adapter = "  adapter registered" if e.key in adapters else "  adapter missing"
+        typer.echo(safe_text(f"  {e.key:<28} {e.mode:<9} {e.status.value}{adapter}{note}"))
         if e.network_preview is not None:
             from sarasec.plugins.network_preview import preview_lines
 
