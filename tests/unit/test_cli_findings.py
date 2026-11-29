@@ -43,7 +43,11 @@ def test_new_only_uses_stored_relations_and_sanitizes_terminal_text() -> None:
             "n",
             rule="NEW",
             relation=BaselineRelation.NEW,
-            message='new\tmessage\x1b[2J\nnext {"access_token":"synthetic old value"}',
+            path="src/token.py",
+            message=(
+                'new\tmessage\x1b[2J\nnext {"access_token":"synthetic old value"}'
+                "\nAuthorization: [REDACTED] synthetic_credential"
+            ),
             verification=VerificationStatus.REVIEW_REQUIRED,
         ),
         finding("r", rule="REGRESSED", relation=BaselineRelation.REGRESSED),
@@ -56,8 +60,8 @@ def test_new_only_uses_stored_relations_and_sanitizes_terminal_text() -> None:
     result = runner.invoke(app, [*selection, "--new-only"])
     assert result.exit_code == 0, result.output
     assert result.output.splitlines()[1:] == [
-        "new\tmedium\treview_required\tquality.ruff\tNEW\tsrc/a.py:3\t"
-        'new�message�next {"access_token":[REDACTED]}'
+        "new\tmedium\treview_required\tquality.ruff\tNEW\tsrc/token.py:3\t"
+        'new�message�next {"access_token":[REDACTED]}�Authorization: [REDACTED]'
     ]
 
     result = runner.invoke(app, selection)

@@ -480,7 +480,7 @@ def findings_list(
         for finding in module.findings:
             if new_only and finding.baseline_relation is not BaselineRelation.NEW:
                 continue
-            location = finding.path
+            location = redact(finding.path, 1000)
             if finding.span is not None:
                 location += f":{finding.span.line_start}"
             typer.echo(
@@ -490,7 +490,7 @@ def findings_list(
                     finding.verification_status.value,
                     redact(module.key, 1000),
                     redact(finding.rule_id, 1000),
-                    redact(location, 1000),
+                    location,
                     redact(finding.message, 1000),
                 )
             )

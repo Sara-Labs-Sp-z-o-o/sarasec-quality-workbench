@@ -30,7 +30,9 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _AUTHORIZATION = re.compile(
     r"""(?i)(\bauthorization["']?[ \t]*[:=][ \t]*)"""
-    r"(?:(?:aws4-[a-z0-9-]+|digest|oauth|signature)[ \t]+[^\r\n]+"
+    # Older reports could redact the scheme but keep credentials after the placeholder.
+    r"(?:\[REDACTED\][ \t]+[^\r\n]+"
+    r"|(?:aws4-[a-z0-9-]+|digest|oauth|signature)[ \t]+[^\r\n]+"
     r"|(?:apikey|basic|bearer|dpop|negotiate|ntlm|token)[ \t]+[^\s,;]+"
     r"|[a-z][a-z0-9_.+-]*[ \t]+[a-z0-9._~+/=-]{8,}(?=$|[\s,;]))"
 )
