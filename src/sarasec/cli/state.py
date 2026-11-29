@@ -1,6 +1,8 @@
 """Inspect the local state database."""
 
 import sqlite3
+from pathlib import Path
+from typing import Annotated
 
 import typer
 
@@ -26,3 +28,18 @@ def check() -> None:
         typer.echo("Local SQLite integrity check failed.", err=True)
         raise typer.Exit(3)
     typer.echo("Local SQLite integrity check passed.")
+
+
+@state_app.command("backup")
+def backup(out: Annotated[Path, typer.Option(help="New file for the SQLite backup.")]) -> None:
+    """Write a consistent local SQLite snapshot to a new file."""
+    try:
+        destination = out.expanduser().absolute()
+        Store().backup(destination)
+    except FileExistsError:
+        typer.echo("Backup destination or a SQLite sidecar already exists.", err=True)
+        raise typer.Exit(3) from None
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, StoreError) as exc:
+        typer.echo(f"Cannot back up local state. {safe_text(str(exc))}", err=True)
+        raise typer.Exit(3) from None
+    typer.echo(f"Saved local state backup to {safe_text(str(destination))}.")

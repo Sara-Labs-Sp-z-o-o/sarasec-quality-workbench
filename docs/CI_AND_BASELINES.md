@@ -142,6 +142,8 @@ Exports decide nothing; they read the stored verdict. Text that originates in fi
 
 Use `sarasec state check` to verify the schema version, required schema objects, SQLite structure, and foreign-key references in the existing local database. It opens the database read-only and exits with code `3` if the database is absent, unreadable, or fails the check. SQLite may create `-wal` and `-shm` bookkeeping files and needs a writable directory if those files are absent. See [SQLite's read-only WAL behavior](https://sqlite.org/wal.html#read_only_databases).
 
+Use `sarasec state backup --out backups/sarasec.db` to save a consistent snapshot, including committed WAL entries. The command publishes a new file in a directory that supports hard links and refuses collisions with an existing database or SQLite sidecar. The backup contains local target and plugin settings, stored reports, and triage history. To inspect a copy without opening the active database, place the backup in a separate directory as `sarasec.db`, point `SARASEC_HOME` at that directory, and run `sarasec state check`.
+
 ### Run retention
 
 `sarasec runs prune --target demo-app --keep 20` previews how many older entries would be removed. Add `--apply` to recalculate retention against the current local database and delete the older entries. Omit `--target` to keep the same number of runs per target. Retention counts finished attempts and any interrupted attempts that were recovered. Entries still marked `running` stay in the database until the run finishes or a subsequent scan recovers them. Deleting a run also removes its findings and triage records. Export any reports or stored baselines you need before applying retention.
