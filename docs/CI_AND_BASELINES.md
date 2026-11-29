@@ -153,6 +153,54 @@ Use `sarasec state check` to verify the schema version, required schema objects,
 
 Use `sarasec state backup --out backups/sarasec.db` to save a consistent snapshot, including committed WAL entries. The command publishes a new file in a directory that supports hard links and refuses collisions with an existing database or SQLite sidecar. The backup contains local target and plugin settings, stored reports, and triage history. Verify a backup in place with `sarasec state check --database backups/sarasec.db`. To browse its reports, copy the backup to a separate directory as `sarasec.db` and point `SARASEC_HOME` at that directory.
 
+### Recover local state from a backup
+
+Use a standalone file created by `sarasec state backup`. From the workbench checkout, verify the snapshot, copy it into a new state directory, and verify the copy before switching the current shell. The examples use `backups/sarasec.db` as the snapshot path and `sarasec-restored` under your home directory. Choose a fresh directory name if that one already exists.
+
+On a POSIX shell:
+
+```bash
+backup_dir="$PWD/backups"
+restored_state="$HOME/sarasec-restored"
+uv run --locked sarasec state check --database "$backup_dir/sarasec.db" &&
+  mkdir -m 700 "$restored_state" &&
+  SARASEC_HOME="$backup_dir" uv run --locked sarasec state backup --out "$restored_state/sarasec.db" &&
+  uv run --locked sarasec state check --database "$restored_state/sarasec.db" &&
+  export SARASEC_HOME="$restored_state" &&
+  uv run --locked sarasec targets list &&
+  uv run --locked sarasec runs list
+```
+
+On PowerShell:
+
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $backupDirectory = Join-Path (Get-Location).Path "backups"
+    $backup = Join-Path $backupDirectory "sarasec.db"
+    $restoredState = Join-Path $HOME "sarasec-restored"
+    $restoredDatabase = Join-Path $restoredState "sarasec.db"
+    uv run --locked sarasec state check --database $backup
+    if ($LASTEXITCODE -ne 0) { throw "The backup failed its integrity check." }
+    New-Item -ItemType Directory -Path $restoredState | Out-Null
+    $previousHome = $env:SARASEC_HOME
+    try {
+        $env:SARASEC_HOME = $backupDirectory
+        uv run --locked sarasec state backup --out $restoredDatabase
+        if ($LASTEXITCODE -ne 0) { throw "The backup copy failed." }
+    } finally {
+        $env:SARASEC_HOME = $previousHome
+    }
+    uv run --locked sarasec state check --database $restoredDatabase
+    if ($LASTEXITCODE -ne 0) { throw "The copy failed its integrity check." }
+    $env:SARASEC_HOME = $restoredState
+    uv run --locked sarasec targets list
+    uv run --locked sarasec runs list
+}
+```
+
+Target manifests and plugin packages retain their recorded paths. Register them at their current locations if they moved. To keep using the recovered state in new shells, set `SARASEC_HOME` to its directory there as well. If a backup fails the check, try an earlier snapshot. If no valid snapshot is available, start with a fresh state directory and register the targets and plugins again.
+
 ### Run retention
 
 `sarasec runs prune --target demo-app --keep 20` previews how many older entries would be removed. Add `--apply` to recalculate retention against the current local database and delete the older entries. Omit `--target` to keep the same number of runs per target. Retention counts finished attempts and any interrupted attempts that were recovered. Entries still marked `running` stay in the database until the run finishes or a subsequent scan recovers them. Deleting a run also removes its findings and triage records. Export any reports or stored baselines you need before applying retention.
