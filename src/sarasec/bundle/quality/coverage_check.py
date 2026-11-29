@@ -181,7 +181,12 @@ def parse_cobertura(artifact: Artifact, root: str) -> CoverageReport:
 
 
 def _int_attr(value: str | None) -> int | None:
-    return int(value) if value is not None and value.isdigit() else None
+    if value is None or not value.isdecimal():
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
 
 
 def _lcov_file_branches(records: list[str], report: str, path: str) -> FileBranches | None:
