@@ -211,6 +211,72 @@ def test_state_check_matches_required_objects_to_the_recorded_version() -> None:
     assert wrong_type.exit_code == 3 and "missing required" in wrong_type.output
 
 
+def test_state_backup_includes_live_wal_and_refuses_overwrite(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    out = tmp_path / "backups" / "state copy.db"
+    with closing(sqlite3.connect(store.path)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        insert = "INSERT INTO targets VALUES (?, ?, ?, ?, ?)"
+        metadata = ("o/r", "manifest.yaml", "digest", "2026-01-01T00:00:00+00:00")
+        writer.execute(insert, ("live-target", *metadata))
+        writer.commit()
+        writer.execute(insert, ("uncommitted-target", *metadata))
+        result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+        assert result.exit_code == 0 and "Saved local state backup" in result.output
+
+    with closing(sqlite3.connect(out)) as backup:
+        assert backup.execute("SELECT id FROM targets").fetchall() == [("live-target",)]
+        assert backup.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+    snapshot = out.read_bytes()
+    refused = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert refused.exit_code == 3 and "already exists" in refused.output
+    assert out.read_bytes() == snapshot
+    assert list(out.parent.iterdir()) == [out]
+
+
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+def test_state_backup_refuses_existing_sidecar(tmp_path: Path, suffix: str) -> None:
+    from sarasec.core.store import Store
+
+    Store().list_targets()
+    out = tmp_path / "backup.db"
+    sidecar = tmp_path / f"backup.db{suffix}"
+    sidecar.write_bytes(b"synthetic old SQLite bookkeeping")
+    result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert result.exit_code == 3 and "sidecar already exists" in result.output
+    assert not out.exists()
+    assert sidecar.read_bytes() == b"synthetic old SQLite bookkeeping"
+
+
+def test_state_backup_refuses_its_sources_journal_filename() -> None:
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    out = store.path.with_name(f"{store.path.name}-journal")
+    result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert result.exit_code == 3 and "reserved for a local SQLite sidecar" in result.output
+    assert not out.exists()
+
+
+def test_state_backup_leaves_no_destination_when_source_is_invalid(tmp_path: Path) -> None:
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.home.mkdir(parents=True)
+    store.path.write_bytes(b"synthetic corrupt state")
+    out = tmp_path / "backup.db"
+    result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert result.exit_code == 3 and "Cannot back up local state" in result.output
+    assert not out.exists()
+
+
 def test_run_with_everything_disabled_is_incomplete(tmp_path: Path) -> None:
     m = tmp_path / "m.yaml"
     m.write_text(

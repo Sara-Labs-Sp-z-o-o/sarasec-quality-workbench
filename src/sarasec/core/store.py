@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import Iterator, Sequence
@@ -133,6 +134,7 @@ MIGRATIONS: tuple[str, ...] = (
 LEASE_S = 60.0
 HEARTBEAT_S = 15.0
 BUSY_TIMEOUT_S = 5.0
+_SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 
 
 def _utc_iso(offset_s: float = 0.0) -> str:
@@ -229,6 +231,13 @@ def _schema_objects(conn: sqlite3.Connection) -> set[tuple[object, ...]]:
         )
     )
     return objects | references
+
+
+def _check_backup_destination(destination: Path) -> None:
+    for suffix in ("", *_SQLITE_SIDECARS):
+        path = Path(f"{destination}{suffix}")
+        if os.path.lexists(path):
+            raise FileExistsError(path)
 
 
 @dataclass(frozen=True)
@@ -356,6 +365,11 @@ class Store:
             conn.close()
             raise
         return conn
+
+    def _connect_read_only(self) -> sqlite3.Connection:
+        return sqlite3.connect(
+            f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_S
+        )
 
     def register_target(
         self, target_id: str, repository: str, manifest_path: Path, digest: str
@@ -775,13 +789,7 @@ class Store:
             return conn.execute(f"DELETE FROM runs WHERE run_id IN ({candidates})", args).rowcount
 
     def check_integrity(self, *, read_only: bool = False) -> bool:
-        connection = (
-            sqlite3.connect(
-                f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_S
-            )
-            if read_only
-            else self._connect()
-        )
+        connection = self._connect_read_only() if read_only else self._connect()
         with closing(connection) as conn:
             conn.execute("BEGIN")
             if read_only:
@@ -798,3 +806,33 @@ class Store:
                 conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 and conn.execute("PRAGMA foreign_key_check").fetchone() is None
             )
+
+    def backup(self, destination: Path) -> None:
+        """Write a consistent SQLite snapshot and publish it without replacing a file."""
+        _check_backup_destination(destination)
+        with closing(self._connect_read_only()) as source:
+            # Fix the read snapshot before copying so live writers cannot restart the backup.
+            source.execute("BEGIN")
+            (version,) = source.execute("PRAGMA user_version").fetchone()
+            if version == 0:
+                raise StoreError("No initialized local state database exists.")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            # SQLite may resolve aliases before choosing the filename for its sidecars.
+            _, _, filename = source.execute("PRAGMA database_list").fetchone()
+            source_path = Path(filename)
+            reserved = {f"{source_path.name}{suffix}".casefold() for suffix in _SQLITE_SIDECARS}
+            if destination.name.casefold() in reserved and destination.parent.samefile(
+                source_path.parent
+            ):
+                raise StoreError("The backup filename is reserved for a local SQLite sidecar.")
+            with tempfile.TemporaryDirectory(
+                prefix=".sarasec-backup-", dir=destination.parent
+            ) as directory:
+                staged = Path(directory) / "state.sqlite3"
+                staged.touch(mode=0o600, exist_ok=False)
+                with closing(sqlite3.connect(staged)) as backup:
+                    source.backup(backup)
+                    if backup.execute("PRAGMA journal_mode = DELETE").fetchone() != ("delete",):
+                        raise StoreError("Cannot finalize the backup as a standalone database.")
+                _check_backup_destination(destination)
+                os.link(staged, destination)
