@@ -366,9 +366,10 @@ class Store:
             raise
         return conn
 
-    def _connect_read_only(self) -> sqlite3.Connection:
+    @staticmethod
+    def _connect_read_only(path: Path) -> sqlite3.Connection:
         return sqlite3.connect(
-            f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_S
+            f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_S
         )
 
     def register_target(
@@ -788,8 +789,12 @@ class Store:
                 return int(count)
             return conn.execute(f"DELETE FROM runs WHERE run_id IN ({candidates})", args).rowcount
 
-    def check_integrity(self, *, read_only: bool = False) -> bool:
-        connection = self._connect_read_only() if read_only else self._connect()
+    def check_integrity(self, *, read_only: bool = False, database: Path | None = None) -> bool:
+        """Check the current state or open an explicitly selected database read-only."""
+        read_only = read_only or database is not None
+        connection = (
+            self._connect_read_only(database or self.path) if read_only else self._connect()
+        )
         with closing(connection) as conn:
             conn.execute("BEGIN")
             if read_only:
@@ -810,7 +815,7 @@ class Store:
     def backup(self, destination: Path) -> None:
         """Write a consistent SQLite snapshot and publish it without replacing a file."""
         _check_backup_destination(destination)
-        with closing(self._connect_read_only()) as source:
+        with closing(self._connect_read_only(self.path)) as source:
             # Fix the read snapshot before copying so live writers cannot restart the backup.
             source.execute("BEGIN")
             (version,) = source.execute("PRAGMA user_version").fetchone()
