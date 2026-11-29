@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from pydantic import ValidationError
 
 from sarasec import __version__
 from sarasec.baseline import MAX_DIFF_BYTES, MAX_RENAME_BYTES, LineMap, parse_diff, parse_renames
@@ -29,7 +30,7 @@ from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text, tab_row
 from sarasec.findings.export import ExportError, ExportFormat, export, summary_markdown
-from sarasec.findings.models import RunRecord
+from sarasec.findings.models import BaselineRelation, RunRecord
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
 from sarasec.policy import evaluate, exit_code
@@ -46,6 +47,8 @@ targets_app = typer.Typer(help="Manage registered targets.", no_args_is_help=Tru
 config_app = typer.Typer(help="Inspect and validate target configuration.", no_args_is_help=True)
 app.add_typer(targets_app, name="targets")
 app.add_typer(config_app, name="config")
+findings_app = typer.Typer(help="Inspect findings in stored reports.", no_args_is_help=True)
+app.add_typer(findings_app, name="findings")
 app.add_typer(plugins_app, name="plugins")
 app.add_typer(signals_app, name="signals")
 app.add_typer(state_app, name="state")
@@ -438,6 +441,61 @@ def runs_prune(
         raise _fail(safe_text(str(exc))) from exc
     action = "Removed" if apply else "Would remove"
     typer.echo(f"{action} {count} local {'run' if count == 1 else 'runs'}.")
+
+
+@findings_app.command("list")
+def findings_list(
+    target: TargetOpt = None,
+    run_id: Annotated[
+        str | None, typer.Option("--run-id", help="Read a specific stored run report.")
+    ] = None,
+    new_only: Annotated[
+        bool, typer.Option("--new-only", help="Include only findings classified as new.")
+    ] = False,
+) -> None:
+    """List findings from a stored report. --target uses its latest available report."""
+    if (target is None) == (run_id is None):
+        raise _fail("pass exactly one of --target or --run-id")
+    store = Store()
+    try:
+        record = store.latest_report(target) if target is not None else store.get_run(run_id or "")
+    except ValidationError as exc:
+        raise _fail("the stored run report is invalid") from exc
+    except (OSError, sqlite3.Error, StoreError) as exc:
+        raise _fail(safe_text(str(exc))) from exc
+    if record is None:
+        selection = f"target {target!r}" if target is not None else f"run {run_id!r}"
+        raise _fail(safe_text(f"no stored report for {selection}"))
+
+    baseline = record.verdict.baseline.state if record.verdict else "not evaluated"
+    typer.echo(
+        safe_text(
+            f"run {record.run_id}  target {record.target_id}  "
+            f"status {record.status.value}  baseline {baseline}"
+        )
+    )
+    count = 0
+    for module in record.modules:
+        for finding in module.findings:
+            if new_only and finding.baseline_relation is not BaselineRelation.NEW:
+                continue
+            location = finding.path
+            if finding.span is not None:
+                location += f":{finding.span.line_start}"
+            typer.echo(
+                tab_row(
+                    finding.baseline_relation.value,
+                    finding.severity.value,
+                    finding.verification_status.value,
+                    module.key,
+                    finding.rule_id,
+                    location,
+                    finding.message,
+                )
+            )
+            count += 1
+    if count == 0:
+        typer.echo("no findings classified as new" if new_only else "no findings in this report")
 
 
 @app.command("export")
