@@ -306,6 +306,16 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
     store.save_run(run)
     async with app.run_test(size=(80, 12)) as pilot:
         await pilot.press("down", "enter", "h", "enter")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, ResultsScreen)
+                and len(app.screen.query("#findings-list ListItem")) == 1
+                and isinstance(app.focused, ListView)
+                and app.focused.id == "findings-list"
+            ),
+            "regular findings to mount",
+        )
         results = app.screen
         assert isinstance(results, ResultsScreen)
         assert [finding.rule_id for _, finding in results.findings] == ["LINT"]
@@ -315,16 +325,49 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         normal_modules = render_text(results.query_one("#results-modules", Static).content)
         assert "quality.ruff" in normal_modules and "signals.posthog" not in normal_modules
         await pilot.press("a")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, ResultsScreen)
+                and app.screen.advisory
+                and len(app.screen.query("#findings-list ListItem")) == 2
+                and isinstance(app.focused, ListView)
+                and app.focused.id == "findings-list"
+            ),
+            "advisory findings to mount",
+        )
         advisories = app.screen
         assert isinstance(advisories, ResultsScreen) and advisories.advisory
         assert [finding.rule_id for _, finding in advisories.findings] == ["SUGGESTION", "RUNTIME"]
         assert not advisories.query("#policy-context")
-        await pilot.press("slash", *"runtime", "enter", "enter")
-        assert isinstance(app.screen, FindingScreen)
+        await pilot.press("slash")
+        search = advisories.query_one("#findings-search", Input)
+        await until(pilot, lambda: search.has_focus, "advisory search focus")
+        await pilot.press(*"runtime", "enter")
+        listing = advisories.query_one("#findings-list", ListView)
+        await until(
+            pilot,
+            lambda: (
+                listing.has_focus
+                and len(listing.children) == 1
+                and [finding.rule_id for _, finding in advisories.findings] == ["RUNTIME"]
+            ),
+            "filtered advisory findings",
+        )
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, FindingScreen) and bool(app.screen.query("#finding-detail"))
+            ),
+            "advisory finding detail",
+        )
         detail = str(app.screen.query_one("#finding-detail", Static).render())
         assert "ADVISORY" in detail and "RUNTIME" in detail and "SUGGESTION" not in detail
-        await pilot.press("escape", "escape")
-        assert app.screen_stack[-1] is results
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is advisories, "return to advisory findings")
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is results, "return to regular findings")
     assert store.get_run(run.run_id) == run
 
 
