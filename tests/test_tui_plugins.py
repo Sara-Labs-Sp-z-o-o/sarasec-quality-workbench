@@ -229,13 +229,22 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
         assert not screen.draft.diff()
         await pilot.press("escape", "enter")
         assert isinstance(app.screen, PluginSettingsScreen)
-        field = app.screen.query_one(Input)
+        dialog = app.screen
+        field = dialog.query_one("#plugin-settings", Input)
+        async with asyncio.timeout(5):
+            while not dialog.is_mounted or not field.has_focus:
+                await pilot.pause(0.02)
+        status = dialog.query_one("#plugin-message", Static)
         field.value = '{"min_line_percent": 101}'
         await pilot.press("enter")
-        assert "Invalid:" in str(app.screen.query_one("#plugin-message", Static).render())
+        async with asyncio.timeout(5):
+            while "Invalid:" not in str(status.render()):
+                await pilot.pause(0.02)
         field.value = '{"min_line_percent": 80}'
         await pilot.press("enter")
-        assert isinstance(app.screen, ModulesScreen)
+        async with asyncio.timeout(5):
+            while app.screen is not screen or not screen.draft.diff():
+                await pilot.pause(0.02)
         assert screen.draft.manifest().plugin_checks[key].settings["min_line_percent"] == 80
         assert path.read_bytes() == original
         await pilot.press("escape", "y")
