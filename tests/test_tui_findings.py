@@ -12,7 +12,7 @@ from policy_support import finding, module, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, ListView, Select, Static
+from textual.widgets import Button, Input, ListView, OptionList, Select, Static
 from tui_render_support import quit_with_ctrl_q, render_text
 
 from sarasec.baseline import LineMap
@@ -423,10 +423,23 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
         owner = screen.query_one("#triage-owner", Input)
         assert owner.value == "Local Reviewer"
         owner.value = "Acknowledgement draft"
-        await pilot.press("enter", "down", "enter", "down")
         action = screen.query_one("#triage-action", Select)
-        assert action.value == TriageAction.ASSIGNED
-        assert owner.has_focus and owner.value == ""
+        await until(pilot, lambda: action.has_focus, "triage action focus")
+        await pilot.press("enter")
+        options = action.query_one(OptionList)
+        await until(pilot, lambda: options.has_focus, "triage action menu focus")
+        await pilot.press("down")
+        await until(pilot, lambda: options.highlighted == 1, "assignment choice highlight")
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: (
+                action.has_focus and action.value == TriageAction.ASSIGNED and owner.value == ""
+            ),
+            "assignment choice and its owner draft",
+        )
+        await pilot.press("down")
+        await until(pilot, lambda: owner.has_focus, "assignment owner focus")
         owner.value = "[Quality Team]x"
         action.value = TriageAction.ACKNOWLEDGED
         await until(pilot, lambda: owner.value == "Acknowledgement draft", "acknowledgement draft")
