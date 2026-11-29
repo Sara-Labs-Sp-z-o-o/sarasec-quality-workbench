@@ -32,7 +32,7 @@ def check(
             typer.echo(message, err=True)
             raise typer.Exit(3)
         healthy = store.check_integrity(read_only=True, database=database)
-    except (OSError, ValueError, sqlite3.Error, StoreError) as exc:
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, StoreError) as exc:
         typer.echo(f"Cannot check local state. {safe_text(str(exc))}", err=True)
         raise typer.Exit(3) from None
     if not healthy:

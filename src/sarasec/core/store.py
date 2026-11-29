@@ -12,7 +12,8 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
+from urllib.parse import quote
 
 from platformdirs import user_data_dir
 
@@ -233,6 +234,15 @@ def _schema_objects(conn: sqlite3.Connection) -> set[tuple[object, ...]]:
     return objects | references
 
 
+def _read_only_database_uri(path: PurePath) -> str:
+    uri = path.as_uri()
+    if not uri.startswith("file:///"):
+        # SQLite builds normally reject URI authorities. Keep the native UNC path
+        # entirely in the percent-encoded filename component.
+        uri = f"file:{quote(str(path), safe='')}"
+    return f"{uri}?mode=ro"
+
+
 def _check_backup_destination(destination: Path) -> None:
     for suffix in ("", *_SQLITE_SIDECARS):
         path = Path(f"{destination}{suffix}")
@@ -369,7 +379,7 @@ class Store:
     @staticmethod
     def _connect_read_only(path: Path) -> sqlite3.Connection:
         return sqlite3.connect(
-            f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_S
+            _read_only_database_uri(path.absolute()), uri=True, timeout=BUSY_TIMEOUT_S
         )
 
     def register_target(

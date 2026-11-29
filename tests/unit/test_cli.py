@@ -184,6 +184,13 @@ def test_state_check_accepts_a_named_backup_without_opening_active_state(
     assert not unused_home.exists()
 
 
+def test_state_check_reports_failed_home_expansion() -> None:
+    result = runner.invoke(
+        app, ["state", "check", "--database", "~sarasec-unknown-home-user/backup.db"]
+    )
+    assert result.exit_code == 3 and "Cannot check local state" in result.output
+
+
 def test_state_check_verifies_foreign_key_references() -> None:
     import sqlite3
     from contextlib import closing
