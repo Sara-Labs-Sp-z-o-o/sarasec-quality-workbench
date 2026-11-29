@@ -12,7 +12,8 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
+from urllib.parse import quote
 
 from platformdirs import user_data_dir
 
@@ -233,6 +234,15 @@ def _schema_objects(conn: sqlite3.Connection) -> set[tuple[object, ...]]:
     return objects | references
 
 
+def _read_only_database_uri(path: PurePath) -> str:
+    uri = path.as_uri()
+    if not uri.startswith("file:///"):
+        # SQLite builds normally reject URI authorities. Keep the native UNC path
+        # entirely in the percent-encoded filename component.
+        uri = f"file:{quote(str(path), safe='')}"
+    return f"{uri}?mode=ro"
+
+
 def _check_backup_destination(destination: Path) -> None:
     for suffix in ("", *_SQLITE_SIDECARS):
         path = Path(f"{destination}{suffix}")
@@ -366,9 +376,10 @@ class Store:
             raise
         return conn
 
-    def _connect_read_only(self) -> sqlite3.Connection:
+    @staticmethod
+    def _connect_read_only(path: Path) -> sqlite3.Connection:
         return sqlite3.connect(
-            f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_S
+            _read_only_database_uri(path.absolute()), uri=True, timeout=BUSY_TIMEOUT_S
         )
 
     def register_target(
@@ -788,8 +799,12 @@ class Store:
                 return int(count)
             return conn.execute(f"DELETE FROM runs WHERE run_id IN ({candidates})", args).rowcount
 
-    def check_integrity(self, *, read_only: bool = False) -> bool:
-        connection = self._connect_read_only() if read_only else self._connect()
+    def check_integrity(self, *, read_only: bool = False, database: Path | None = None) -> bool:
+        """Check the current state or open an explicitly selected database read-only."""
+        read_only = read_only or database is not None
+        connection = (
+            self._connect_read_only(database or self.path) if read_only else self._connect()
+        )
         with closing(connection) as conn:
             conn.execute("BEGIN")
             if read_only:
@@ -810,7 +825,7 @@ class Store:
     def backup(self, destination: Path) -> None:
         """Write a consistent SQLite snapshot and publish it without replacing a file."""
         _check_backup_destination(destination)
-        with closing(self._connect_read_only()) as source:
+        with closing(self._connect_read_only(self.path)) as source:
             # Fix the read snapshot before copying so live writers cannot restart the backup.
             source.execute("BEGIN")
             (version,) = source.execute("PRAGMA user_version").fetchone()

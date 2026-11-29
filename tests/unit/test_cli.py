@@ -159,6 +159,38 @@ def test_state_check_reports_missing_and_invalid_state_without_rewriting_it() ->
     assert path.read_bytes() == original
 
 
+def test_state_check_accepts_a_named_backup_without_opening_active_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    backup = tmp_path / "state #copy.db"
+    store.backup(backup)
+    original = backup.read_bytes()
+
+    unused_home = tmp_path / "unused"
+    monkeypatch.setenv("SARASEC_HOME", str(unused_home))
+    result = runner.invoke(app, ["state", "check", "--database", str(backup)])
+    assert result.exit_code == 0 and "integrity check passed" in result.output
+    assert not unused_home.exists()
+    assert backup.read_bytes() == original
+
+    missing = tmp_path / "missing.sqlite"
+    result = runner.invoke(app, ["state", "check", "--database", str(missing)])
+    assert result.exit_code == 3 and "No state database file" in result.output
+    assert not missing.exists()
+    assert not unused_home.exists()
+
+
+def test_state_check_reports_failed_home_expansion() -> None:
+    result = runner.invoke(
+        app, ["state", "check", "--database", "~sarasec-unknown-home-user/backup.db"]
+    )
+    assert result.exit_code == 3 and "Cannot check local state" in result.output
+
+
 def test_state_check_verifies_foreign_key_references() -> None:
     import sqlite3
     from contextlib import closing

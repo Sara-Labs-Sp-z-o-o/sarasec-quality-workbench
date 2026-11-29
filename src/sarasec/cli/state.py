@@ -13,15 +13,26 @@ state_app = typer.Typer(help="Inspect local SQLite state.", no_args_is_help=True
 
 
 @state_app.command("check")
-def check() -> None:
-    """Check the existing local database structure and foreign keys read-only."""
+def check(
+    database: Annotated[
+        Path | None, typer.Option(help="Verify a specific SaraSec database or backup file.")
+    ] = None,
+) -> None:
+    """Check the selected database structure and foreign keys read-only."""
     store = Store()
     try:
-        if not store.path.is_file():
-            typer.echo("No local state database exists.", err=True)
+        if database is not None:
+            database = database.expanduser()
+        if not (database or store.path).is_file():
+            message = (
+                f"No state database file at {safe_text(str(database))}."
+                if database is not None
+                else "No local state database exists."
+            )
+            typer.echo(message, err=True)
             raise typer.Exit(3)
-        healthy = store.check_integrity(read_only=True)
-    except (OSError, ValueError, sqlite3.Error, StoreError) as exc:
+        healthy = store.check_integrity(read_only=True, database=database)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, StoreError) as exc:
         typer.echo(f"Cannot check local state. {safe_text(str(exc))}", err=True)
         raise typer.Exit(3) from None
     if not healthy:
