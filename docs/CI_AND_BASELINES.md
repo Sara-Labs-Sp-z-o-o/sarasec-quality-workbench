@@ -155,40 +155,40 @@ Use `sarasec state backup --out backups/sarasec.db` to save a consistent snapsho
 
 ### Recover local state from a backup
 
-Use a standalone file created by `sarasec state backup`. From the workbench checkout, verify the backup first:
-
-```bash
-uv run --locked sarasec state check --database backups/sarasec.db
-```
-
-After it passes, copy it into a new private state directory and point the current shell there. Choose another directory name if `sarasec-restored` already exists.
+Use a standalone file created by `sarasec state backup`. From the workbench checkout, verify the snapshot, copy it into a new state directory, and verify the copy before switching the current shell. The examples use `backups/sarasec.db` as the snapshot path and `sarasec-restored` under your home directory. Choose a fresh directory name if that one already exists.
 
 On a POSIX shell:
 
 ```bash
+backup="backups/sarasec.db"
 restored_state="$HOME/sarasec-restored"
-mkdir -m 700 "$restored_state" &&
-  cp backups/sarasec.db "$restored_state/sarasec.db" &&
-  export SARASEC_HOME="$restored_state"
+uv run --locked sarasec state check --database "$backup" &&
+  mkdir -m 700 "$restored_state" &&
+  cp "$backup" "$restored_state/sarasec.db" &&
+  uv run --locked sarasec state check --database "$restored_state/sarasec.db" &&
+  export SARASEC_HOME="$restored_state" &&
+  uv run --locked sarasec targets list &&
+  uv run --locked sarasec runs list
 ```
 
 On PowerShell:
 
 ```powershell
 & {
+    $ErrorActionPreference = "Stop"
+    $backup = "backups/sarasec.db"
     $restoredState = Join-Path $HOME "sarasec-restored"
-    New-Item -ItemType Directory -Path $restoredState -ErrorAction Stop | Out-Null
-    Copy-Item -LiteralPath "backups/sarasec.db" -Destination (Join-Path $restoredState "sarasec.db") -ErrorAction Stop
+    $restoredDatabase = Join-Path $restoredState "sarasec.db"
+    uv run --locked sarasec state check --database $backup
+    if ($LASTEXITCODE -ne 0) { throw "The backup failed its integrity check." }
+    New-Item -ItemType Directory -Path $restoredState | Out-Null
+    [System.IO.File]::Copy((Get-Item -LiteralPath $backup).FullName, $restoredDatabase)
+    uv run --locked sarasec state check --database $restoredDatabase
+    if ($LASTEXITCODE -ne 0) { throw "The copy failed its integrity check." }
     $env:SARASEC_HOME = $restoredState
+    uv run --locked sarasec targets list
+    uv run --locked sarasec runs list
 }
-```
-
-Check the copy and inspect its registry and history in the same shell:
-
-```bash
-uv run --locked sarasec state check
-uv run --locked sarasec targets list
-uv run --locked sarasec runs list
 ```
 
 Target manifests and plugin packages retain their recorded paths. Register them at their current locations if they moved. To keep using the recovered state in new shells, set `SARASEC_HOME` to its directory there as well. If a backup fails the check, try an earlier snapshot. If no valid snapshot is available, start with a fresh state directory and register the targets and plugins again.
