@@ -212,9 +212,7 @@ def _lcov_file_branches(records: list[str], report: str, path: str) -> FileBranc
             raise CheckError(f"{report}: repeated LCOV branch record in {path}")
         branches[key] = hits > 0
     total, hit = len(branches), sum(branches.values())
-    if not branches and summary.get("BRF") != 0:
-        return None
-    if summary.get("BRF", total) != total or summary.get("BRH", hit) != hit:
+    if summary.get("BRF") != total or summary.get("BRH", 0 if not branches else None) != hit:
         return None
     return FileBranches(total, {}, lcov_missing=total - hit)
 
@@ -242,7 +240,7 @@ def parse_lcov(artifact: Artifact, root: str, *, collect_branches: bool = False)
             branch_records.clear()
             current = None
         elif line.startswith("SF:"):
-            if collect_branches and current is not None:
+            if collect_branches and (current is not None or not line[3:].strip()):
                 complete_branches = False
             branch_records.clear()
             current = _path(line[3:], root)
@@ -261,7 +259,7 @@ def parse_lcov(artifact: Artifact, root: str, *, collect_branches: bool = False)
             raise CheckError(f"{artifact.path}: line {number} is not LCOV")
     if current is not None:
         complete_branches = False
-    return CoverageReport(lines, None, branches if complete_branches else None)
+    return CoverageReport(lines, None, branches if complete_branches and branches else None)
 
 
 def parse_report(

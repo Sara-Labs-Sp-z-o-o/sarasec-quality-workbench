@@ -475,6 +475,8 @@ def test_lcov_branch_floor_counts_hit_and_unreached_edges(tmp_path: Path, repo: 
 @pytest.mark.parametrize(
     "text",
     [
+        LCOV_BRANCHES.replace("BRF:2\n", ""),
+        LCOV_BRANCHES.replace("BRH:1\n", ""),
         LCOV_BRANCHES.replace("BRF:2", "BRF:3"),
         LCOV_BRANCHES.replace("BRH:1", "BRH:0"),
         LCOV_BRANCHES.replace("end_of_record", ""),
@@ -487,6 +489,12 @@ def test_unverifiable_lcov_branches_preserve_line_coverage(text: str, repo: Path
     parsed = coverage_check.parse_report(artifact, str(repo), collect_branches=True)
     assert parsed.branches is None
     assert parsed.lines == {"src/a.py": {1: True}}
+
+
+@pytest.mark.parametrize("text", ["", "# Heading only\n", "TN:header\n"])
+def test_lcov_without_sources_lacks_branch_evidence(text: str, repo: Path) -> None:
+    parsed = coverage_check.parse_report(art(text, "lcov.info"), str(repo), collect_branches=True)
+    assert parsed.branches is None
 
 
 def test_lcov_overlap_requires_a_precombined_tracefile(tmp_path: Path, repo: Path) -> None:
