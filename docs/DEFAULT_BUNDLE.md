@@ -26,7 +26,7 @@ uv run --locked sarasec run --manifest examples/targets/artifact-demo/sarasec.ya
 uv run --locked sarasec run --manifest examples/targets/artifact-demo/sarasec.yaml --repo examples/targets/artifact-demo --profile standard
 ```
 
-Fast reads the JUnit report and shows one failing test. Standard also reads the coverage report and shows 75% line coverage against an 80% floor. Both findings are recorded in audit mode, so the policy verdict passes when the checks complete. A missing report or unavailable sandbox produces an incomplete check.
+Fast reads the JUnit report and shows one failing test. Standard also reads the LCOV report and shows 75% line coverage against an 80% floor and 50% branch coverage against a 75% floor. All three findings are recorded in audit mode, so the policy verdict passes when the checks complete. A missing report or unavailable sandbox produces an incomplete check.
 
 Copy the ID printed after `run` in the standard output and substitute it for `RUN_ID` to view the verdict and findings as Markdown:
 

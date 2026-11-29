@@ -16,4 +16,4 @@ plugin_checks:
     settings: {reports: [junit.xml]}
   org.sarasec.quality/coverage:
     mode: audit
-    settings: {reports: [coverage.json], min_line_percent: 80}
+    settings: {reports: [lcov.info], min_line_percent: 80, min_branch_percent: 75}
