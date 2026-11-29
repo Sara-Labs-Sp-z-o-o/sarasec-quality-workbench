@@ -138,7 +138,11 @@ sarasec export --run-id RUN_ID --format summary                       # standard
 
 Exports decide nothing; they read the stored verdict. Text that originates in findings is neutralised in Markdown output and the agent brief marks those fields as untrusted data. `proven` in the brief is true only when a finding's verification status is `verified`: a tool result is not a proven vulnerability. A run stored before policy evaluation has no verdict and cannot be exported except as JSON. Only the file named by `--out` is written; an existing file needs `--force`, a symbolic link or directory is refused.
 
-## Local run retention
+## Local SQLite state
+
+Use `sarasec state check` to verify the schema version, required schema objects, SQLite structure, and foreign-key references in the existing local database. It opens the database read-only and exits with code `3` if the database is absent, unreadable, or fails the check. SQLite may create `-wal` and `-shm` bookkeeping files and needs a writable directory if those files are absent. See [SQLite's read-only WAL behavior](https://sqlite.org/wal.html#read_only_databases).
+
+### Run retention
 
 `sarasec runs prune --target demo-app --keep 20` previews how many older entries would be removed. Add `--apply` to recalculate retention against the current local database and delete the older entries. Omit `--target` to keep the same number of runs per target. Retention counts finished attempts and any interrupted attempts that were recovered. Entries still marked `running` stay in the database until the run finishes or a subsequent scan recovers them. Deleting a run also removes its findings and triage records. Export any reports or stored baselines you need before applying retention.
 

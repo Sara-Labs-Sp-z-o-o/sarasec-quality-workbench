@@ -205,6 +205,32 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[str] = MIGRATIONS) ->
     return len(migrations)
 
 
+def _schema_objects(conn: sqlite3.Connection) -> set[tuple[object, ...]]:
+    """Read required objects and key definitions independently of DDL formatting."""
+    objects = set(
+        conn.execute(
+            """
+            SELECT schema.type, schema.name, schema.tbl_name, columns.name, upper(columns.type),
+                   columns."notnull", columns.dflt_value, columns.pk
+            FROM sqlite_schema AS schema
+            LEFT JOIN pragma_table_info(schema.name) AS columns ON schema.type = 'table'
+            WHERE schema.name NOT GLOB 'sqlite_*'
+            """
+        )
+    )
+    references = set(
+        conn.execute(
+            """
+            SELECT 'foreign_key', schema.name, keys.id, keys.seq, keys."table",
+                   keys."from", keys."to", keys.on_update, keys.on_delete
+            FROM sqlite_schema AS schema JOIN pragma_foreign_key_list(schema.name) AS keys
+            WHERE schema.type = 'table' AND schema.name NOT GLOB 'sqlite_*'
+            """
+        )
+    )
+    return objects | references
+
+
 @dataclass(frozen=True)
 class StoredPlugin:
     plugin_id: str
@@ -748,6 +774,27 @@ class Store:
                 return int(count)
             return conn.execute(f"DELETE FROM runs WHERE run_id IN ({candidates})", args).rowcount
 
-    def check_integrity(self) -> bool:
-        with closing(self._connect()) as conn:
-            return bool(conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
+    def check_integrity(self, *, read_only: bool = False) -> bool:
+        connection = (
+            sqlite3.connect(
+                f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_S
+            )
+            if read_only
+            else self._connect()
+        )
+        with closing(connection) as conn:
+            conn.execute("BEGIN")
+            if read_only:
+                (version,) = conn.execute("PRAGMA user_version").fetchone()
+                if not 1 <= version <= len(MIGRATIONS):
+                    raise StoreError(f"Unsupported local state schema version {version}.")
+                with closing(sqlite3.connect(":memory:")) as reference:
+                    migrate(reference, MIGRATIONS[:version])
+                    if not _schema_objects(reference) <= _schema_objects(conn):
+                        raise StoreError(
+                            "Local state schema is missing required objects, columns, or keys."
+                        )
+            return (
+                conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                and conn.execute("PRAGMA foreign_key_check").fetchone() is None
+            )
