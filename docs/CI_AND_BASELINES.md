@@ -126,7 +126,7 @@ sarasec findings list --target demo-app --new-only
 sarasec findings list --run-id RUN_ID
 ```
 
-Select one target or run ID. A target selects its latest stored report by run start time, skipping attempts that have no report. Each row shows the baseline relation, severity, verification status, module, rule, location and message. `--new-only` shows findings classified as `new`. Findings marked `regressed` or `unclassified` remain visible in the unfiltered list. The run header shows its status and baseline state so an empty list can be interpreted in context.
+Select one target or run ID. A target selects its latest stored report by run start time, skipping attempts that have no report. If two runs started in the same second, the one added later takes precedence. Each row shows the baseline relation, severity, verification status, module, rule, location and message. `--new-only` shows findings classified as `new`. Findings marked `regressed` or `unclassified` remain visible in the unfiltered list. The run header shows its status and baseline state so an empty list can be interpreted in context.
 
 ## Exports
 

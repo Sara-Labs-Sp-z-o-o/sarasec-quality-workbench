@@ -15,7 +15,7 @@ def test_target_reads_latest_available_report_for_that_target() -> None:
     older = record(module(findings=(finding(rule="OLD"),)), target="demo")
     store.save_run(older)
     latest = record(module(findings=(finding(rule="LATEST"),)), target="demo").model_copy(
-        update={"run_id": "r2", "started_at": "2026-01-02T00:00:00+00:00"}
+        update={"run_id": "r2"}
     )
     store.save_run(latest)
     store.save_run(
@@ -43,7 +43,7 @@ def test_new_only_uses_stored_relations_and_sanitizes_terminal_text() -> None:
             "n",
             rule="NEW",
             relation=BaselineRelation.NEW,
-            message="new\tmessage\x1b[2J\nnext",
+            message='new\tmessage\x1b[2J\nnext {"access_token":"synthetic old value"}',
             verification=VerificationStatus.REVIEW_REQUIRED,
         ),
         finding("r", rule="REGRESSED", relation=BaselineRelation.REGRESSED),
@@ -56,7 +56,8 @@ def test_new_only_uses_stored_relations_and_sanitizes_terminal_text() -> None:
     result = runner.invoke(app, [*selection, "--new-only"])
     assert result.exit_code == 0, result.output
     assert result.output.splitlines()[1:] == [
-        "new\tmedium\treview_required\tquality.ruff\tNEW\tsrc/a.py:3\tnew�message�[2J�next"
+        "new\tmedium\treview_required\tquality.ruff\tNEW\tsrc/a.py:3\t"
+        'new�message�next {"access_token":[REDACTED]}'
     ]
 
     result = runner.invoke(app, selection)

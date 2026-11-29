@@ -31,6 +31,7 @@ from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text, tab_row
 from sarasec.findings.export import ExportError, ExportFormat, export, summary_markdown
 from sarasec.findings.models import BaselineRelation, RunRecord
+from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
 from sarasec.policy import evaluate, exit_code
@@ -470,8 +471,8 @@ def findings_list(
     baseline = record.verdict.baseline.state if record.verdict else "not evaluated"
     typer.echo(
         safe_text(
-            f"run {record.run_id}  target {record.target_id}  "
-            f"status {record.status.value}  baseline {baseline}"
+            f"run {redact(record.run_id, 1000)}  target {redact(record.target_id, 1000)}  "
+            f"status {record.status.value}  baseline {redact(baseline, 1000)}"
         )
     )
     count = 0
@@ -487,10 +488,10 @@ def findings_list(
                     finding.baseline_relation.value,
                     finding.severity.value,
                     finding.verification_status.value,
-                    module.key,
-                    finding.rule_id,
-                    location,
-                    finding.message,
+                    redact(module.key, 1000),
+                    redact(finding.rule_id, 1000),
+                    redact(location, 1000),
+                    redact(finding.message, 1000),
                 )
             )
             count += 1
