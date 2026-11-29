@@ -5,7 +5,7 @@ Accepted formats are coverage.py JSON (``coverage json``), Cobertura XML (``cove
 Istanbul). Anything else is refused. Line coverage is recomputed from the per-line data of every
 report rather than trusting a total the report states, and reports are merged: a line counts as
 covered when any report covers it. Branch thresholds additionally use per-branch data
-from coverage.py JSON and merge matching source and destination pairs.
+from coverage.py JSON, merging missed branch pairs against recorded executions.
 
 Coverage shows which lines ran, not that the tests are meaningful, so a threshold is only a
 declared floor. Changed-line coverage needs a baseline comparison and is not evaluated here.
@@ -28,7 +28,7 @@ HINT = (
     "changed-line coverage is not evaluated"
 )
 type Lines = dict[str, dict[int, bool]]
-type Branches = dict[str, dict[tuple[int, int], bool]]
+type Arcs = dict[tuple[int, int], bool]
 _LCOV_TAGS = (
     "TN:", "SF:", "DA:", "FN:", "FNDA:", "FNF:", "FNH:", "BRDA:", "BRF:", "BRH:", "LF:", "LH:",
     "VER:",
@@ -36,45 +36,65 @@ _LCOV_TAGS = (
 
 
 @dataclass
+class FileBranches:
+    total: int
+    arcs: Arcs
+
+
+@dataclass
 class CoverageReport:
     lines: Lines
     version: str | None
-    branches: Branches | None = None
+    branches: dict[str, FileBranches] | None = None
 
 
 def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _mark[K](measurements: dict[str, dict[K, bool]], path: str, key: K, covered: bool) -> None:
-    per_file = measurements.setdefault(path, {})
-    per_file[key] = per_file.get(key, False) or covered
+def _mark(lines: Lines, path: str, number: int, covered: bool) -> None:
+    per_file = lines.setdefault(path, {})
+    per_file[number] = per_file.get(number, False) or covered
 
 
-def _merge[K](dest: dict[str, dict[K, bool]], source: dict[str, dict[K, bool]]) -> None:
-    for path, per_file in source.items():
-        dest.setdefault(path, {})
-        for key, covered in per_file.items():
-            _mark(dest, path, key, covered)
-
-
-def _read_file_branches(
-    entry: dict[str, Any], branches: Branches, path: str, report_path: str
-) -> bool:
+def _read_file_branches(entry: dict[str, Any], path: str, report_path: str) -> FileBranches | None:
     if "executed_branches" not in entry and "missing_branches" not in entry:
-        return False
+        return None
+    arcs: Arcs = {}
     for covered, key in ((True, "executed_branches"), (False, "missing_branches")):
-        arcs = entry.get(key)
-        if not isinstance(arcs, list):
+        pairs = entry.get(key)
+        if not isinstance(pairs, list):
             raise CheckError(f"{report_path}: invalid {key} in {path}")
-        for arc in arcs:
-            if not isinstance(arc, list) or len(arc) != 2:
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2:
                 raise CheckError(f"{report_path}: invalid branch pair in {path}")
-            start, end = _int(arc[0]), _int(arc[1])
+            start, end = _int(pair[0]), _int(pair[1])
             if start is None or start < 1 or not end:
                 raise CheckError(f"{report_path}: invalid branch line number in {path}")
-            _mark(branches, path, (start, end), covered)
-    return True
+            if (start, end) in arcs:
+                raise CheckError(f"{report_path}: repeated branch pair in {path}")
+            arcs[start, end] = covered
+    summary = entry.get("summary")
+    if not isinstance(summary, dict):
+        return None
+    total, missing = _int(summary.get("num_branches")), _int(summary.get("missing_branches"))
+    if total is None or missing is None or not 0 <= missing <= total:
+        return None
+    if missing != len(arcs) - sum(arcs.values()):
+        return None
+    return FileBranches(total, arcs)
+
+
+def _merge_branches(dest: dict[str, FileBranches], source: dict[str, FileBranches]) -> str | None:
+    for path, report in source.items():
+        current = dest.setdefault(path, FileBranches(report.total, {}))
+        if current.total != report.total:
+            return path
+        for arc, covered in report.arcs.items():
+            current.arcs[arc] = current.arcs.get(arc, False) or covered
+        if len(current.arcs) - sum(current.arcs.values()) > current.total:
+            return path
+    return None
 
 
 def _path(raw: str, root: str) -> str:
@@ -90,7 +110,7 @@ def parse_coverage_json(
     if not isinstance(files, dict) or not isinstance(meta, dict):
         raise CheckError(f"{artifact.path} is not a coverage.py JSON report")
     lines: Lines = {}
-    branches: Branches = {}
+    branches: dict[str, FileBranches] = {}
     read_branches = collect_branches and meta.get("branch_coverage") is True
     complete_branches = read_branches
     for name, entry in files.items():
@@ -106,8 +126,12 @@ def parse_coverage_json(
                 if _int(number) is None or number < 1:
                     raise CheckError(f"{artifact.path}: invalid line number in {path}")
                 _mark(lines, path, number, covered)
-        if read_branches and not _read_file_branches(entry, branches, path, artifact.path):
-            complete_branches = False
+        if read_branches:
+            file_branches = _read_file_branches(entry, path, artifact.path)
+            if file_branches is None or path in branches:
+                complete_branches = False
+            else:
+                branches[path] = file_branches
     version = meta.get("version")
     return CoverageReport(
         lines,
@@ -199,18 +223,22 @@ def run(config: dict[str, Any]) -> Result:
     root = os.getcwd()
     artifacts = _bundle.find_artifacts(patterns)
     merged: Lines = {}
-    merged_branches: Branches = {}
+    merged_branches: dict[str, FileBranches] = {}
     missing_branch_reports: list[str] = []
+    conflicting_paths: list[str] = []
     version: str | None = None
     for artifact in artifacts.found:
         report = parse_report(artifact, root, collect_branches=bool(branch_minimum))
         version = version or report.version
-        _merge(merged, report.lines)
+        for path, lines in report.lines.items():
+            merged.setdefault(path, {})
+            for number, covered in lines.items():
+                _mark(merged, path, number, covered)
         if branch_minimum:
             if report.branches is None:
                 missing_branch_reports.append(artifact.path)
-            else:
-                _merge(merged_branches, report.branches)
+            elif (conflict := _merge_branches(merged_branches, report.branches)) is not None:
+                conflicting_paths.append(conflict)
     versions = {"coverage-reports": artifacts.fingerprint()} if artifacts.found else {}
     total = sum(len(v) for v in merged.values())
     covered = sum(sum(v.values()) for v in merged.values())
@@ -256,16 +284,24 @@ def run(config: dict[str, Any]) -> Result:
     branch_detail = ""
     branch_gap = ""
     if branch_minimum and not artifacts.missing:
-        branch_total = sum(len(arcs) for arcs in merged_branches.values())
+        branch_total = sum(report.total for report in merged_branches.values())
         if missing_branch_reports:
             missing = ", ".join(missing_branch_reports)
             branch_gap = (
                 f"per-branch data unavailable in {missing}; use coverage.py JSON with branches"
             )
+        elif conflicting_paths:
+            branch_gap = f"incompatible branch data for {', '.join(conflicting_paths)}"
         elif not branch_total:
             branch_gap = "the reports contain no measurable branches"
         else:
-            branch_covered = sum(sum(arcs.values()) for arcs in merged_branches.values())
+            # Coverage.py can omit suppressed exits from both lists and include
+            # unexpected executed exits. Only its static total and missing pairs
+            # determine the denominator and how many branches are still uncovered.
+            branch_missing = sum(
+                len(report.arcs) - sum(report.arcs.values()) for report in merged_branches.values()
+            )
+            branch_covered = branch_total - branch_missing
             branch_percent = percent(branch_covered, branch_total)
             branch_detail = f"; branch coverage {branch_percent} ({branch_covered}/{branch_total})"
             if branch_covered * 100 < branch_minimum * branch_total:

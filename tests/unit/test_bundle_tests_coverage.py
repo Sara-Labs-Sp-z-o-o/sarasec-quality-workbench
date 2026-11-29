@@ -363,7 +363,9 @@ def test_reports_are_merged_so_any_covering_report_counts(tmp_path: Path, repo: 
     )
 
 
-def branch_report(executed: list[list[int]], missing: list[list[int]]) -> str:
+def branch_report(
+    executed: list[list[int]], missing: list[list[int]], *, total: int | None = None
+) -> str:
     return json.dumps(
         {
             "meta": {"version": "7.6.1", "branch_coverage": True},
@@ -373,6 +375,10 @@ def branch_report(executed: list[list[int]], missing: list[list[int]]) -> str:
                     "missing_lines": [3],
                     "executed_branches": executed,
                     "missing_branches": missing,
+                    "summary": {
+                        "num_branches": len(executed) + len(missing) if total is None else total,
+                        "missing_branches": len(missing),
+                    },
                 },
             },
             "totals": {"num_branches": 100, "covered_branches": 100},
@@ -395,6 +401,39 @@ def test_branch_minimum_is_based_on_pairs_and_reports_merge(tmp_path: Path, repo
     merged = module_of(run_key(tmp_path, repo, "quality.coverage", config))
     assert merged.status is ModuleStatus.PASSED
     assert merged.coverage and "branch coverage 100.0% (2/2)" in (merged.coverage.detail or "")
+
+
+@pytest.mark.parametrize(
+    ("executed", "missing", "total", "floor", "expected", "reported"),
+    [
+        ([[2, 3], [4, 5]], [[4, 6]], 4, 70, ModuleStatus.PASSED, "75.0% (3/4)"),
+        ([[2, -1], [2, 3]], [[2, 4]], 2, 60, ModuleStatus.FINDINGS, "50.0% (1/2)"),
+    ],
+)
+def test_coverage_py_summary_defines_the_static_branch_total(
+    tmp_path: Path,
+    repo: Path,
+    executed: list[list[int]],
+    missing: list[list[int]],
+    total: int,
+    floor: int,
+    expected: ModuleStatus,
+    reported: str,
+) -> None:
+    put(repo, "reports/branch.json", branch_report(executed, missing, total=total))
+    config = reports("reports/branch.json", min_branch_percent=floor)
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", config))
+    assert result.status is expected
+    assert result.coverage and f"branch coverage {reported}" in (result.coverage.detail or "")
+
+
+def test_disagreeing_static_totals_are_incomplete(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/first.json", branch_report([[2, 3]], [[2, -1]], total=2))
+    put(repo, "reports/second.json", branch_report([[2, -1]], [[2, 3]], total=3))
+    config = reports("reports/*.json", min_branch_percent=80)
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", config))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "incompatible branch data for src/a.py" in (result.reason or "")
 
 
 @pytest.mark.parametrize("text", [COVERAGE_JSON, LCOV, COBERTURA])
