@@ -30,11 +30,13 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _AUTHORIZATION = re.compile(
     r"""(?i)(\bauthorization["']?[ \t]*[:=][ \t]*)"""
-    # Older reports could redact the scheme but keep credentials after the placeholder.
-    r"(?:\[REDACTED\][ \t]+[^\r\n]+"
-    r"|(?:aws4-[a-z0-9-]+|digest|oauth|signature)[ \t]+[^\r\n]+"
+    r"(?:(?:aws4-[a-z0-9-]+|digest|oauth|signature)[ \t]+[^\r\n]+"
     r"|(?:apikey|basic|bearer|dpop|negotiate|ntlm|token)[ \t]+[^\s,;]+"
     r"|[a-z][a-z0-9_.+-]*[ \t]+[a-z0-9._~+/=-]{8,}(?=$|[\s,;]))"
+)
+# Old reports could redact the authorization scheme and retain the credentials.
+_LEGACY_AUTHORIZATION = re.compile(
+    r"""(?i)(\bauthorization["']?[ \t]*[:=][ \t]*\[REDACTED\])[ \t]+[^\r\n]+"""
 )
 _KEY_VALUE = re.compile(
     r"(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|authorization|"
@@ -51,16 +53,21 @@ def strip_control(text: str) -> str:
     return _CONTROL.sub("", _ANSI.sub("", text))
 
 
-def redact(text: str, max_len: int | None = DEFAULT_MAX_LEN) -> str:
+def redact(
+    text: str, max_len: int | None = DEFAULT_MAX_LEN, *, legacy_authorization: bool = False
+) -> str:
     """Remove terminal escapes, secrets, emails and home paths; bound the length.
 
-    Idempotent: redacting already-redacted text returns it unchanged.
+    Idempotent: redacting already-redacted text returns it unchanged. Archived fields
+    can opt into masking ambiguous authorization tails left by older releases.
     """
     out = strip_control(text)
     out = _AUTHORIZATION.sub(lambda m: f"{m.group(1)}{REDACTED}", out)
     for pattern in _PATTERNS:
         out = pattern.sub(REDACTED, out)
     out = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", out)
+    if legacy_authorization:
+        out = _LEGACY_AUTHORIZATION.sub(r"\1", out)
     out = _HOME_POSIX.sub("~", out)
     out = _HOME_WIN.sub("~", out)
     if max_len is not None and len(out) > max_len:

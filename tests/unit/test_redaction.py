@@ -58,6 +58,7 @@ def test_quoted_fields_and_authentication_headers_are_redacted(text: str) -> Non
 def test_authorization_prose_keeps_the_diagnostic_outcome() -> None:
     out = redact("broken authorization: incorrect access policy · request returned 403")
     assert "request returned 403" in out
+    assert redact(out) == out
     assert redact("broken authorization: got 403").endswith("403")
 
 
