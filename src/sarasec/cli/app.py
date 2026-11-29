@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
@@ -206,7 +207,7 @@ def plan(
                 typer.echo(f"    {safe_text(line)}")
 
 
-runs_app = typer.Typer(help="Inspect stored runs.", no_args_is_help=True)
+runs_app = typer.Typer(help="Inspect and manage locally stored runs.", no_args_is_help=True)
 app.add_typer(runs_app, name="runs")
 
 
@@ -416,6 +417,23 @@ def runs_show(
         typer.echo(record.model_dump_json(indent=2))
     else:
         _print_run(record)
+
+
+@runs_app.command("prune")
+def runs_prune(
+    keep: Annotated[
+        int, typer.Option(min=0, help="Number of non-running runs to keep per target.")
+    ],
+    target: TargetOpt = None,
+    apply: Annotated[bool, typer.Option("--apply", help="Delete the older local runs.")] = False,
+) -> None:
+    """Preview retention for local run history. Use --apply to delete older entries."""
+    try:
+        count = Store().prune_runs(keep, target_id=target, preview=not apply)
+    except (OSError, sqlite3.Error, StoreError) as exc:
+        raise _fail(safe_text(str(exc))) from exc
+    action = "Removed" if apply else "Would remove"
+    typer.echo(f"{action} {count} local {'run' if count == 1 else 'runs'}.")
 
 
 @app.command("export")
