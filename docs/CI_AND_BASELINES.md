@@ -160,11 +160,11 @@ Use a standalone file created by `sarasec state backup`. From the workbench chec
 On a POSIX shell:
 
 ```bash
-backup="backups/sarasec.db"
+backup_dir="$PWD/backups"
 restored_state="$HOME/sarasec-restored"
-uv run --locked sarasec state check --database "$backup" &&
+uv run --locked sarasec state check --database "$backup_dir/sarasec.db" &&
   mkdir -m 700 "$restored_state" &&
-  cp "$backup" "$restored_state/sarasec.db" &&
+  SARASEC_HOME="$backup_dir" uv run --locked sarasec state backup --out "$restored_state/sarasec.db" &&
   uv run --locked sarasec state check --database "$restored_state/sarasec.db" &&
   export SARASEC_HOME="$restored_state" &&
   uv run --locked sarasec targets list &&
@@ -176,13 +176,21 @@ On PowerShell:
 ```powershell
 & {
     $ErrorActionPreference = "Stop"
-    $backup = "backups/sarasec.db"
+    $backupDirectory = Join-Path (Get-Location).Path "backups"
+    $backup = Join-Path $backupDirectory "sarasec.db"
     $restoredState = Join-Path $HOME "sarasec-restored"
     $restoredDatabase = Join-Path $restoredState "sarasec.db"
     uv run --locked sarasec state check --database $backup
     if ($LASTEXITCODE -ne 0) { throw "The backup failed its integrity check." }
     New-Item -ItemType Directory -Path $restoredState | Out-Null
-    [System.IO.File]::Copy((Get-Item -LiteralPath $backup).FullName, $restoredDatabase)
+    $previousHome = $env:SARASEC_HOME
+    try {
+        $env:SARASEC_HOME = $backupDirectory
+        uv run --locked sarasec state backup --out $restoredDatabase
+        if ($LASTEXITCODE -ne 0) { throw "The backup copy failed." }
+    } finally {
+        $env:SARASEC_HOME = $previousHome
+    }
     uv run --locked sarasec state check --database $restoredDatabase
     if ($LASTEXITCODE -ne 0) { throw "The copy failed its integrity check." }
     $env:SARASEC_HOME = $restoredState
