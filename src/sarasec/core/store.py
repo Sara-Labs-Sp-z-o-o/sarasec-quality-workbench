@@ -647,6 +647,16 @@ class Store:
             ).fetchone()
         return RunRecord.model_validate_json(row[0]) if row and row[0] else None
 
+    def latest_report(self, target_id: str) -> RunRecord | None:
+        """Return the latest report by start time, breaking ties by insertion order."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT report_json FROM runs WHERE target_id = ? AND report_json IS NOT NULL"
+                " ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                (target_id,),
+            ).fetchone()
+        return RunRecord.model_validate_json(row[0]) if row else None
+
     @staticmethod
     def _triage_report_json(conn: sqlite3.Connection, expected: RunRecord) -> str:
         row = conn.execute(

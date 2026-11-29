@@ -119,6 +119,15 @@ A waiver names one finding (`fingerprint`) or one rule together with a path glob
 
 Waivers live in the manifest, so **the manifest that decides a run must come from a revision the author of the change does not control**. In a pull request workflow, read it from the base revision and require review for changes to it. The example does this. The verdict records the policy digest, which covers thresholds and waivers.
 
+## List stored findings
+
+```bash
+sarasec findings list --target demo-app --new-only
+sarasec findings list --run-id RUN_ID
+```
+
+Select one target or run ID. A target selects its latest stored report by run start time, skipping attempts that have no report. If two runs started in the same second, the one added later takes precedence. Each row shows the baseline relation, severity, verification status, module, rule, location and message. `--new-only` shows findings classified as `new`. Findings marked `regressed` or `unclassified` remain visible in the unfiltered list. The run header shows its status and baseline state so an empty list can be interpreted in context.
+
 ## Exports
 
 ```bash
@@ -160,7 +169,7 @@ Use `sarasec state backup --out backups/sarasec.db` to save a consistent snapsho
 - Rename mapping needs the git diff or rename list; without it a moved file's findings are `new`.
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
 - Policy does not yet consume branch coverage, changed-line coverage or flaky-test history.
-- No GitHub check runs or inline annotations are published, and `findings list` is not implemented.
+- No GitHub check runs or inline annotations are published.
 
 ## Shareable run summary
 
