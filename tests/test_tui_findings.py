@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
-from policy_support import finding, module, record, sealed
+from policy_support import finding, module, plugin, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
@@ -22,15 +22,19 @@ from sarasec.core.store import Store, TriageAction
 from sarasec.findings.models import (
     BaselineRelation,
     CheckoutProvenance,
+    Confidence,
     ModuleStatus,
+    RawFinding,
     RunStatus,
     Severity,
+    Span,
 )
+from sarasec.findings.normalizer import normalize_findings
 from sarasec.policy import evaluate
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
-from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
+from sarasec.tui.findings import FindingLocationScreen, FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
 from sarasec.tui.overview import TargetOverviewScreen
@@ -1589,3 +1593,107 @@ async def test_help_scrolls_in_a_short_terminal(tmp_path: Path) -> None:
         await until(pilot, lambda: viewport.max_scroll_y > 0, "help overflow")
         await pilot.press("end")
         await until(pilot, lambda: viewport.scroll_y == viewport.max_scroll_y, "help bottom")
+
+
+async def test_finding_location_copies_only_the_stored_coordinates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding(path="src/with spaces.py"),), provenance=plugin()),
+        target="demo-app",
+        repository="example-org/demo-app",
+        head="declared-demo-head",
+    ).model_copy(
+        update={
+            "checkout": CheckoutProvenance(
+                observed_head="actual-head",
+                head_after="another-head",
+                state_before="dirty",
+                state_after="clean",
+                revision_matches=False,
+            )
+        }
+    )
+    store.save_run(run)
+    copied: list[str] = []
+    monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+    async with app.run_test(size=(100, 28)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter")
+        detail = app.screen
+        assert isinstance(detail, FindingScreen)
+        await pilot.press("l")
+        screen = app.screen
+        assert isinstance(screen, FindingLocationScreen)
+        await pilot.resize_terminal(36, 12)
+        report = screen.query_one("#finding-location-report", Static)
+        assert "declared-demo-head" in render_text(report.content)
+        rendered = render_text(report.content)
+        assert "Observed before  actual-head" in rendered
+        assert "Observed after  another-head" in rendered
+        assert "Declared head matches pre-run HEAD  no" in rendered
+        assert "These coordinates may differ" in rendered
+        assert "org.sarasec.quality" in rendered
+        footer = screen.query_one(ShortcutFooter)
+
+        def compact_footer_is_laid_out() -> bool:
+            keys = list(footer.query(ShortcutKey))
+            expected = {"back", "copy_location", "command_palette", "help", "quit"}
+            return (
+                footer.region.width == 36
+                and {key.active.binding.action for key in keys} == expected
+                and all(
+                    key.region.area and footer.region.contains_region(key.region) for key in keys
+                )
+            )
+
+        await until(pilot, compact_footer_is_laid_out, "compact location footer key layout")
+        viewport = screen.query_one(VerticalScroll)
+        assert screen.focused is viewport
+        await pilot.press("end")
+        await until(pilot, lambda: viewport.scroll_y > 0, "location viewport scroll")
+        await pilot.press("c")
+        assert copied == ["src/with spaces.py:3"]
+        await pilot.press("escape")
+        assert app.screen_stack[-1] is detail
+    assert store.get_run(run.run_id) == run
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../outside.py", "<no report>", "[REDACTED]", "src/home/alice/module.py", "src/" + "a" * 520],
+)
+async def test_finding_location_disables_copy_for_unusable_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    app, store = app_with_target(tmp_path)
+    normalized = normalize_findings(
+        [
+            RawFinding(
+                rule_id="E501",
+                category="lint",
+                severity=Severity.MEDIUM,
+                confidence=Confidence.HIGH,
+                path=path,
+                message="synthetic issue",
+                span=Span(line_start=3),
+            )
+        ],
+        engine="ruff",
+        engine_version="1.0",
+        seen_at="2026-01-01T00:00:00+00:00",
+    )
+    run = record(
+        module(findings=tuple(normalized)),
+        target="demo-app",
+        repository="example-org/demo-app",
+    )
+    store.save_run(run)
+    copied: list[str] = []
+    monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter", "l")
+        assert isinstance(app.screen, FindingLocationScreen)
+        assert "c" not in app.screen.active_bindings
+        await pilot.press("c")
+        assert not copied

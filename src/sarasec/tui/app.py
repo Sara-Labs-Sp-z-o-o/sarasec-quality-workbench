@@ -27,6 +27,7 @@ from sarasec.tui.findings import (
     ComparisonChangesScreen,
     ComparisonScreen,
     FindingCountsScreen,
+    FindingLocationScreen,
     FindingScreen,
     HistoryScreen,
     ResultsScreen,
@@ -118,6 +119,8 @@ class HelpScreen(ModalScreen[None]):
                     ("/", "Search findings"),
                     ("A", "Open advisory results"),
                     ("C", "Clear findings search"),
+                    ("L", "Recorded source location and scanner details (Finding Detail)"),
+                    ("C", "Copy coordinates (Location view)"),
                     ("[ / ]", "Previous / next page"),
                     ("E", "Export the stored run"),
                     ("B / C", "Set reference / compare in History"),
@@ -200,6 +203,7 @@ class WorkbenchApp(App[None]):
             DiscardScreen,
             ExportScreen,
             FindingCountsScreen,
+            FindingLocationScreen,
             FindingScreen,
             GateConfirmationScreen,
             HealthConfirmationScreen,
@@ -408,6 +412,8 @@ class WorkbenchApp(App[None]):
             "run",
         }:
             return False
+        if isinstance(self.screen, FindingLocationScreen):
+            return action in {"command_palette", "help", "quit"}
         if action == "overview":
             return self.selected_target is not None and not any(
                 isinstance(screen, TargetOverviewScreen) for screen in self.screen_stack
