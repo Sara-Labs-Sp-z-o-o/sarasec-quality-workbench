@@ -1638,10 +1638,10 @@ async def test_finding_location_copies_only_the_stored_coordinates(
 
         def compact_footer_is_laid_out() -> bool:
             keys = list(footer.query(ShortcutKey))
+            expected = {"back", "copy_location", "command_palette", "help", "quit"}
             return (
                 footer.region.width == 36
-                and {key.active.binding.action for key in keys}
-                == {"back", "copy_location", "command_palette", "help", "quit"}
+                and {key.active.binding.action for key in keys} == expected
                 and all(
                     key.region.area and footer.region.contains_region(key.region) for key in keys
                 )
