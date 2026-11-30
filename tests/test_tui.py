@@ -7,6 +7,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ from textual.containers import VerticalScroll
 from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.screen import Screen
-from textual.widgets import Button, Input, ListItem, Select, Static
+from textual.widgets import Button, Input, ListItem, ListView, Select, Static
 from tui_render_support import quit_with_ctrl_q
 from typer.testing import CliRunner
 
@@ -25,10 +26,11 @@ from sarasec.cli.app import app as cli_app
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
 from sarasec.plugins.registry import Availability, InstalledPlugin, PluginRegistry, RegistryError
-from sarasec.tui import diagnostics
+from sarasec.tui import diagnostics, target_registration
 from sarasec.tui.app import HelpScreen, WorkbenchApp
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
-from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.models import RegistryTargetSource, Target
+from sarasec.tui.target_registration import TargetRegistrationScreen
 
 
 def test_readme_screenshot_gallery_links_to_pngs() -> None:
@@ -480,7 +482,18 @@ async def test_target_replacement_requires_the_tui_to_refresh(tmp_path: Path) ->
         replacement.write_bytes(manifest.read_bytes())
         store.register_target("demo-app", "example-org/demo-app", replacement, "base")
         await pilot.press("m")
-        assert "Target registration changed" in str(app.query_one("#selection", Static).render())
+        status = str(app.query_one("#selection", Static).render())
+        assert "Target registration changed" in status and "F5" in status
+        targets = app.query_one("#targets", ListView)
+        original_row = targets.children[0]
+        assert isinstance(original_row, ListItem)
+        await pilot.press("f5")
+        await app.workers.wait_for_complete()
+        app.on_list_view_selected(ListView.Selected(targets, original_row, 0))
+        assert app.selected_target is None
+        await pilot.press("enter")
+        assert app.selected_target is not None
+        assert Path(app.selected_target.manifest_path) == replacement.resolve()
 
 
 def test_save_preserves_a_local_override_from_a_removed_plugin(
@@ -562,7 +575,7 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
             return footer
 
         await pilot.press("down", "enter")
-        targets = await check_footer(2, ["Navigation", "More"])
+        targets = await check_footer(2, ["Navigation", "Actions", "More"])
         await pilot.press("m")
         await check_footer(2, ["Navigation", "Actions", "More"])
 
@@ -572,10 +585,10 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
         await pilot.resize_terminal(one_row, 24)
         await check_footer(1, ["Navigation", "More"])
         await pilot.press("escape")
-        assert await check_footer(1, ["Navigation", "More"]) is targets
+        assert await check_footer(1, ["Navigation", "Actions", "More"]) is targets
 
         await pilot.resize_terminal(two_rows - 1, 24)
-        await check_footer(3, ["Navigation", "More"])
+        await check_footer(3, ["Navigation", "Actions", "More"])
         await pilot.press("m")
         await check_footer(3, ["Navigation", "Actions", "More"])
 
@@ -658,3 +671,162 @@ def test_diagnostics_distinguishes_package_registration_states(
     assert ("digest_mismatch", "Package changed", "Version 1.0.0") in rows
     assert ("incompatible", "Incompatible host API", "Version 1.0.0") in rows
     assert "/private/path" not in str(rows)
+
+
+async def test_add_target_and_open_it_without_restarting(tmp_path: Path) -> None:
+    path = tmp_path / "demo manifest.yaml"
+    original = Path("examples/targets/demo/sarasec.yaml").read_bytes()
+    path.write_bytes(original)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 28)) as pilot:
+        home = app.screen
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        field = screen.query_one(Input)
+        submit = screen.query_one(Button)
+        assert field.has_focus
+        await pilot.press("shift+tab")
+        assert submit.has_focus
+        await pilot.press("tab")
+        assert field.has_focus
+        field.value = str(path)
+        await pilot.resize_terminal(80, 12)
+        await pilot.press("down")
+        assert submit.has_focus
+        await pilot.press("up")
+        assert field.has_focus
+        await pilot.press("enter")
+        assert submit.has_focus
+        assert not store.list_targets()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        async with asyncio.timeout(5):
+            while "Registered demo-app" not in str(home.query_one("#status", Static).content):
+                await pilot.pause(0.02)
+        assert app.screen_stack[-1] is home
+        assert home.focused is home.query_one(ListView)
+        assert "Registered demo-app" in str(home.query_one("#status", Static).content)
+        await pilot.press("enter")
+        assert app.selected_target is not None and app.selected_target.id == "demo-app"
+    stored = store.get_target("demo-app")
+    assert stored is not None and Path(stored.manifest_path) == path.resolve()
+    assert path.read_bytes() == original
+
+
+async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path) -> None:
+    invalid = tmp_path / "invalid.yaml"
+    invalid.write_text("[]", encoding="utf-8")
+    duplicate = Path("examples/targets/demo/sarasec.yaml").resolve()
+    store = Store(tmp_path / "state")
+    store.register_target("demo-app", "existing/repo", invalid, "original")
+    original = store.get_target("demo-app")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        field = screen.query_one(Input)
+        submit = screen.query_one(Button)
+        status = screen.query_one("#registration-status", Static)
+        errors = screen.query_one("#registration-errors", Static)
+        field.value = str(invalid)
+        await pilot.press("enter", "enter")
+        await app.workers.wait_for_complete()
+        assert "YAML mapping" in str(errors.content)
+        assert "Registration failed" in str(status.content)
+        assert screen.region.contains_region(status.region) and status.region.area
+        async with asyncio.timeout(5):
+            while not field.has_focus:
+                await pilot.pause(0.02)
+        assert screen.region.contains_region(field.region) and field.region.area
+        field.value = str(duplicate)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not submit.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while "already registered" not in str(errors.content):
+                await pilot.pause(0.02)
+        assert app.screen_stack[-1] is screen
+        await pilot.press("escape")
+    assert store.get_target("demo-app") == original
+
+
+async def test_quit_waits_for_a_registration_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    original = target_registration._register
+
+    def delayed(store: Store, value: str) -> str:
+        entered.set()
+        if not release.wait(10):
+            raise AssertionError("test did not release registration")
+        return original(store, value)
+
+    monkeypatch.setattr(target_registration, "_register", delayed)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        screen.query_one(Input).value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        await pilot.press("enter", "enter")
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            await pilot.press("escape", "question_mark", "ctrl+p")
+            assert screen.is_active
+            app.simulate_key("ctrl+q")
+            async with asyncio.timeout(5):
+                while not screen.quit_requested:
+                    await asyncio.sleep(0.01)
+            assert app.is_running and not store.list_targets()
+        finally:
+            release.set()
+        async with asyncio.timeout(5):
+            while app.is_running:
+                await asyncio.sleep(0.01)
+    assert store.get_target("demo-app") is not None
+
+
+async def test_target_registration_survives_a_failed_list_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "state")
+    source = RegistryTargetSource(store)
+    app = WorkbenchApp(source)
+    read_targets = source.list_targets
+    broken = False
+
+    def list_targets() -> list[Target]:
+        if broken:
+            raise OSError("temporary registry problem")
+        return read_targets()
+
+    monkeypatch.setattr(source, "list_targets", list_targets)
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("a")
+        screen = app.screen
+        assert isinstance(screen, TargetRegistrationScreen)
+        screen.query_one(Input).value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        broken = True
+        await pilot.press("enter", "enter")
+        await app.workers.wait_for_complete()
+        status = app.query_one("#status", Static)
+        async with asyncio.timeout(5):
+            while "Press F5 to retry" not in str(status.content):
+                await pilot.pause(0.02)
+        assert "Registered demo-app" in str(status.content)
+        assert store.get_target("demo-app") is not None
+        broken = False
+        await pilot.press("f5")
+        async with asyncio.timeout(5):
+            while "Press Enter to select" not in str(status.content):
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        assert app.selected_target is not None and app.selected_target.id == "demo-app"

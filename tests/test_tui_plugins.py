@@ -176,8 +176,11 @@ async def test_typed_plugin_fields_preserve_unicode_and_accept_explicit_empty_st
         assert "\u202e" not in field.value and "\\u202e" in field.value
         field.insert_text_at_cursor("\u202e")
         assert "\u202e" not in field.value
-        screen.query_one("#apply-fields", Button).focus()
+        screen.set_focus(screen.query_one("#apply-fields", Button))
         await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not results:
+                await pilot.pause(0.02)
     assert results == [{"name": name, "required_value": ""}]
 
 
