@@ -34,6 +34,34 @@ def test_key_value_secrets_are_removed(text: str) -> None:
         assert leaked not in out
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"access_token":"opaque value"}',
+        r'{"API_KEY":"opaque\" value"}',
+        r'{"body":"{\"access_token\":\"opaque value\"}"}',
+        "Authorization: Token opaque_value\nNext log entry",
+        "Authorization: ApiKey opaque_value",
+        "Authorization: DPoP opaque_value",
+        'Authorization: Digest username="opaque", response="opaque_value"',
+        "Authorization: AWS4-ECDSA-P256-SHA256 Credential=opaque, Signature=opaque_value",
+    ],
+)
+def test_quoted_fields_and_authentication_headers_are_redacted(text: str) -> None:
+    out = redact(text)
+    assert REDACTED in out and "opaque" not in out
+    assert redact(out) == out
+    if "\n" in text:
+        assert out.endswith("\nNext log entry")
+
+
+def test_authorization_prose_keeps_the_diagnostic_outcome() -> None:
+    out = redact("broken authorization: incorrect access policy · request returned 403")
+    assert "request returned 403" in out
+    assert redact(out) == out
+    assert redact("broken authorization: got 403").endswith("403")
+
+
 def test_email_home_path_ansi_and_control_chars() -> None:
     out = redact(
         "\x1b[31mjane.doe@example.com\x1b[0m at /Users/jane/proj\x07 C:\\Users\\Jane\\x\x00"

@@ -12,7 +12,7 @@ from policy_support import finding, module, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, ListView, Select, Static
+from textual.widgets import Button, Input, ListView, OptionList, Select, Static
 from tui_render_support import quit_with_ctrl_q, render_text
 
 from sarasec.baseline import LineMap
@@ -83,7 +83,18 @@ async def test_target_overview_shows_and_opens_only_the_latest_matching_run(
         await until(pilot, lambda: viewport.max_scroll_y > 0, "short overview")
         await pilot.resize_terminal(36, 12)
         footer = screen.query_one(ShortcutFooter)
-        await until(pilot, lambda: footer.region.width == 36, "compact footer")
+
+        def compact_footer_is_laid_out() -> bool:
+            keys = list(footer.query(ShortcutKey))
+            return (
+                footer.region.width == 36
+                and bool(keys)
+                and all(
+                    key.region.area and footer.region.contains_region(key.region) for key in keys
+                )
+            )
+
+        await until(pilot, compact_footer_is_laid_out, "compact footer key layout")
         keys = list(footer.query(ShortcutKey))
         assert {key.active.binding.action for key in keys} == {
             "back",
@@ -175,7 +186,8 @@ async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Pat
     )
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 24)) as pilot:
-        footer = app.screen.query_one(ShortcutFooter)
+        targets = app.screen
+        footer = targets.query_one(ShortcutFooter)
         await pilot.press("down", "enter")
         await until(
             pilot,
@@ -188,8 +200,20 @@ async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Pat
             key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview"
         )
         assert await pilot.click(key)
-        assert isinstance(app.screen, TargetOverviewScreen)
-        assert "Manifest invalid" in str(app.screen.query_one("#overview-target", Static).content)
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, TargetOverviewScreen)
+                and bool(app.screen.query("#overview-run"))
+            ),
+            "invalid target overview to mount",
+        )
+        overview = app.screen
+        assert "Manifest invalid" in str(overview.query_one("#overview-target", Static).content)
+        latest = overview.query_one("#overview-run", Static)
+        await until(pilot, lambda: "No runs recorded" in str(latest.content), "empty history")
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is targets, "return to Targets")
 
 
 async def test_target_overview_rejects_a_report_for_another_repository(tmp_path: Path) -> None:
@@ -229,9 +253,16 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
     store.save_run(run)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "enter", "h", "enter", "s")
-        assert isinstance(app.screen, CoordinatorPreviewScreen)
-        await app.workers.wait_for_complete()
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, CoordinatorPreviewScreen)
+                and bool(app.screen.query("#coordinator-summary"))
+            ),
+            "coordinator preview to mount",
+        )
         preview = app.screen.query_one("#coordinator-summary", Static)
+        await until(pilot, lambda: isinstance(preview.content, Syntax), "the prepared summary")
         assert isinstance(preview.content, Syntax)
         assert sensitive_path not in preview.content.code
         assert json.loads(preview.content.code) == summarize(run).model_dump(mode="json")
@@ -275,6 +306,16 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
     store.save_run(run)
     async with app.run_test(size=(80, 12)) as pilot:
         await pilot.press("down", "enter", "h", "enter")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, ResultsScreen)
+                and len(app.screen.query("#findings-list ListItem")) == 1
+                and isinstance(app.focused, ListView)
+                and app.focused.id == "findings-list"
+            ),
+            "regular findings to mount",
+        )
         results = app.screen
         assert isinstance(results, ResultsScreen)
         assert [finding.rule_id for _, finding in results.findings] == ["LINT"]
@@ -284,16 +325,50 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         normal_modules = render_text(results.query_one("#results-modules", Static).content)
         assert "quality.ruff" in normal_modules and "signals.posthog" not in normal_modules
         await pilot.press("a")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, ResultsScreen)
+                and app.screen.advisory
+                and len(app.screen.query("#findings-list ListItem")) == 2
+                and isinstance(app.focused, ListView)
+                and app.focused.id == "findings-list"
+            ),
+            "advisory findings to mount",
+        )
         advisories = app.screen
         assert isinstance(advisories, ResultsScreen) and advisories.advisory
         assert [finding.rule_id for _, finding in advisories.findings] == ["SUGGESTION", "RUNTIME"]
         assert not advisories.query("#policy-context")
-        await pilot.press("slash", *"runtime", "enter", "enter")
-        assert isinstance(app.screen, FindingScreen)
+        await pilot.press("slash")
+        search = advisories.query_one("#findings-search", Input)
+        await until(pilot, lambda: search.has_focus, "advisory search focus")
+        search.value = "module:signals.posthog runtime"
+        await pilot.press("enter")
+        listing = advisories.query_one("#findings-list", ListView)
+        await until(
+            pilot,
+            lambda: (
+                listing.has_focus
+                and len(listing.children) == 1
+                and [finding.rule_id for _, finding in advisories.findings] == ["RUNTIME"]
+            ),
+            "filtered advisory findings",
+        )
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, FindingScreen) and bool(app.screen.query("#finding-detail"))
+            ),
+            "advisory finding detail",
+        )
         detail = str(app.screen.query_one("#finding-detail", Static).render())
         assert "ADVISORY" in detail and "RUNTIME" in detail and "SUGGESTION" not in detail
-        await pilot.press("escape", "escape")
-        assert app.screen_stack[-1] is results
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is advisories, "return to advisory findings")
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is results, "return to regular findings")
     assert store.get_run(run.run_id) == run
 
 
@@ -392,10 +467,23 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
         owner = screen.query_one("#triage-owner", Input)
         assert owner.value == "Local Reviewer"
         owner.value = "Acknowledgement draft"
-        await pilot.press("enter", "down", "enter", "down")
         action = screen.query_one("#triage-action", Select)
-        assert action.value == TriageAction.ASSIGNED
-        assert owner.has_focus and owner.value == ""
+        await until(pilot, lambda: action.has_focus, "triage action focus")
+        await pilot.press("enter")
+        options = action.query_one(OptionList)
+        await until(pilot, lambda: options.has_focus, "triage action menu focus")
+        await pilot.press("down")
+        await until(pilot, lambda: options.highlighted == 1, "assignment choice highlight")
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: (
+                action.has_focus and action.value == TriageAction.ASSIGNED and owner.value == ""
+            ),
+            "assignment choice and its owner draft",
+        )
+        await pilot.press("down")
+        await until(pilot, lambda: owner.has_focus, "assignment owner focus")
         owner.value = "[Quality Team]x"
         action.value = TriageAction.ACKNOWLEDGED
         await until(pilot, lambda: owner.value == "Acknowledgement draft", "acknowledgement draft")
@@ -523,6 +611,7 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
         assert isinstance(app.screen, WaiverProposalScreen)
         screen = app.screen
         save = screen.query_one("#waiver-save", Button)
+        preview = screen.query_one("#waiver-preview", Button)
         assert save.disabled
         assert screen.focused is screen.query_one("#waiver-reason", Input)
         await pilot.press("down")
@@ -533,14 +622,18 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
         screen.query_one("#waiver-approver", Input).value = "Policy Team"
         destination = tmp_path / "proposal.yaml"
         screen.query_one("#waiver-destination", Input).value = str(destination)
-        await pilot.click("#waiver-preview")
-        assert not save.disabled and not destination.exists()
+        await pilot.pause()
+        assert await pilot.click(preview)
+        await until(pilot, lambda: not save.disabled, "the waiver preview to enable Save")
+        assert not destination.exists()
         screen.query_one("#waiver-reason", Input).value = "Follow-up during the next release."
-        await pilot.pause(0.25)
-        assert save.disabled
-        await pilot.click("#waiver-preview")
-        assert not save.disabled
-        await pilot.click("#waiver-save")
+        await until(
+            pilot, lambda: save.disabled and not preview.has_class("-active"), "an edited preview"
+        )
+        assert await pilot.click(preview)
+        await until(pilot, lambda: not save.disabled, "the updated waiver preview")
+        assert await pilot.click(save)
+        await until(pilot, destination.exists, "the saved waiver file")
         raw = yaml.safe_load(destination.read_text(encoding="utf-8"))
         waiver = Waiver.model_validate(raw["waivers"][0])
         assert (waiver.module, waiver.fingerprint, waiver.occurrences) == (
@@ -552,9 +645,10 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
             "Policy Team",
             "Follow-up during the next release.",
         )
-        await pilot.pause(0.25)
-        await pilot.click("#waiver-save")
-        assert "already exists" in str(screen.query_one("#waiver-status", Static).render())
+        await until(pilot, lambda: not save.has_class("-active"), "Save to accept another click")
+        assert await pilot.click(save)
+        status = screen.query_one("#waiver-status", Static)
+        await until(pilot, lambda: "already exists" in str(status.render()), "overwrite refusal")
         await pilot.press("escape")
         assert isinstance(app.screen, FindingScreen)
     assert path.read_bytes() == original

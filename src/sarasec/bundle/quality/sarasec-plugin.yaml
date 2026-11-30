@@ -150,10 +150,10 @@ checks:
     permissions: {network: false, writable_output: false}
     entrypoint: {script: tests_check.py}
   - id: coverage
-    title: Line coverage (CI report)
+    title: Coverage (CI report)
     description: >-
       Ingests coverage.py JSON, Cobertura XML or LCOV from the target's CI and compares line
-      coverage with declared minimums. Coverage does not certify that tests are meaningful.
+      coverage with declared minimums. A branch minimum uses branch-enabled coverage.py JSON or LCOV.
     category: quality
     kind: deterministic
     contexts: [local, pull_request, scheduled, manual]
@@ -175,6 +175,12 @@ checks:
           maximum: 100
           default: 0
           description: Declared minimum total line coverage; 0 declares none.
+        min_branch_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Total branch coverage minimum for coverage.py JSON or LCOV; 0 disables it.
         critical_paths:
           type: string_list
           max_items: 32

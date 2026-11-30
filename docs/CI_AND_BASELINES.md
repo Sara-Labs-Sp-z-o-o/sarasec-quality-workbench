@@ -1,6 +1,6 @@
 # CI, baselines and policy
 
-> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), branch coverage or changed-line policy, and published GitHub check runs or annotations. Only the job summary is written.
+> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), changed-line coverage policy, and published GitHub check runs or annotations. Only the job summary is written.
 
 ## How a verdict is reached
 
@@ -119,6 +119,17 @@ A waiver names one finding (`fingerprint`) or one rule together with a path glob
 
 Waivers live in the manifest, so **the manifest that decides a run must come from a revision the author of the change does not control**. In a pull request workflow, read it from the base revision and require review for changes to it. The example does this. The verdict records the policy digest, which covers thresholds and waivers.
 
+## List stored findings
+
+```bash
+sarasec findings list --target demo-app --new-only
+sarasec findings list --run-id RUN_ID --search "severity:high verification:verified src/"
+```
+
+Select one target or run ID. A target selects its latest stored report by run start time, skipping attempts that have no report. If two runs started in the same second, the one added later takes precedence. Each row shows the baseline relation, severity, verification status, module, rule, location and message. `--new-only` shows findings classified as `new`. Findings marked `regressed` or `unclassified` remain visible in the unfiltered list. The run header shows its status and baseline state so an empty list can be interpreted in context.
+
+`--search` shares the [exact fields and free-text syntax from the TUI](TUI_DESIGN.md#exact-findings-filters). A search and `--new-only` must both match for a row to appear.
+
 ## Exports
 
 ```bash
@@ -138,6 +149,64 @@ sarasec export --run-id RUN_ID --format summary                       # standard
 
 Exports decide nothing; they read the stored verdict. Text that originates in findings is neutralised in Markdown output and the agent brief marks those fields as untrusted data. `proven` in the brief is true only when a finding's verification status is `verified`: a tool result is not a proven vulnerability. A run stored before policy evaluation has no verdict and cannot be exported except as JSON. Only the file named by `--out` is written; an existing file needs `--force`, a symbolic link or directory is refused.
 
+## Local SQLite state
+
+Use `sarasec state check` to verify the schema version, required schema objects, SQLite structure, and foreign-key references in the existing local database. It opens the database read-only and exits with code `3` if the database is absent, unreadable, or fails the check. SQLite may create `-wal` and `-shm` bookkeeping files and needs a writable directory if those files are absent. See [SQLite's read-only WAL behavior](https://sqlite.org/wal.html#read_only_databases).
+
+Use `sarasec state backup --out backups/sarasec.db` to save a consistent snapshot, including committed WAL entries. The command publishes a new file in a directory that supports hard links and refuses collisions with an existing database or SQLite sidecar. The backup contains local target and plugin settings, stored reports, and triage history. Verify a backup in place with `sarasec state check --database backups/sarasec.db`. To browse its reports, copy the backup to a separate directory as `sarasec.db` and point `SARASEC_HOME` at that directory.
+
+### Recover local state from a backup
+
+Use a standalone file created by `sarasec state backup`. From the workbench checkout, verify the snapshot, copy it into a new state directory, and verify the copy before switching the current shell. The examples use `backups/sarasec.db` as the snapshot path and `sarasec-restored` under your home directory. Choose a fresh directory name if that one already exists.
+
+On a POSIX shell:
+
+```bash
+backup_dir="$PWD/backups"
+restored_state="$HOME/sarasec-restored"
+uv run --locked sarasec state check --database "$backup_dir/sarasec.db" &&
+  mkdir -m 700 "$restored_state" &&
+  SARASEC_HOME="$backup_dir" uv run --locked sarasec state backup --out "$restored_state/sarasec.db" &&
+  uv run --locked sarasec state check --database "$restored_state/sarasec.db" &&
+  export SARASEC_HOME="$restored_state" &&
+  uv run --locked sarasec targets list &&
+  uv run --locked sarasec runs list
+```
+
+On PowerShell:
+
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $backupDirectory = Join-Path (Get-Location).Path "backups"
+    $backup = Join-Path $backupDirectory "sarasec.db"
+    $restoredState = Join-Path $HOME "sarasec-restored"
+    $restoredDatabase = Join-Path $restoredState "sarasec.db"
+    uv run --locked sarasec state check --database $backup
+    if ($LASTEXITCODE -ne 0) { throw "The backup failed its integrity check." }
+    New-Item -ItemType Directory -Path $restoredState | Out-Null
+    $previousHome = $env:SARASEC_HOME
+    try {
+        $env:SARASEC_HOME = $backupDirectory
+        uv run --locked sarasec state backup --out $restoredDatabase
+        if ($LASTEXITCODE -ne 0) { throw "The backup copy failed." }
+    } finally {
+        $env:SARASEC_HOME = $previousHome
+    }
+    uv run --locked sarasec state check --database $restoredDatabase
+    if ($LASTEXITCODE -ne 0) { throw "The copy failed its integrity check." }
+    $env:SARASEC_HOME = $restoredState
+    uv run --locked sarasec targets list
+    uv run --locked sarasec runs list
+}
+```
+
+Target manifests and plugin packages retain their recorded paths. Register them at their current locations if they moved. To keep using the recovered state in new shells, set `SARASEC_HOME` to its directory there as well. If a backup fails the check, try an earlier snapshot. If no valid snapshot is available, start with a fresh state directory and register the targets and plugins again.
+
+### Run retention
+
+`sarasec runs prune --target demo-app --keep 20` previews how many older entries would be removed. Add `--apply` to recalculate retention against the current local database and delete the older entries. Omit `--target` to keep the same number of runs per target. Retention counts finished attempts and any interrupted attempts that were recovered. Entries still marked `running` stay in the database until the run finishes or a subsequent scan recovers them. Deleting a run also removes its findings and triage records. Export any reports or stored baselines you need before applying retention.
+
 ## GitHub Actions
 
 [`examples/ci/github-actions.yml`](../examples/ci/github-actions.yml) is a pull request workflow: it scans the base revision, scans the head against that baseline with the rename list, exports reports and uploads them. With `integrations.github_feedback: {mode: "on"}` the run also appends the summary to the job summary. That is best effort and never changes the exit code. The workflow is read-only, runs untrusted code without privileges, never uses `pull_request_target`, and takes policy and waivers from the base revision. It is an example you adapt, not a published action; pin every action to a commit SHA.
@@ -149,8 +218,8 @@ Exports decide nothing; they read the stored verdict. Text that originates in fi
 - Without `--diff`, one occurrence that is replaced by a textually identical finding elsewhere in the same file cannot be told from a move. Supply the line diff (the example does) to close that. The fingerprint is not built from source text, because the bundled checks report none.
 - Rename mapping needs the git diff or rename list; without it a moved file's findings are `new`.
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
-- Policy does not yet consume branch coverage, changed-line coverage or flaky-test history.
-- No GitHub check runs or inline annotations are published, and `findings list` is not implemented.
+- Policy does not yet consume changed-line coverage or flaky-test history.
+- No GitHub check runs or inline annotations are published.
 
 ## Shareable run summary
 

@@ -4,11 +4,25 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from sarasec.core.store import MIGRATIONS, Store, StoreError, _enable_wal, migrate
+from sarasec.core.store import (
+    MIGRATIONS,
+    Store,
+    StoreError,
+    _enable_wal,
+    _read_only_database_uri,
+    migrate,
+)
+
+
+def test_read_only_uri_preserves_unc_path_without_an_authority() -> None:
+    path = PureWindowsPath(r"\\localhost\share\state #copy.db")
+    assert _read_only_database_uri(path) == (
+        "file:%5C%5Clocalhost%5Cshare%5Cstate%20%23copy.db?mode=ro"
+    )
 
 
 def test_migrate_is_idempotent_and_versioned() -> None:

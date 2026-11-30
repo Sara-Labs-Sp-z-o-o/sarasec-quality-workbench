@@ -684,9 +684,11 @@ async def test_main_screen_runs_selected_target_without_opening_plan_preview(
 async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from policy_support import module, record, sealed
     from textual.widgets import Input, Static
 
     from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.findings import HistoryScreen, ResultsScreen
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.run import RunScreen
 
@@ -696,6 +698,14 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
     store.register_target(
         loaded.manifest.target.id, loaded.manifest.target.repository, path, loaded.digest
     )
+    previous = sealed(
+        record(
+            module(),
+            target=loaded.manifest.target.id,
+            repository=loaded.manifest.target.repository,
+        )
+    )
+    store.save_run(previous)
     repo = tmp_path / "checkout"
     repo.mkdir()
     started = threading.Event()
@@ -719,7 +729,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         assert on_module is not None
         on_module("quality.ruff", None)
         started.set()
-        assert cancel.wait(10)
+        assert cancel.wait(20)
         return real_run(
             plan,
             manifest,
@@ -761,6 +771,23 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
                 break
             await pilot.pause(0.1)
         assert monitor.display and "Running: quality.ruff" in str(monitor.render())
+        await pilot.press("h")
+        await _until(
+            pilot,
+            lambda: isinstance(app.screen, HistoryScreen) and previous.run_id in app.screen.run_ids,
+            "the previous run in history",
+        )
+        await pilot.press("enter")
+        await _until(
+            pilot,
+            lambda: isinstance(app.screen, ResultsScreen) and app.screen.record == previous,
+            "the previous results while the current run is active",
+        )
+        assert screen.running and not screen.cancel_event.is_set()
+        await pilot.press("escape")
+        await _until(pilot, lambda: isinstance(app.screen, HistoryScreen), "return to history")
+        await pilot.press("escape")
+        await _until(pilot, lambda: app.screen is screen, "return to the live run")
         await _until(
             pilot,
             lambda: any(
@@ -822,6 +849,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         assert screen.record.verdict is not None
         assert screen.record.verdict.status is RunStatus.CANCELLED
         assert store.get_run(screen.record.run_id) == screen.record
+        assert store.get_run(previous.run_id) == previous
 
 
 async def test_progress_burst_preserves_every_activity_event_before_finish(tmp_path: Path) -> None:
@@ -873,6 +901,59 @@ async def test_progress_burst_preserves_every_activity_event_before_finish(tmp_p
             assert activity[2 * index] == f"Started: {module.key}"
             assert activity[2 * index + 1].startswith(f"{module.key} · {module.status.value}")
         assert activity[-1] == f"Run {record.status.value} · report saved"
+
+
+async def test_activity_shows_latest_error_and_copies_only_sanitized_events(tmp_path: Path) -> None:
+    from time import monotonic
+
+    from textual.widgets import Input, Static
+
+    from sarasec.findings.models import Coverage, ModuleResult, ModuleStatus
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunProgress, RunScreen
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 24)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store)
+        await app.push_screen(screen)
+        screen.running = True
+        screen.run_started_at = monotonic()
+        for index in range(200):
+            screen._log_activity(f"Synthetic event {index}")
+        for reason in (
+            r'older error {"body":"{\"access_token\":\"synthetic_json_value\"}"}',
+            "latest error Authorization: Token synthetic_header_value",
+        ):
+            result = ModuleResult(
+                key="quality.ruff",
+                mode="audit",
+                status=ModuleStatus.ERROR,
+                reason=reason,
+                coverage=Coverage(analyzed=3, unit="files\x1b[31m"),
+            )
+            screen.on_run_progress(RunProgress(result.key, result))
+        screen.action_toggle_activity()
+        await pilot.press("slash")
+        search = screen.query_one("#run-activity-filter", Input)
+        search.value = "no matches"
+        activity = screen.query_one("#run-activity", Static)
+        await _until(pilot, lambda: "0 matches" in str(activity.render()), "filtered activity")
+        rendered = str(activity.render())
+        assert "LAST ERROR" in rendered and "latest error Authorization: [REDACTED]" in rendered
+        assert "older error" not in rendered and "synthetic_header_value" not in rendered
+
+        await pilot.press("enter", "y")
+        await _until(pilot, lambda: bool(app.clipboard), "copied activity")
+        assert "2 earlier events omitted" in app.clipboard
+        assert r'older error {"body":"{\"access_token\":[REDACTED]' in app.clipboard
+        assert "latest error Authorization: [REDACTED]" in app.clipboard
+        assert "analyzed 3 files" in app.clipboard and "\x1b" not in app.clipboard
+        assert "synthetic_json_value" not in app.clipboard
+        assert "synthetic_header_value" not in app.clipboard
 
 
 def test_network_enabled_plan_is_refused_before_running(tmp_path: Path) -> None:

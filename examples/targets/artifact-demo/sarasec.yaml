@@ -1,0 +1,19 @@
+# A synthetic target for trying offline CI artifact ingestion.
+schema_version: 1
+target:
+  id: artifact-demo
+  repository: example-org/artifact-demo
+  languages: [python]
+execution:
+  default_profile: standard
+  network: denied
+profiles:
+  fast: [quality.tests]
+  standard: [quality.tests, quality.coverage]
+plugin_checks:
+  org.sarasec.quality/tests:
+    mode: audit
+    settings: {reports: [junit.xml]}
+  org.sarasec.quality/coverage:
+    mode: audit
+    settings: {reports: [lcov.info], min_line_percent: 80, min_branch_percent: 75}

@@ -570,7 +570,7 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
             return footer
 
         await pilot.press("down", "enter")
-        targets = await check_footer(2, ["Navigation", "More"])
+        targets = await check_footer(2, ["Navigation", "Actions", "More"])
         await pilot.press("m")
         await check_footer(2, ["Navigation", "Actions", "More"])
 
@@ -580,10 +580,10 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
         await pilot.resize_terminal(one_row, 24)
         await check_footer(1, ["Navigation", "More"])
         await pilot.press("escape")
-        assert await check_footer(1, ["Navigation", "More"]) is targets
+        assert await check_footer(1, ["Navigation", "Actions", "More"]) is targets
 
         await pilot.resize_terminal(two_rows - 1, 24)
-        await check_footer(3, ["Navigation", "More"])
+        await check_footer(3, ["Navigation", "Actions", "More"])
         await pilot.press("m")
         await check_footer(3, ["Navigation", "Actions", "More"])
 
