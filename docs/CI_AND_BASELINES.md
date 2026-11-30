@@ -123,10 +123,12 @@ Waivers live in the manifest, so **the manifest that decides a run must come fro
 
 ```bash
 sarasec findings list --target demo-app --new-only
-sarasec findings list --run-id RUN_ID
+sarasec findings list --run-id RUN_ID --search "severity:high verification:verified src/"
 ```
 
 Select one target or run ID. A target selects its latest stored report by run start time, skipping attempts that have no report. If two runs started in the same second, the one added later takes precedence. Each row shows the baseline relation, severity, verification status, module, rule, location and message. `--new-only` shows findings classified as `new`. Findings marked `regressed` or `unclassified` remain visible in the unfiltered list. The run header shows its status and baseline state so an empty list can be interpreted in context.
+
+`--search` shares the [exact fields and free-text syntax from the TUI](TUI_DESIGN.md#exact-findings-filters). A search and `--new-only` must both match for a row to appear.
 
 ## Exports
 

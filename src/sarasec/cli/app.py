@@ -31,6 +31,7 @@ from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text, tab_row
 from sarasec.findings.export import ExportError, ExportFormat, export, summary_markdown
 from sarasec.findings.models import BaselineRelation, RunRecord
+from sarasec.findings.query import FindingQuery
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
@@ -457,6 +458,9 @@ def findings_list(
     new_only: Annotated[
         bool, typer.Option("--new-only", help="Include only findings classified as new.")
     ] = False,
+    search: Annotated[
+        str, typer.Option("--search", help="Search text with optional leading field:value filters.")
+    ] = "",
 ) -> None:
     """List findings from a stored report. --target uses its latest available report."""
     if (target is None) == (run_id is None):
@@ -479,10 +483,13 @@ def findings_list(
             f"status {record.status.value}  baseline {redact(baseline, 1000)}"
         )
     )
+    query = FindingQuery.parse(search)
     count = 0
     for module in record.modules:
         for finding in module.findings:
             if new_only and finding.baseline_relation is not BaselineRelation.NEW:
+                continue
+            if not query.matches(module.key, finding, _stored_finding_text):
                 continue
             location = _stored_finding_text(finding.path)
             if finding.span is not None:
@@ -500,7 +507,12 @@ def findings_list(
             )
             count += 1
     if count == 0:
-        typer.echo("no findings classified as new" if new_only else "no findings in this report")
+        if query.filters or query.text:
+            typer.echo("no findings match the selected filters")
+        else:
+            typer.echo(
+                "no findings classified as new" if new_only else "no findings in this report"
+            )
 
 
 @app.command("export")
