@@ -20,8 +20,8 @@ from sarasec.core.modules import Mode
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
-from sarasec.findings.query import FindingQuery
 from sarasec.findings.normalizer import normalize_path
+from sarasec.findings.query import FindingQuery
 from sarasec.findings.redaction import REDACTED, redact
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
