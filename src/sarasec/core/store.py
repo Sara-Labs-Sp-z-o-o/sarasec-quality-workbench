@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import Iterator, Sequence
@@ -11,7 +12,8 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePath
+from urllib.parse import quote
 
 from platformdirs import user_data_dir
 
@@ -133,6 +135,7 @@ MIGRATIONS: tuple[str, ...] = (
 LEASE_S = 60.0
 HEARTBEAT_S = 15.0
 BUSY_TIMEOUT_S = 5.0
+_SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 
 
 def _utc_iso(offset_s: float = 0.0) -> str:
@@ -203,6 +206,48 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[str] = MIGRATIONS) ->
                 conn.execute("ROLLBACK")
             raise
     return len(migrations)
+
+
+def _schema_objects(conn: sqlite3.Connection) -> set[tuple[object, ...]]:
+    """Read required objects and key definitions independently of DDL formatting."""
+    objects = set(
+        conn.execute(
+            """
+            SELECT schema.type, schema.name, schema.tbl_name, columns.name, upper(columns.type),
+                   columns."notnull", columns.dflt_value, columns.pk
+            FROM sqlite_schema AS schema
+            LEFT JOIN pragma_table_info(schema.name) AS columns ON schema.type = 'table'
+            WHERE schema.name NOT GLOB 'sqlite_*'
+            """
+        )
+    )
+    references = set(
+        conn.execute(
+            """
+            SELECT 'foreign_key', schema.name, keys.id, keys.seq, keys."table",
+                   keys."from", keys."to", keys.on_update, keys.on_delete
+            FROM sqlite_schema AS schema JOIN pragma_foreign_key_list(schema.name) AS keys
+            WHERE schema.type = 'table' AND schema.name NOT GLOB 'sqlite_*'
+            """
+        )
+    )
+    return objects | references
+
+
+def _read_only_database_uri(path: PurePath) -> str:
+    uri = path.as_uri()
+    if not uri.startswith("file:///"):
+        # SQLite builds normally reject URI authorities. Keep the native UNC path
+        # entirely in the percent-encoded filename component.
+        uri = f"file:{quote(str(path), safe='')}"
+    return f"{uri}?mode=ro"
+
+
+def _check_backup_destination(destination: Path) -> None:
+    for suffix in ("", *_SQLITE_SIDECARS):
+        path = Path(f"{destination}{suffix}")
+        if os.path.lexists(path):
+            raise FileExistsError(path)
 
 
 @dataclass(frozen=True)
@@ -330,6 +375,12 @@ class Store:
             conn.close()
             raise
         return conn
+
+    @staticmethod
+    def _connect_read_only(path: Path) -> sqlite3.Connection:
+        return sqlite3.connect(
+            _read_only_database_uri(path.absolute()), uri=True, timeout=BUSY_TIMEOUT_S
+        )
 
     def register_target(
         self, target_id: str, repository: str, manifest_path: Path, digest: str
@@ -596,6 +647,16 @@ class Store:
             ).fetchone()
         return RunRecord.model_validate_json(row[0]) if row and row[0] else None
 
+    def latest_report(self, target_id: str) -> RunRecord | None:
+        """Return the latest report by start time, breaking ties by insertion order."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT report_json FROM runs WHERE target_id = ? AND report_json IS NOT NULL"
+                " ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                (target_id,),
+            ).fetchone()
+        return RunRecord.model_validate_json(row[0]) if row else None
+
     @staticmethod
     def _triage_report_json(conn: sqlite3.Connection, expected: RunRecord) -> str:
         row = conn.execute(
@@ -728,18 +789,75 @@ class Store:
                 ),
             ).rowcount
 
-    def prune_runs(self, keep: int) -> int:
-        """Keep only the newest `keep` runs per target; findings cascade."""
+    def prune_runs(self, keep: int, *, target_id: str | None = None, preview: bool = False) -> int:
+        """Count or remove older non-running runs, keeping the newest per target."""
+        if not 0 <= keep <= 2**63 - 1:
+            raise StoreError("Retention count must fit a non-negative SQLite integer")
+        target_filter = " AND target_id = ?" if target_id is not None else ""
+        scope = (target_id,) if target_id is not None else ()
+        candidates = (
+            " SELECT run_id FROM ("
+            "  SELECT run_id, ROW_NUMBER() OVER ("
+            "   PARTITION BY target_id ORDER BY started_at DESC, run_id) AS rn FROM runs"
+            f"  WHERE status != ?{target_filter})"
+            " WHERE rn > ?"
+        )
+        args = (RunStatus.RUNNING.value, *scope, keep)
         with closing(self._connect()) as conn:
-            return conn.execute(
-                "DELETE FROM runs WHERE run_id IN ("
-                " SELECT run_id FROM ("
-                "  SELECT run_id, ROW_NUMBER() OVER ("
-                "   PARTITION BY target_id ORDER BY started_at DESC, run_id) AS rn FROM runs)"
-                " WHERE rn > ?)",
-                (keep,),
-            ).rowcount
+            if preview:
+                (count,) = conn.execute(f"SELECT count(*) FROM ({candidates})", args).fetchone()
+                return int(count)
+            return conn.execute(f"DELETE FROM runs WHERE run_id IN ({candidates})", args).rowcount
 
-    def check_integrity(self) -> bool:
-        with closing(self._connect()) as conn:
-            return bool(conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
+    def check_integrity(self, *, read_only: bool = False, database: Path | None = None) -> bool:
+        """Check the current state or open an explicitly selected database read-only."""
+        read_only = read_only or database is not None
+        connection = (
+            self._connect_read_only(database or self.path) if read_only else self._connect()
+        )
+        with closing(connection) as conn:
+            conn.execute("BEGIN")
+            if read_only:
+                (version,) = conn.execute("PRAGMA user_version").fetchone()
+                if not 1 <= version <= len(MIGRATIONS):
+                    raise StoreError(f"Unsupported local state schema version {version}.")
+                with closing(sqlite3.connect(":memory:")) as reference:
+                    migrate(reference, MIGRATIONS[:version])
+                    if not _schema_objects(reference) <= _schema_objects(conn):
+                        raise StoreError(
+                            "Local state schema is missing required objects, columns, or keys."
+                        )
+            return (
+                conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                and conn.execute("PRAGMA foreign_key_check").fetchone() is None
+            )
+
+    def backup(self, destination: Path) -> None:
+        """Write a consistent SQLite snapshot and publish it without replacing a file."""
+        _check_backup_destination(destination)
+        with closing(self._connect_read_only(self.path)) as source:
+            # Fix the read snapshot before copying so live writers cannot restart the backup.
+            source.execute("BEGIN")
+            (version,) = source.execute("PRAGMA user_version").fetchone()
+            if version == 0:
+                raise StoreError("No initialized local state database exists.")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            # SQLite may resolve aliases before choosing the filename for its sidecars.
+            _, _, filename = source.execute("PRAGMA database_list").fetchone()
+            source_path = Path(filename)
+            reserved = {f"{source_path.name}{suffix}".casefold() for suffix in _SQLITE_SIDECARS}
+            if destination.name.casefold() in reserved and destination.parent.samefile(
+                source_path.parent
+            ):
+                raise StoreError("The backup filename is reserved for a local SQLite sidecar.")
+            with tempfile.TemporaryDirectory(
+                prefix=".sarasec-backup-", dir=destination.parent
+            ) as directory:
+                staged = Path(directory) / "state.sqlite3"
+                staged.touch(mode=0o600, exist_ok=False)
+                with closing(sqlite3.connect(staged)) as backup:
+                    source.backup(backup)
+                    if backup.execute("PRAGMA journal_mode = DELETE").fetchone() != ("delete",):
+                        raise StoreError("Cannot finalize the backup as a standalone database.")
+                _check_backup_destination(destination)
+                os.link(staged, destination)

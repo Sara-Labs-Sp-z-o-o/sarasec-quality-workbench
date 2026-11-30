@@ -229,13 +229,22 @@ async def test_plugin_details_edit_and_unavailable_package(tmp_path: Path) -> No
         assert not screen.draft.diff()
         await pilot.press("escape", "enter")
         assert isinstance(app.screen, PluginSettingsScreen)
-        field = app.screen.query_one(Input)
+        dialog = app.screen
+        field = dialog.query_one("#plugin-settings", Input)
+        async with asyncio.timeout(5):
+            while not dialog.is_mounted or not field.has_focus:
+                await pilot.pause(0.02)
+        status = dialog.query_one("#plugin-message", Static)
         field.value = '{"min_line_percent": 101}'
         await pilot.press("enter")
-        assert "Invalid:" in str(app.screen.query_one("#plugin-message", Static).render())
+        async with asyncio.timeout(5):
+            while "Invalid:" not in str(status.render()):
+                await pilot.pause(0.02)
         field.value = '{"min_line_percent": 80}'
         await pilot.press("enter")
-        assert isinstance(app.screen, ModulesScreen)
+        async with asyncio.timeout(5):
+            while app.screen is not screen or not screen.draft.diff():
+                await pilot.pause(0.02)
         assert screen.draft.manifest().plugin_checks[key].settings["min_line_percent"] == 80
         assert path.read_bytes() == original
         await pilot.press("escape", "y")
@@ -509,10 +518,11 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
     from sarasec.advisory.contract import OPENAI_MODEL
     from sarasec.bundle import BUNDLE_DIR
     from sarasec.cli.app import app as cli_app
-    from sarasec.tui.advice import AdvicePreviewScreen, AdviceRequestScreen
+    from sarasec.tui.advice import AdvicePreviewScreen
     from sarasec.tui.app import HelpScreen, WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.modules import ModulesScreen, PluginSettingsScreen
+    from sarasec.tui.request_preview import RequestPreviewScreen
 
     def unexpected_send(*args: object, **kwargs: object) -> None:
         pytest.fail("The preview must never request advice")
@@ -635,14 +645,12 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
                 assert isinstance(app.screen, HelpScreen)
                 await pilot.press("escape")
             await wait_for(
-                lambda: isinstance(app.screen, AdviceRequestScreen) and app.screen.is_mounted
+                lambda: isinstance(app.screen, RequestPreviewScreen) and app.screen.is_mounted
             )
-            output = app.screen.query_one("#advice-preview-output", Static)
+            output = app.screen.query_one("#request-body", Static)
             assert isinstance(output.content, Syntax)
             await wait_for(
-                lambda: app.screen.query_one("#advice-preview-output").region.overlaps(
-                    app.screen.region
-                )
+                lambda: app.screen.query_one("#request-body").region.overlaps(app.screen.region)
             )
             assert output.region.y < app.screen.region.bottom - 2
             result = CliRunner().invoke(
@@ -662,3 +670,70 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
         await pilot.press("escape")
         assert isinstance(app.screen, PluginSettingsScreen)
     assert not (tmp_path / "advice.json").exists()
+
+
+@pytest.mark.parametrize("region", ["eu", "self_hosted"])
+async def test_posthog_request_preview_from_plugin_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, region: str
+) -> None:
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    from textual.widgets import Button, Input
+
+    from sarasec.bundle import BUNDLE_DIR
+    from sarasec.cli import signals
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import PluginSettingsScreen
+    from sarasec.tui.posthog import PostHogPreviewScreen
+    from sarasec.tui.request_preview import RequestPreviewScreen
+
+    def unexpected_request(*args: object) -> None:
+        pytest.fail("A preview does not fetch from PostHog")
+
+    monkeypatch.setattr(signals, "_get", unexpected_request)
+    store = Store(tmp_path / "state")
+    package = BUNDLE_DIR / "security"
+    register_package(store, package, package_digest(package))
+    check = load_registry(store).check("signals.posthog")
+    assert check is not None
+    settings = {"project_id": 17, "region": region}
+    if region == "eu":
+        # Older registered bundles support cloud previews without an origin field.
+        options = {
+            name: option for name, option in check.check.config.options.items() if name != "origin"
+        }
+        descriptor = check.check.model_copy(
+            update={"config": check.check.config.model_copy(update={"options": options})}
+        )
+        check = replace(check, check=descriptor)
+    else:
+        settings["origin"] = "https://posthog.example:8443"
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 18)) as pilot:
+        editor = PluginSettingsScreen(check, {})
+        await app.push_screen(editor)
+        editor.query_one("#plugin-settings", Input).value = json.dumps(settings)
+        await pilot.press("ctrl+r")
+        form = app.screen
+        assert isinstance(form, PostHogPreviewScreen)
+        form.query_one("#posthog-limit", Input).value = "12"
+        lookback = form.query_one("#posthog-lookback", Input)
+        assert lookback.display == (region == "eu")
+        form.query_one("#posthog-preview", Button).focus()
+        await pilot.press("enter")
+        screen = app.screen
+        assert isinstance(screen, RequestPreviewScreen)
+        preview = json.loads(screen.body)
+        url = urlsplit(preview["url"])
+        assert url.scheme == "https" and "/api/projects/17/" in url.path
+        assert parse_qs(url.query)["limit"] == ["12"]
+        if region == "eu":
+            assert url.netloc == "eu.posthog.com"
+            assert preview["required_scope"] == "signal_scout:read"
+        else:
+            assert url.netloc == "posthog.example:8443"
+            assert preview["required_scope"] == "error_tracking:read"
+        await pilot.press("escape", "escape")
+        assert app.screen is editor and editor.settings == {}

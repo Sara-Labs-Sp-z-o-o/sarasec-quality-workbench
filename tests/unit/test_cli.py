@@ -49,7 +49,22 @@ def test_unknown_target_and_no_execution() -> None:
 
 def test_no_dry_run_is_refused(demo_manifest: Path) -> None:
     r = runner.invoke(app, ["plan", "--manifest", str(demo_manifest), "--no-dry-run"])
-    assert r.exit_code == 3
+    assert r.exit_code == 3 and "sarasec run" in r.output
+
+
+def test_plan_preview_distinguishes_missing_and_registered_adapters(demo_manifest: Path) -> None:
+    args = ["plan", "--manifest", str(demo_manifest), "--profile", "fast"]
+    unregistered = runner.invoke(app, args)
+    assert unregistered.exit_code == 0
+    ruff = next(line for line in unregistered.output.splitlines() if "quality.ruff" in line)
+    assert "planned  adapter missing" in ruff
+
+    installed = runner.invoke(app, ["plugins", "bundle", "add"])
+    assert installed.exit_code == 0, installed.output
+    registered = runner.invoke(app, args)
+    assert registered.exit_code == 0
+    ruff = next(line for line in registered.output.splitlines() if "quality.ruff" in line)
+    assert "planned  adapter registered" in ruff
 
 
 def test_modules_lists_everything() -> None:
@@ -89,6 +104,224 @@ def test_run_rejects_missing_repo(demo_manifest: Path, tmp_path: Path) -> None:
         app, ["run", "--manifest", str(demo_manifest), "--repo", str(tmp_path / "absent")]
     )
     assert r.exit_code == 3
+
+
+def test_prune_previews_removal_and_preserves_active_runs() -> None:
+    from policy_support import module, record, sealed
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    for target in ("demo-app", "other-app"):
+        for name in ("a", "b"):
+            run = record(module(), target=target).model_copy(update={"run_id": f"{target}-{name}"})
+            store.save_run(sealed(run))
+    store.begin_run("active-old", "demo-app", "2020-01-01T00:00:00+00:00")
+    store.begin_run("active-new", "demo-app", "2030-01-01T00:00:00+00:00")
+
+    args = ["runs", "prune", "--target", "demo-app", "--keep", "1"]
+    preview = runner.invoke(app, args)
+    assert preview.exit_code == 0 and "Would remove 1 local run." in preview.output
+    assert len(store.list_runs()) == 6
+
+    result = runner.invoke(app, [*args, "--apply"])
+    assert result.exit_code == 0 and "Removed 1 local run." in result.output
+    assert [run_id for run_id, *_ in store.list_runs("demo-app")] == [
+        "active-new",
+        "demo-app-a",
+        "active-old",
+    ]
+    assert len(store.list_runs("other-app")) == 2
+    assert "Removed 0 local runs." in runner.invoke(app, [*args, "--apply"]).output
+    assert (
+        "Would remove 1 local run." in runner.invoke(app, ["runs", "prune", "--keep", "1"]).output
+    )
+
+
+def test_state_check_reports_missing_and_invalid_state_without_rewriting_it() -> None:
+    from sarasec.core.store import Store
+
+    path = Store().path
+    missing = runner.invoke(app, ["state", "check"])
+    assert missing.exit_code == 3 and "No local state database" in missing.output
+    assert not path.exists()
+
+    path.parent.mkdir(parents=True)
+    path.touch()
+    uninitialized = runner.invoke(app, ["state", "check"])
+    assert uninitialized.exit_code == 3 and "Unsupported local state schema" in uninitialized.output
+    assert path.stat().st_size == 0
+
+    original = b"synthetic corrupt database"
+    path.write_bytes(original)
+    invalid = runner.invoke(app, ["state", "check"])
+    assert invalid.exit_code == 3 and "Cannot check local state" in invalid.output
+    assert path.read_bytes() == original
+
+
+def test_state_check_accepts_a_named_backup_without_opening_active_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    backup = tmp_path / "state #copy.db"
+    store.backup(backup)
+    original = backup.read_bytes()
+
+    unused_home = tmp_path / "unused"
+    monkeypatch.setenv("SARASEC_HOME", str(unused_home))
+    result = runner.invoke(app, ["state", "check", "--database", str(backup)])
+    assert result.exit_code == 0 and "integrity check passed" in result.output
+    assert not unused_home.exists()
+    assert backup.read_bytes() == original
+
+    missing = tmp_path / "missing.sqlite"
+    result = runner.invoke(app, ["state", "check", "--database", str(missing)])
+    assert result.exit_code == 3 and "No state database file" in result.output
+    assert not missing.exists()
+    assert not unused_home.exists()
+
+
+def test_state_check_reports_failed_home_expansion() -> None:
+    result = runner.invoke(
+        app, ["state", "check", "--database", "~sarasec-unknown-home-user/backup.db"]
+    )
+    assert result.exit_code == 3 and "Cannot check local state" in result.output
+
+
+def test_state_check_verifies_foreign_key_references() -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    healthy = runner.invoke(app, ["state", "check"])
+    assert healthy.exit_code == 0 and "integrity check passed" in healthy.output
+
+    with closing(sqlite3.connect(store.path)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO module_results (run_id, key, status, duration_ms) VALUES (?, ?, ?, ?)",
+            ("missing-run", "quality.ruff", "passed", 0),
+        )
+    orphan = runner.invoke(app, ["state", "check"])
+    assert orphan.exit_code == 3 and "integrity check failed" in orphan.output
+
+    with closing(sqlite3.connect(store.path)) as conn, conn:
+        conn.execute("DROP TABLE module_results")
+        conn.execute(
+            "CREATE TABLE module_results (run_id TEXT NOT NULL, key TEXT NOT NULL, "
+            "status TEXT NOT NULL, reason TEXT, duration_ms INTEGER NOT NULL, "
+            "PRIMARY KEY (run_id, key))"
+        )
+    missing_key = runner.invoke(app, ["state", "check"])
+    assert missing_key.exit_code == 3 and "missing required" in missing_key.output
+
+
+def test_state_check_matches_required_objects_to_the_recorded_version() -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sarasec.core.store import MIGRATIONS, Store, migrate
+
+    path = Store().path
+    path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(path)) as conn:
+        migrate(conn, MIGRATIONS[:1])
+    assert runner.invoke(app, ["state", "check"]).exit_code == 0
+    with closing(sqlite3.connect(path)) as conn, conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        conn.execute("DROP TABLE targets")
+    incomplete = runner.invoke(app, ["state", "check"])
+    assert incomplete.exit_code == 3 and "missing required objects" in incomplete.output
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE targets (id TEXT, repository TEXT NOT NULL, manifest_path TEXT NOT NULL, "
+            "manifest_digest TEXT NOT NULL, registered_at TEXT NOT NULL)"
+        )
+    missing_primary_key = runner.invoke(app, ["state", "check"])
+    assert missing_primary_key.exit_code == 3 and "missing required" in missing_primary_key.output
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DROP TABLE targets")
+        conn.execute(
+            "CREATE TABLE targets (id INTEGER PRIMARY KEY, repository TEXT NOT NULL, "
+            "manifest_path TEXT NOT NULL, manifest_digest TEXT NOT NULL, "
+            "registered_at TEXT NOT NULL)"
+        )
+    wrong_type = runner.invoke(app, ["state", "check"])
+    assert wrong_type.exit_code == 3 and "missing required" in wrong_type.output
+
+
+def test_state_backup_includes_live_wal_and_refuses_overwrite(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    out = tmp_path / "backups" / "state copy.db"
+    with closing(sqlite3.connect(store.path)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        insert = "INSERT INTO targets VALUES (?, ?, ?, ?, ?)"
+        metadata = ("o/r", "manifest.yaml", "digest", "2026-01-01T00:00:00+00:00")
+        writer.execute(insert, ("live-target", *metadata))
+        writer.commit()
+        writer.execute(insert, ("uncommitted-target", *metadata))
+        result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+        assert result.exit_code == 0 and "Saved local state backup" in result.output
+
+    with closing(sqlite3.connect(out)) as backup:
+        assert backup.execute("SELECT id FROM targets").fetchall() == [("live-target",)]
+        assert backup.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+    snapshot = out.read_bytes()
+    refused = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert refused.exit_code == 3 and "already exists" in refused.output
+    assert out.read_bytes() == snapshot
+    assert list(out.parent.iterdir()) == [out]
+
+
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+def test_state_backup_refuses_existing_sidecar(tmp_path: Path, suffix: str) -> None:
+    from sarasec.core.store import Store
+
+    Store().list_targets()
+    out = tmp_path / "backup.db"
+    sidecar = tmp_path / f"backup.db{suffix}"
+    sidecar.write_bytes(b"synthetic old SQLite bookkeeping")
+    result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert result.exit_code == 3 and "sidecar already exists" in result.output
+    assert not out.exists()
+    assert sidecar.read_bytes() == b"synthetic old SQLite bookkeeping"
+
+
+def test_state_backup_refuses_its_sources_journal_filename() -> None:
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.list_targets()
+    out = store.path.with_name(f"{store.path.name}-journal")
+    result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert result.exit_code == 3 and "reserved for a local SQLite sidecar" in result.output
+    assert not out.exists()
+
+
+def test_state_backup_leaves_no_destination_when_source_is_invalid(tmp_path: Path) -> None:
+    from sarasec.core.store import Store
+
+    store = Store()
+    store.home.mkdir(parents=True)
+    store.path.write_bytes(b"synthetic corrupt state")
+    out = tmp_path / "backup.db"
+    result = runner.invoke(app, ["state", "backup", "--out", str(out)])
+    assert result.exit_code == 3 and "Cannot back up local state" in result.output
+    assert not out.exists()
 
 
 def test_run_with_everything_disabled_is_incomplete(tmp_path: Path) -> None:

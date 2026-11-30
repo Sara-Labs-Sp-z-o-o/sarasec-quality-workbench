@@ -626,17 +626,31 @@ def test_clean_run_with_coverage_passes(tmp_path: Path, store: Store, repo: Path
     assert only(record).status is ModuleStatus.PASSED and record.status is RunStatus.PASSED
 
 
+@pytest.mark.parametrize(
+    ("stderr", "visible", "secret"),
+    [
+        (
+            "boom \x1b[31mred\x1b[0m token=sk-abcdefghijklmnopqrstuvwxyz\n",
+            "boom",
+            "sk-abcdefghijklmnopqrstuvwxyz",
+        ),
+        ("api_key=synthetic_tail_value " + "d" * 178, "d" * 20, "synthetic_tail_value"),
+        (
+            "d" * 8192 + " synthetic_large_stderr_value",
+            "stderr exceeded the diagnostic limit",
+            "synthetic_large_stderr_value",
+        ),
+    ],
+)
 def test_nonzero_exit_is_an_error_with_a_sanitized_excerpt(
-    tmp_path: Path, store: Store, repo: Path
+    tmp_path: Path, store: Store, repo: Path, stderr: str, visible: str, secret: str
 ) -> None:
-    script = emit(
-        extra=r"sys.stderr.write('boom \x1b[31mred\x1b[0m token=sk-abcdefghijklmnopqrstuvwxyz\n'); sys.exit(3)"
-    )
+    script = emit(extra=f"sys.stderr.write({stderr!r}); sys.exit(3)")
     module = only(run(manifest(), register(store, make_plugin(tmp_path / "pkg", script)), repo))
     assert module.status is ModuleStatus.ERROR
     reason = module.reason or ""
-    assert "status 3" in reason and "boom" in reason
-    assert "\x1b" not in reason and "sk-abcdefghijklmnopqrstuvwxyz" not in reason
+    assert "status 3" in reason and visible in reason
+    assert "\x1b" not in reason and secret not in reason
 
 
 def test_secrets_in_findings_are_redacted(tmp_path: Path, store: Store, repo: Path) -> None:

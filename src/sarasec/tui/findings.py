@@ -20,6 +20,7 @@ from sarasec.core.modules import Mode
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import BaselineRelation, Finding, ModuleResult, RunRecord, Severity
+from sarasec.findings.query import FindingQuery
 from sarasec.findings.normalizer import normalize_path
 from sarasec.findings.redaction import REDACTED, redact
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
@@ -807,7 +808,7 @@ class ResultsScreen(Screen[None]):
             with Vertical(id="findings-pane"):
                 yield Static(self.findings_label, id="findings-heading", markup=False)
                 search = Input(
-                    placeholder="Search findings · Enter applies · empty clears",
+                    placeholder="Search text or severity:high · Enter applies",
                     id="findings-search",
                 )
                 search.display = False
@@ -998,25 +999,11 @@ class ResultsScreen(Screen[None]):
             return
         event.stop()
         self.search_query = event.value.strip()
-        query = self.search_query.casefold()
+        query = FindingQuery.parse(self.search_query)
         self.matches = [
             (module, finding)
             for module, finding in self.all_findings
-            if not query
-            or query
-            in " ".join(
-                clean(value).casefold()
-                for value in (
-                    module,
-                    finding.rule_id,
-                    finding.path,
-                    finding.message,
-                    finding.engine,
-                    finding.severity.value,
-                    finding.baseline_relation.value,
-                    finding.verification_status.value,
-                )
-            )
+            if query.matches(module, finding, clean)
         ]
         self.page = 0
         event.input.display = False

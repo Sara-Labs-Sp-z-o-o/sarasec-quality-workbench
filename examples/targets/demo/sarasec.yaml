@@ -15,10 +15,10 @@ profiles:
   pre-commit: [quality.ruff, security.secrets]
 checks:
   security:
-    secrets: {mode: audit, engine: trufflehog}
-    dependencies: {mode: audit, engine: osv-scanner}
-    sast: {mode: gate, engine: semgrep}
-    dast: {mode: "off", engine: nuclei}
+    secrets: {mode: audit}
+    dependencies: {mode: audit}
+    sast: {mode: gate}
+    dast: {mode: "off"}
   quality:
     tests: {mode: audit, source: ci_artifacts}
     coverage: {mode: audit, source: ci_artifacts}

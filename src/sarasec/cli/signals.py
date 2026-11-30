@@ -122,26 +122,44 @@ def _get(host: str, path: str, token: str) -> bytes:
         conn.close()
 
 
+def _request_preview(host: str, path: str, key_env: str, scope: str) -> dict[str, str | int | None]:
+    return {
+        "kind": "posthog_request_preview",
+        "method": "GET",
+        "url": f"https://{host}{path}",
+        "credential_env": key_env,
+        "required_scope": scope,
+        "max_response_bytes": MAX_BYTES,
+        "fetch_blocked_reason": ci_network_restriction(),
+    }
+
+
 def fetch_posthog(
-    project_id: int, region: Region, lookback_hours: int, max_signals: int
+    project_id: int,
+    region: Region,
+    lookback_hours: int,
+    max_signals: int,
+    *,
+    preview: bool = False,
 ) -> dict[str, Any]:
-    """Fetch one bounded recent-emissions window, dropping all free text and extra fields."""
-    if restriction := ci_network_restriction():
+    """Preview or fetch one bounded recent-emissions window with sanitized metadata."""
+    if not preview and (restriction := ci_network_restriction()):
         raise FetchError(f"credentialed PostHog fetch is disabled: {restriction}")
     if not (1 <= project_id <= 2**31 and 1 <= lookback_hours <= 168 and 1 <= max_signals <= 200):
         raise FetchError("invalid PostHog project, lookback or signal limit")
-    token = os.environ.get("SARASEC_POSTHOG_API_KEY", "")
-    if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
-        raise FetchError(
-            "set SARASEC_POSTHOG_API_KEY to a project-restricted signal_scout:read key"
-        )
     end = datetime.now(UTC)
     start = end - timedelta(hours=lookback_hours)
-    path = f"/api/projects/{project_id}/signals/scout/runs/emissions/recent/"
     query = urlencode(
         {"date_from": start.isoformat(), "date_to": end.isoformat(), "limit": max_signals}
     )
-    raw = _get(HOSTS[region], path + "?" + query, token)
+    path = f"/api/projects/{project_id}/signals/scout/runs/emissions/recent/?{query}"
+    host, key_env, scope = HOSTS[region], "SARASEC_POSTHOG_API_KEY", "signal_scout:read"
+    if preview:
+        return _request_preview(host, path, key_env, scope)
+    token = os.environ.get(key_env, "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
+        raise FetchError(f"set {key_env} to a project-restricted {scope} key")
+    raw = _get(host, path, token)
     if len(raw) > MAX_BYTES:
         raise FetchError("PostHog response exceeds 1 MiB")
     try:
@@ -191,9 +209,10 @@ def fetch_posthog_errors(
     max_issues: int,
     *,
     self_hosted_origin: str | None = None,
+    preview: bool = False,
 ) -> dict[str, Any]:
-    """Fetch and sanitize the first bounded page of PostHog error tracking issues."""
-    if restriction := ci_network_restriction():
+    """Preview or fetch the first bounded page of sanitized PostHog issues."""
+    if not preview and (restriction := ci_network_restriction()):
         raise FetchError(f"credentialed PostHog fetch is disabled: {restriction}")
     if not (1 <= project_id <= 2**31 and 1 <= max_issues <= 200):
         raise FetchError("invalid PostHog project or issue limit")
@@ -216,11 +235,14 @@ def fetch_posthog_errors(
         assert region is not None
         host = HOSTS[region]
         key_env = "SARASEC_POSTHOG_ERROR_KEY"
-    token = os.environ.get(key_env, "")
-    if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
-        raise FetchError(f"set {key_env} to a project-restricted error_tracking:read key")
     query = urlencode({"limit": max_issues, "offset": 0})
     path = f"/api/projects/{project_id}/error_tracking/issues/?{query}"
+    scope = "error_tracking:read"
+    if preview:
+        return _request_preview(host, path, key_env, scope)
+    token = os.environ.get(key_env, "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token) is None:
+        raise FetchError(f"set {key_env} to a project-restricted {scope} key")
     raw = _get(host, path, token)
     if len(raw) > MAX_BYTES:
         raise FetchError("PostHog response exceeds 1 MiB")
@@ -274,6 +296,9 @@ def posthog(
     region: Annotated[Region, typer.Option(help="PostHog Cloud region; no custom hosts.")],
     lookback_hours: Annotated[int, typer.Option(min=1, max=168)] = 24,
     max_signals: Annotated[int, typer.Option(min=1, max=200)] = 100,
+    preview: Annotated[
+        bool, typer.Option("--preview", help="Show the GET request and required scope offline.")
+    ] = False,
 ) -> None:
     """Print a sanitized snapshot. Reads SARASEC_POSTHOG_API_KEY; requires signal_scout:read.
 
@@ -282,11 +307,11 @@ def posthog(
     In CI, a confirmed non-PR GitHub Actions event is required; unknown contexts are refused.
     """
     try:
-        snapshot = fetch_posthog(project_id, region, lookback_hours, max_signals)
+        result = fetch_posthog(project_id, region, lookback_hours, max_signals, preview=preview)
     except FetchError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(3) from None
-    typer.echo(json.dumps(snapshot, indent=2, sort_keys=True))
+    typer.echo(json.dumps(result, indent=2, sort_keys=True))
 
 
 @signals_app.command("posthog-errors")
@@ -297,13 +322,16 @@ def posthog_errors(
         str | None, typer.Option(help="HTTPS origin of a self-hosted PostHog instance.")
     ] = None,
     max_issues: Annotated[int, typer.Option(min=1, max=200)] = 100,
+    preview: Annotated[
+        bool, typer.Option("--preview", help="Show the GET request and required scope offline.")
+    ] = False,
 ) -> None:
     """Print one sanitized page of issues using a project-restricted error_tracking:read key."""
     try:
-        snapshot = fetch_posthog_errors(
-            project_id, region, max_issues, self_hosted_origin=self_hosted_origin
+        result = fetch_posthog_errors(
+            project_id, region, max_issues, self_hosted_origin=self_hosted_origin, preview=preview
         )
     except FetchError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(3) from None
-    typer.echo(json.dumps(snapshot, indent=2, sort_keys=True))
+    typer.echo(json.dumps(result, indent=2, sort_keys=True))

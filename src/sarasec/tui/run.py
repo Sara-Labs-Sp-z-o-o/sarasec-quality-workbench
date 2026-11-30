@@ -31,12 +31,12 @@ from sarasec.core.planner import Plan
 from sarasec.core.runner import ModuleProgress, compute_seal, execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
-from sarasec.findings.models import CheckoutProvenance, ModuleResult, RunRecord
+from sarasec.findings.models import CheckoutProvenance, ModuleResult, ModuleStatus, RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry
 from sarasec.policy.engine import evaluate
-from sarasec.tui.findings import ResultsScreen, render_modules, status_style
+from sarasec.tui.findings import HistoryScreen, ResultsScreen, render_modules, status_style
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.health import HealthConfirmationScreen, service_health_scope
 from sarasec.tui.inputs import PrintableInput
@@ -208,8 +208,10 @@ class RunScreen(Screen[None]):
         Binding("down", "setup_next", show=False, priority=True),
         Binding("up", "setup_previous", show=False, priority=True),
         Binding("f", "results", "Results", id="run-key-results"),
+        Binding("h", "history", "History"),
         Binding("l", "toggle_activity", "Activity", id="run-key-activity"),
         Binding("slash", "search_activity", "Search activity"),
+        Binding("y", "copy_activity", "Copy diagnostics"),
     ]
     CSS = """
     #run-layout { height: 1fr; padding: 0 1; }
@@ -247,6 +249,7 @@ class RunScreen(Screen[None]):
         self.recent_results: deque[ModuleResult] = deque(maxlen=5)
         self.activity: deque[Text] = deque(maxlen=200)
         self.activity_count = 0
+        self.last_activity_error: str | None = None
         self.showing_activity = False
         self.run_started_at = 0.0
         self.baselines: dict[str, RunRecord] = {}
@@ -635,12 +638,23 @@ class RunScreen(Screen[None]):
             line = f"{_display(module.key, 200)} · {module.status.value}"
             if module.duration_ms:
                 line += f" · {module.duration_ms / 1000:.1f}s"
+            if module.coverage is not None:
+                line += (
+                    f" · analyzed {module.coverage.analyzed} {_display(module.coverage.unit, 100)}"
+                )
             if module.note:
                 line += f" · {_display(module.note, 300)}"
-            self._log_activity(line, style=status_style(module.status.value))
+            self._log_activity(
+                line,
+                style=status_style(module.status.value),
+                error=module.status is ModuleStatus.ERROR,
+            )
         self._render_progress()
 
-    def _log_activity(self, message: str, *, style: str = "") -> None:
+    def _log_activity(self, message: str, *, style: str = "", error: bool = False) -> None:
+        message = _display(message)
+        if error:
+            self.last_activity_error = message
         elapsed = int(monotonic() - self.run_started_at)
         minutes, seconds = divmod(elapsed, 60)
         line = Text(f"+{minutes:02}:{seconds:02}  ", style="dim")
@@ -653,6 +667,9 @@ class RunScreen(Screen[None]):
     def _render_activity(self) -> None:
         text = Text("RUN ACTIVITY\n", style="bold cyan", overflow="fold")
         text.append("Check events and diagnostics for this run\n\n", style="dim")
+        if self.last_activity_error is not None:
+            text.append("LAST ERROR  ", style="bold red")
+            text.append(self.last_activity_error + "\n\n")
         omitted = self.activity_count - len(self.activity)
         if omitted:
             text.append(f"{omitted} earlier events omitted\n\n", style="dim")
@@ -683,6 +700,15 @@ class RunScreen(Screen[None]):
 
     def action_search_activity(self) -> None:
         self.query_one("#run-activity-filter", Input).focus()
+
+    def action_copy_activity(self) -> None:
+        lines = ["SaraSec run activity"]
+        omitted = self.activity_count - len(self.activity)
+        if omitted:
+            lines.append(f"{omitted} earlier events omitted")
+        lines.extend(line.plain for line in self.activity)
+        self.app.copy_to_clipboard("\n".join(lines))
+        self.notify("Sent retained activity to the terminal clipboard.")
 
     def on_run_finished(self, event: RunFinished) -> None:
         self._finish(event.record, event.error)
@@ -726,7 +752,7 @@ class RunScreen(Screen[None]):
         self._set_setup_disabled(True)
         if error is not None:
             self.refresh_bindings()
-            self._log_activity(f"Run failed: {safe_text(error)}", style="bold red")
+            self._log_activity(f"Run failed: {error}", style="bold red", error=True)
             self.query_one("#run-status", Static).update(f"Run failed: {safe_text(error)}")
             return
         assert record is not None
@@ -765,8 +791,16 @@ class RunScreen(Screen[None]):
             return self.running or self.finished
         if action == "search_activity":
             return self.showing_activity and focused_id != "run-activity-filter"
+        if action == "copy_activity":
+            return (
+                self.showing_activity
+                and bool(self.activity)
+                and focused_id != "run-activity-filter"
+            )
         if action == "results":
             return self.record is not None and not self.running
+        if action == "history":
+            return self.running or self.finished
         if action == "start_run":
             return self.ready and not self.running and not self.preparing and not self.finished
         return True
@@ -799,6 +833,10 @@ class RunScreen(Screen[None]):
     def action_results(self) -> None:
         if self.record is not None and not self.running:
             self.app.push_screen(ResultsScreen(self.record, store=self.store))
+
+    def action_history(self) -> None:
+        if self.running or self.finished:
+            self.app.push_screen(HistoryScreen(self.store, self.plan.target_id))
 
     def action_cancel_run(self) -> None:
         if self.running and not self.cancel_event.is_set():

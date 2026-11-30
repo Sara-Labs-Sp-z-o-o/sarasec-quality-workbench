@@ -11,8 +11,28 @@ Each check takes over an existing built-in module key through a registered alias
 | `org.sarasec.quality/typescript` | `quality.typescript` | Ingests `tsc --noEmit --pretty false --listFiles` output | Project source files in the listing |
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
 | `org.sarasec.quality/tests` | `quality.tests` | Ingests JUnit XML (pytest `--junitxml`, Vitest, Playwright and others) | Tests that actually ran |
-| `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines |
+| `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines and optional branch counts |
 | `org.sarasec.quality/performance_budget` | `quality.performance_budget` | Ingests Lighthouse JSON and pytest-benchmark JSON against declared budgets | Budgets judged |
+
+## Try the offline artifact demo
+
+From the SaraSec repository root, use the [checked-in synthetic target](../examples/targets/artifact-demo). It needs the workbench and its OS sandbox. On Linux, install bubblewrap and ensure user namespaces are available. Native Windows uses the [supported AppContainer path](WINDOWS_SCANS.md). The demo reads the bundled JUnit and coverage artifacts with network access denied.
+
+```bash
+uv sync --locked
+uv run --locked sarasec plugins bundle add
+uv run --locked sarasec plan --manifest examples/targets/artifact-demo/sarasec.yaml --profile fast --dry-run
+uv run --locked sarasec run --manifest examples/targets/artifact-demo/sarasec.yaml --repo examples/targets/artifact-demo --profile fast
+uv run --locked sarasec run --manifest examples/targets/artifact-demo/sarasec.yaml --repo examples/targets/artifact-demo --profile standard
+```
+
+Fast reads the JUnit report and shows one failing test. Standard also reads the LCOV report and shows 75% line coverage against an 80% floor and 50% branch coverage against a 75% floor. All three findings are recorded in audit mode, so the policy verdict passes when the checks complete. A missing report or unavailable sandbox produces an incomplete check.
+
+Copy the ID printed after `run` in the standard output and substitute it for `RUN_ID` to view the verdict and findings as Markdown:
+
+```bash
+uv run --locked sarasec export --run-id RUN_ID --format markdown
+```
 
 ## Install, upgrade and remove
 
@@ -289,7 +309,8 @@ plugin_checks:
 |---|---|---|
 | `paths` | `ruff`, `mypy` | Repository-relative paths to check. Empty uses the tool's own configuration. |
 | `reports` | `typescript`, `eslint`, `tests`, `coverage`, `performance_budget` | Repository-relative paths or globs (`*`, `?`, `**`). At most 16 patterns, 32 files, 8 MiB each. |
-| `min_line_percent` | `coverage` | Declared minimum total line coverage; `0` declares none. |
+| `min_line_percent` | `coverage` | Declared minimum total line coverage. Set to `0` to disable. |
+| `min_branch_percent` | `coverage` | Optional minimum total branch coverage from branch-enabled coverage.py JSON or LCOV. Set to `0` to disable. |
 | `critical_paths`, `min_critical_percent` | `coverage` | Globs that need their own minimum; a pattern with no data in the reports is a finding. |
 | `budgets`, `form_factor`, `min_samples` | `performance_budget` | Budgets (`metric <= number`), the Lighthouse form factor they apply to and the samples a metric needs before it is judged (1-100, default 3); see [Performance budgets](#performance-budgets). |
 | `base_url`, `environment`, `matrix`, `allow_unsafe_methods` | `authorization` | The isolated API (host must be in `network_tests.allowed_hosts`), the environment it belongs to (default `isolated_test`), the repository-relative matrix file and whether unsafe methods may be sent. |
@@ -323,7 +344,8 @@ The [plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11)
 
 - `tsc`, ESLint and the target's test commands are not run directly; only their reports are read. A report carries no proof of when or from which revision it was produced, so a stale report reads as current. Only the digest of what was read is recorded.
 - Paths in reports from another machine are mapped onto the checkout by stripping the checkout prefix or by the longest matching suffix that is a real file. A path that cannot be placed is not invented: coverage still counts it, and other findings point at the report instead.
-- Coverage is line coverage. Branch coverage and changed-line coverage are not evaluated. Findings are compared with a baseline by the policy, but coverage is not gated on its change. Coverage never shows that tests are meaningful.
+- With `min_branch_percent` above zero, use branch-enabled LCOV or generate each JSON report using [coverage.py branch measurement](https://coverage.readthedocs.io/en/latest/branch.html) and `coverage json`. Use reports from the same source revision and compatible coverage configurations. SaraSec uses coverage.py's static per-file branch totals and matches missing branch pairs against executions across the reports. This accounts for exits that coverage.py suppresses with `# pragma: no branch`. The check emits `coverage.branch-below-threshold` when coverage falls below the declared floor. Missing per-branch data, incompatible counts for the same file, Cobertura XML, or zero measurable branches makes the check incomplete. Line coverage continues to accept coverage.py JSON, Cobertura XML and LCOV. Changed-line coverage and changes in coverage percentages between revisions are outside the current policy.
+- For LCOV, use a combined tracefile with one source section per file. SaraSec counts its classic numeric-block `BRDA` records and requires matching `BRF` and `BRH` counts for sections with branches. Use `BRF:0` to describe a file with no branches. Branch flags and repeated source files require preprocessing before a branch floor can be evaluated. Separate coverage.py and LCOV reports may cover different files. [LCOV tracefile format](https://github.com/linux-test-project/lcov/blob/master/docs/man/geninfo.rst#tracefile-format)
 - Flaky detection recognizes duplicate results within one report and the retry markers some runners write. It cannot see retries a runner does not report.
 - The host does not enforce Ruff's or mypy's version constraints. Windows mypy uses its staged environment, so unresolved dependency types can make the check incomplete.
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.
@@ -457,6 +479,10 @@ This fixture makes no model calls, reads no source and charges nothing. Vulnerab
 
 `org.sarasec.security/posthog` takes over `signals.posthog`, stays **off by default**, and accepts only `off/advisory`. It reads a sanitized JSON snapshot offline through the ordinary plugin runner. It receives no API credentials or network grant and does not execute suggestions. Its `runtime_signal` findings are low-confidence, unverified observations with no code span or claimed revision correlation. A source API link in each finding supports triage in PostHog. Findings alone cannot fail a gate; invalid, missing, stale or capped snapshots remain visible as errors/incomplete (exit 2), under the existing runner policy.
 
+Add `--preview` to a `sarasec signals posthog` or `sarasec signals posthog-errors` command to check the destination, request parameters, credential environment variable and required read scope offline. The relative scout window is computed again at fetch time. Verify the key's project restriction and assigned scope in PostHog before fetching.
+
+In the TUI, open `signals.posthog` in Modules, set the project and destination, then press `Ctrl+R` for **Request preview**. Choose the signal source and result limit. Scout previews also accept a lookback window. Previewing uses the settings in the editor and leaves them in the draft.
+
 ### Fetch selected project metadata
 
 Provision a personal API key restricted to the selected project with **only `signal_scout:read`**, using PostHog's [key settings](https://posthog.com/docs/api/personal-api-keys) and [scope guidance](https://posthog.com/docs/api/scopes). The command does not inspect the key's full scope list: the operator must restrict it. Neither a write scope nor an inbox/replay/event scope is needed. Set `SARASEC_POSTHOG_API_KEY` through your shell or CI secret manager, then:
@@ -538,7 +564,7 @@ The generated fixture is explicitly synthetic, makes no network request and need
 
 `sarasec assist review --manifest <manifest> --repo <checkout>` validates a selected run JSON artifact and prints a preview without network access. Add **`--send`** to request advice from the selected provider and print a receipt. Cloud providers also require the current preview digest. The operator can redirect stdout to retain the receipt. Error diagnostics omit raw provider text and rejected configuration values.
 
-In the TUI, open `assist.llm_review` in Modules, press `Ctrl+R` for **Advice preview**, and enter the checkout with the selected report. The screen uses the repository manifest loaded when you opened Modules. It displays the same request preview as the CLI, including permission, limits and the estimated cloud reservation. **Include redacted review patch** matches `--include-diff`.
+In the TUI, open `assist.llm_review` in Modules, press `Ctrl+R` for **Request preview**, and enter the checkout with the selected report. The screen uses the repository manifest loaded when you opened Modules. It displays the same request preview as the CLI, including permission, limits and the estimated cloud reservation. **Include redacted review patch** matches `--include-diff`.
 
 By default the request contains only opaque handles, fixed host-owned diagnostic kinds and severity. The host maps exact Ruff `E501`, `F401` and `F821` IDs in `quality.ruff` to `line_length`, `unused_import` and `undefined_name`. Every other rule becomes `unspecified`. The preview shows the outgoing inputs. Report paths, spans, raw rule IDs, finding messages, evidence, project identity and fingerprints stay local. Local receipts retain source anchors for offline validation. The fixed system prompt treats repository and provider text as untrusted. Model output must be structured JSON with at most one short printable suggestion per known handle. Unknown handles, extra keys/actions, tool calls, partial generations, missing/invalid usage and oversized responses are errors. Recognized secrets and email addresses are redacted before a receipt reaches stdout.
 
@@ -633,6 +659,6 @@ uv run sarasec assist review --manifest "$work/sarasec.yaml" --repo "$work" --se
 uv run sarasec run --manifest "$work/sarasec.yaml" --repo "$work" --profile advice
 ```
 
-This fixture uses port 11435, synthetic model metadata/usage and fixed advice. It never loads a model, downloads weights, reads source or calls a cloud account. Ruff alone reads the disposable source file. The fixture's retention permission is deliberately enabled for demonstration. Expect one informational, unverified model suggestion and advisory exit 0. Scanner execution still requires a supported OS sandbox. Cloud providers and source/diff context are separate follow-up work.
+This fixture uses port 11435, synthetic model metadata/usage and fixed advice. It never loads a model, downloads weights, reads source or calls a cloud account. Ruff alone reads the disposable source file. The fixture's retention permission is deliberately enabled for demonstration. Expect one informational, unverified model suggestion and advisory exit 0. Scanner execution still requires a supported OS sandbox. See the [OpenAI](#openai-provider-boundary), [Anthropic](#anthropic-provider-boundary) and [Gemini](#gemini-provider-boundary) sections for cloud review. The [optional review patch](#optional-review-patch) section explains how to preview approved code context.
 
 ![Actual TUI detail of explicitly synthetic local model advice](assets/screenshots/09-local-advice.png)
