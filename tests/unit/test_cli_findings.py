@@ -79,3 +79,37 @@ def test_empty_filtered_report_is_distinct_from_a_missing_report() -> None:
     result = runner.invoke(app, ["findings", "list", "--target", "missing"])
     assert result.exit_code == 3, result.output
     assert "no stored report for target 'missing'" in result.output
+
+
+def test_search_composes_with_new_only_and_matches_verification_exactly() -> None:
+    Store().save_run(
+        record(
+            module(
+                findings=(
+                    finding("wanted", relation=BaselineRelation.NEW, rule="WANTED"),
+                    finding(
+                        "unknown",
+                        relation=BaselineRelation.NEW,
+                        rule="UNKNOWN",
+                        verification=VerificationStatus.UNVERIFIED,
+                    ),
+                    finding("existing", relation=BaselineRelation.EXISTING, rule="EXISTING"),
+                ),
+            ),
+        ),
+    )
+    result = runner.invoke(
+        app,
+        [
+            "findings",
+            "list",
+            "--run-id",
+            "r1",
+            "--new-only",
+            "--search",
+            "verification:verified src/",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "WANTED" in result.output
+    assert "UNKNOWN" not in result.output and "EXISTING" not in result.output
