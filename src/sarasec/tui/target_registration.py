@@ -76,7 +76,7 @@ class TargetRegistrationScreen(Screen[str | None]):
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
         if not self.busy:
-            self.focus_next()
+            self.set_focus(self.query_one("#register-target", Button))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if not self.busy and event.button.id == "register-target":
@@ -123,7 +123,7 @@ class TargetRegistrationScreen(Screen[str | None]):
         value = field.value
         if not value.strip():
             status.update(Text("Enter a manifest path.", style="yellow"))
-            field.focus()
+            self.set_focus(field)
             self.refresh_bindings()
             return
         self.busy = field.disabled = button.disabled = True
@@ -143,7 +143,7 @@ class TargetRegistrationScreen(Screen[str | None]):
             self.has_errors = True
             self.busy = field.disabled = button.disabled = False
             if not self.quit_requested:
-                field.focus()
+                self.set_focus(field)
                 self.refresh_bindings()
         else:
             self.busy = False

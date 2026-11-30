@@ -728,6 +728,7 @@ async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path
         screen = app.screen
         assert isinstance(screen, TargetRegistrationScreen)
         field = screen.query_one(Input)
+        submit = screen.query_one(Button)
         status = screen.query_one("#registration-status", Static)
         errors = screen.query_one("#registration-errors", Static)
         field.value = str(invalid)
@@ -736,12 +737,19 @@ async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path
         assert "YAML mapping" in str(errors.content)
         assert "Registration failed" in str(status.content)
         assert screen.region.contains_region(status.region) and status.region.area
-        assert field.has_focus
+        async with asyncio.timeout(5):
+            while not field.has_focus:
+                await pilot.pause(0.02)
         assert screen.region.contains_region(field.region) and field.region.area
         field.value = str(duplicate)
-        await pilot.press("enter", "enter")
-        await app.workers.wait_for_complete()
-        assert "already registered" in str(errors.content)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not submit.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while "already registered" not in str(errors.content):
+                await pilot.pause(0.02)
         assert app.screen_stack[-1] is screen
         await pilot.press("escape")
     assert store.get_target("demo-app") == original
