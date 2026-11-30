@@ -807,7 +807,7 @@ class ResultsScreen(Screen[None]):
             with Vertical(id="findings-pane"):
                 yield Static(self.findings_label, id="findings-heading", markup=False)
                 yield Input(
-                    placeholder="Search findings · Enter applies · empty clears",
+                    placeholder="Search text or severity:high · Enter applies",
                     id="findings-search",
                 )
                 yield Static("", id="findings-columns", markup=False)

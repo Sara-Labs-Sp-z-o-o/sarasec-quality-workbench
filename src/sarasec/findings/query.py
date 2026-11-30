@@ -13,7 +13,6 @@ _FIELDS: dict[str, Callable[[str, Finding], str]] = {
     "module": lambda module, _finding: module,
     "baseline": lambda _module, finding: finding.baseline_relation.value,
     "verification": lambda _module, finding: finding.verification_status.value,
-    "status": lambda _module, finding: finding.status,
 }
 
 
@@ -29,6 +28,9 @@ class FindingQuery:
         filters: list[tuple[str, str]] = []
         while remaining:
             token, *tail = remaining.split(maxsplit=1)
+            if token == "--" and tail:
+                remaining = tail[0]
+                break
             field, separator, value = token.casefold().partition(":")
             if field not in _FIELDS or not separator or not value:
                 break

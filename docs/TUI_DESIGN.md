@@ -34,6 +34,8 @@ Check the main path at about 100 × 28 and again at 80 × 12. Check views with d
 
 Current examples are Plan for responsive check tables, Results for separating details from the findings list, Export for keyboard focus and preview, and Help for grouped shortcuts. See the [frontend specification](../specifications/external/frontend.md) and [screenshot protocol](SCREENSHOTS.md).
 
-### Exact findings filters
+## Exact findings filters
 
-In Results and Advisory Results, press `/` and start the query with any combination of `severity:`, `confidence:`, `module:`, `baseline:`, `verification:`, or `status:` followed by a value without spaces. Matching is case-insensitive, and every filter must match. Add free text after the filters to search the remaining rows. For example, `severity:high verification:verified src/` filters to high-severity, verified findings and searches them for `src/`.
+In Results and Advisory Results, press `/` and start the query with any combination of `severity:`, `confidence:`, `module:`, `baseline:`, or `verification:` followed by a value without spaces. Matching is case-insensitive, and every filter must match. Add free text after the filters to search the remaining rows. For example, `severity:high verification:verified src/` filters to high-severity, verified findings and searches them for `src/`.
+
+Use `--` before literal text that starts with a filter-like token. For example, `-- module:foo` searches for the literal text `module:foo`.
