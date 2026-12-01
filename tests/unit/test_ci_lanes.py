@@ -46,6 +46,28 @@ def test_tui_static_preserves_the_docs_diff_check() -> None:
     assert tui[0]["with"]["fetch-depth"] == 2
 
 
+def test_readme_screenshot_gallery_is_complete() -> None:
+    assert not LANES["screenshot_errors"](REPO)
+
+
+def test_screenshot_check_catches_a_missing_link_and_invalid_file(tmp_path: Path) -> None:
+    gallery = tmp_path / LANES["GALLERY"]
+    gallery.mkdir(parents=True)
+    names = sorted(LANES["CORE_SCREENSHOTS"])
+    for name in names:
+        (gallery / name).write_bytes(LANES["PNG_HEADER"])
+    (gallery / names[-1]).write_text("not an image", encoding="utf-8")
+    (tmp_path / "README.md").write_text(
+        "\n".join(f"![Demo](docs/assets/screenshots/{name})" for name in names[:-1])
+        + "\n![Broken](docs/assets/screenshots/missing.png)",
+        encoding="utf-8",
+    )
+    errors = LANES["screenshot_errors"](tmp_path)
+    assert any("missing an image reference" in error and names[-1] in error for error in errors)
+    assert any("Invalid PNG" in error and names[-1] in error for error in errors)
+    assert any("Missing regular screenshot" in error and "missing.png" in error for error in errors)
+
+
 @pytest.fixture
 def merge_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest

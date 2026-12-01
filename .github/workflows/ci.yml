@@ -45,6 +45,10 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ env.CI_PYTHON_VERSION }}
+      - &check-screenshots
+        name: Verify the README screenshot gallery
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/ci_lanes.py screenshots
       - name: Install bubblewrap (Linux sandbox)
         if: runner.os == 'Linux'
         run: |
@@ -213,6 +217,7 @@ jobs:
       - &check-docs
         name: Check the PR diff and packaging README
         run: python3 .github/scripts/ci_lanes.py docs
+      - *check-screenshots
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
@@ -260,6 +265,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - *check-docs
+      - *check-screenshots
 
   required:
     name: required

@@ -21,6 +21,18 @@ TUI_PATHS = {
 DOC_PATHS = {"CONTRIBUTING.md", "specifications/external/frontend.md"}
 REGULAR_MODES = {"100644", "100755"}
 RAW_CHANGE = re.compile(r":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([ADMT])")
+GALLERY = Path("docs/assets/screenshots")
+CORE_SCREENSHOTS = {
+    "01-targets.png",
+    "02-modules.png",
+    "03-run.png",
+    "04-findings.png",
+    "05-finding-detail.png",
+}
+SCREENSHOT_LINK = re.compile(r"!\[[^\]\n]*\]\(\s*<?(docs/assets/screenshots/[^>\s)]+)")
+PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+
 LANE_JOBS = {
     "full": {
         "checks-linux-312",
@@ -143,6 +155,38 @@ def check_docs(event: Path, commit: str) -> int:
     ).returncode
 
 
+def screenshot_errors(root: Path) -> list[str]:
+    readme = root / "README.md"
+    try:
+        if readme.is_symlink() or not readme.is_file():
+            raise ValueError("expected a regular README.md")
+        text = readme.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ["The screenshot gallery requires a readable README.md"]
+    linked = {Path(path) for path in SCREENSHOT_LINK.findall(text)}
+    expected = {GALLERY / name for name in CORE_SCREENSHOTS}
+    errors = [
+        f"README is missing an image reference for {path.as_posix()}"
+        for path in sorted(expected - linked)
+    ]
+    if any((root / parent).is_symlink() for parent in (GALLERY, *GALLERY.parents)):
+        return [*errors, "Screenshot directory must be inside the checkout"]
+    for path in sorted(expected | linked):
+        file = root / path
+        if path.parent != GALLERY or path.suffix not in {".png", ".svg"}:
+            errors.append(f"Invalid screenshot reference: {path.as_posix()}")
+            continue
+        if file.is_symlink() or not file.is_file():
+            errors.append(f"Missing regular screenshot file: {path.as_posix()}")
+            continue
+        if path.suffix == ".png":
+            with file.open("rb") as source:
+                header = source.read(len(PNG_HEADER))
+            if header != PNG_HEADER:
+                errors.append(f"Invalid PNG screenshot: {path.as_posix()}")
+    return errors
+
+
 def main() -> int:
     match sys.argv[1:]:
         case ["classify"]:
@@ -155,13 +199,18 @@ def main() -> int:
             return 0
         case ["docs"]:
             return check_docs(Path(os.environ["GITHUB_EVENT_PATH"]), os.environ["GITHUB_SHA"])
+        case ["screenshots"]:
+            errors = screenshot_errors(Path.cwd())
+            for error in errors:
+                print(error, file=sys.stderr)
+            return int(bool(errors))
         case ["required"]:
             errors = verify_required(json.loads(os.environ["CI_NEEDS"]), os.environ["CI_LANE"])
             for error in errors:
                 print(error, file=sys.stderr)
             return int(bool(errors))
         case _:
-            sys.exit("Usage: ci_lanes.py {classify|docs|required}")
+            sys.exit("Usage: ci_lanes.py {classify|docs|screenshots|required}")
 
 
 if __name__ == "__main__":
