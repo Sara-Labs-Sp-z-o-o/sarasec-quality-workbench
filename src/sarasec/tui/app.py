@@ -449,7 +449,10 @@ class WorkbenchApp(App[None]):
     async def action_quit(self) -> None:
         for screen in reversed(self.screen_stack):
             if (
-                isinstance(screen, (ExportScreen, TargetRegistrationScreen, TriageScreen))
+                isinstance(
+                    screen,
+                    (ExportScreen, SourcePreviewScreen, TargetRegistrationScreen, TriageScreen),
+                )
                 and screen.defer_quit()
             ):
                 return

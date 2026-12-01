@@ -1865,10 +1865,13 @@ async def test_finding_location_opens_committed_source_on_explicit_read(
     from sarasec.tui.source_preview import SourcePreviewScreen
 
     reads: list[tuple[Path, str, str, int]] = []
+    release = threading.Event()
     read = source_preview.read_source_excerpt
 
     def track(root: Path, revision: str, relative: str, line: int) -> tuple[str, int, int]:
         reads.append((root, revision, relative, line))
+        if not release.wait(5):
+            raise AssertionError("test did not release the source read")
         return read(root, revision, relative, line)
 
     monkeypatch.setattr(source_preview, "read_source_excerpt", track)
@@ -1932,6 +1935,12 @@ async def test_finding_location_opens_committed_source_on_explicit_read(
         await until(pilot, lambda: button.has_focus, "explicit read button focus")
         assert not rendered.content and not reads
         await pilot.press("enter")
+        try:
+            await until(pilot, lambda: bool(reads), "an active source read")
+            await pilot.press("escape")
+            assert screen.is_active
+        finally:
+            release.set()
         await until(pilot, lambda: isinstance(rendered.content, Syntax), "committed source excerpt")
         excerpt = rendered.content
         assert isinstance(excerpt, Syntax)

@@ -6,8 +6,8 @@ import asyncio
 import os
 import re
 import subprocess
-from threading import Timer
 from pathlib import Path
+from threading import Timer
 
 from rich.syntax import Syntax
 from rich.text import Text
@@ -198,6 +198,7 @@ class SourcePreviewScreen(Screen[None]):
         self.revision = revision
         self.line = line
         self.reading = False
+        self.quit_requested = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -219,6 +220,8 @@ class SourcePreviewScreen(Screen[None]):
         yield ShortcutFooter(include_app_navigation=False, include_palette=True)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "back":
+            return not self.reading
         if action in {"next_field", "previous_field"}:
             return self.focused is not None and self.focused.id in {
                 "source-checkout",
@@ -246,6 +249,7 @@ class SourcePreviewScreen(Screen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "read-committed-file" and not self.reading:
             self.reading = True
+            self.refresh_bindings()
             self._read()
 
     @work(exclusive=True)
@@ -254,13 +258,11 @@ class SourcePreviewScreen(Screen[None]):
         status = self.query_one("#source-status", Static)
         excerpt = self.query_one("#source-excerpt", Static)
         excerpt.update("")
-        if not field.value.strip():
-            status.update(Text("Enter a checkout root.", style="yellow"))
-            self.reading = False
-            self.set_focus(field)
-            return
         status.update("Reading the committed file…")
         try:
+            if not field.value.strip():
+                self.set_focus(field)
+                raise ValueError("Enter a checkout root.")
             source, first, last = await asyncio.to_thread(
                 read_source_excerpt, Path(field.value), self.revision, self.path, self.line
             )
@@ -281,6 +283,18 @@ class SourcePreviewScreen(Screen[None]):
             status.scroll_visible(animate=False)
         finally:
             self.reading = False
+            if self.quit_requested:
+                self.app.call_later(self.app.exit)
+            else:
+                self.refresh_bindings()
+
+    def defer_quit(self) -> bool:
+        if not self.reading:
+            return False
+        self.quit_requested = True
+        self.query_one("#source-status", Static).update("Finishing source read before quitting…")
+        return True
 
     def action_back(self) -> None:
-        self.app.pop_screen()
+        if not self.reading:
+            self.app.pop_screen()
