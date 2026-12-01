@@ -1379,17 +1379,16 @@ def test_single_check_retry_marks_omitted_checks_incomplete() -> None:
 async def test_retry_opens_setup_and_persists_a_separate_partial_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from policy_support import module, record
     from textual.widgets import Input, Static
 
     from sarasec.core.adapter import AdapterContext, AdapterResult
     from sarasec.core.planner import PlanStatus
-    from sarasec.findings.models import Coverage, ModuleStatus
+    from sarasec.findings.models import Coverage
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.run import RetryCheckScreen, RunScreen
 
-    class SuccessfulAdapter:
+    class FixtureAdapter:
         capability_version = "1"
         advisory = False
 
@@ -1398,36 +1397,46 @@ async def test_retry_opens_setup_and_persists_a_separate_partial_report(
 
         def run(self, ctx: AdapterContext) -> AdapterResult:
             executed.append(ctx.entry.key)
+            if executed.count(ctx.entry.key) == 1:
+                return AdapterResult(errors=("Synthetic scanner failure",))
             return AdapterResult(coverage=Coverage(analyzed=1))
 
     loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
     plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
-    target = loaded.manifest.target
-    sample = record(
-        module("quality.ruff", status=ModuleStatus.ERROR),
-        module("quality.mypy", status=ModuleStatus.ERROR),
-        target=target.id,
-        repository=target.repository,
-        status=RunStatus.INCOMPLETE,
-    )
     executed: list[str] = []
     monkeypatch.setattr(
         "sarasec.tui.run.default_adapters",
-        lambda: {key: SuccessfulAdapter(key) for key in ("quality.ruff", "quality.mypy")},
+        lambda: {key: FixtureAdapter(key) for key in ("quality.ruff", "quality.mypy")},
     )
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     store = Store(tmp_path / "state")
-    store.save_run(sample)
     app = WorkbenchApp(RegistryTargetSource(store))
-    async with app.run_test(size=(80, 16)) as pilot:
-        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store, checkout=checkout)
+    async with app.run_test(size=(80, 12)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store)
         await app.push_screen(screen)
         await _until(pilot, lambda: screen.ready, "run setup")
-        screen._finish(sample, None)
+        assert "t" not in screen.active_bindings
+        screen.query_one("#run-repo", Input).value = str(checkout)
+        await pilot.press("ctrl+enter")
+        await _until(pilot, lambda: screen.record is not None, "original failed report")
+        original = screen.record
+        assert original is not None and original.context == "local"
+        assert original.module_status["quality.ruff"] == "error"
+        assert original.module_status["quality.mypy"] == "error"
+
         await pilot.press("t")
         await _until(pilot, lambda: isinstance(app.screen, RetryCheckScreen), "retry chooser")
-        await pilot.press("enter")
+        chooser = app.screen
+        assert isinstance(chooser, RetryCheckScreen)
+        assert chooser.keys == ("quality.ruff", "quality.mypy")
+        await pilot.press("escape")
+        await _until(pilot, lambda: app.screen is screen, "return to completed run")
+        assert executed == ["quality.ruff", "quality.mypy"]
+
+        await pilot.press("t")
+        await _until(pilot, lambda: isinstance(app.screen, RetryCheckScreen), "reopened chooser")
+        await pilot.press("down", "enter")
         await _until(
             pilot,
             lambda: isinstance(app.screen, RunScreen) and app.screen is not screen,
@@ -1437,19 +1446,41 @@ async def test_retry_opens_setup_and_persists_a_separate_partial_report(
         assert isinstance(scoped, RunScreen)
         await _until(pilot, lambda: scoped.ready, "scoped checkout")
         assert "Other planned checks remain incomplete" in str(
-            scoped.query_one(".section-help", Static).content
+            scoped.query_one("#run-retry-scope", Static).content
         )
         assert scoped.query_one("#run-repo", Input).value == str(checkout)
-        assert not executed
+        assert executed == ["quality.ruff", "quality.mypy"]
         planned = [entry.key for entry in scoped.plan.entries if entry.status is PlanStatus.PLANNED]
-        assert planned == ["quality.ruff"]
+        assert planned == ["quality.mypy"]
+
         await pilot.press("ctrl+enter")
         await _until(pilot, lambda: scoped.record is not None, "saved scoped report")
         result = scoped.record
         assert result is not None
         assert result.status is RunStatus.INCOMPLETE
-        assert result.module_status["quality.ruff"] == "passed"
-        assert result.module_status["quality.mypy"] == "incomplete"
+        assert result.module_status["quality.ruff"] == "incomplete"
+        assert result.module_status["quality.mypy"] == "passed"
         assert store.get_run(result.run_id) == result
-        assert store.get_run(sample.run_id) == sample
-    assert executed == ["quality.ruff"]
+        assert store.get_run(original.run_id) == original
+    assert executed == ["quality.ruff", "quality.mypy", "quality.mypy"]
+
+
+
+def test_retry_refuses_a_plugin_removed_after_the_original_plan(tmp_path: Path) -> None:
+    from sarasec.plugins.package import package_digest
+    from sarasec.plugins.registry import load_registry, register_package, unregister
+    from sarasec.tui.run import _retry_plan, _retry_registry
+
+    store = Store(tmp_path / "state")
+    package = Path("src/sarasec/bundle/quality").resolve()
+    register_package(store, package, package_digest(package))
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    registry = load_registry(store)
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL, registry)
+    scoped = _retry_plan(plan, "quality.ruff")
+    registered = _retry_registry(scoped, "quality.ruff", store).check("quality.ruff")
+    assert registered is not None
+    assert unregister(store, registered.plugin.plugin_id)
+    assert package.is_dir()
+    with pytest.raises(ValueError, match="registration changed"):
+        _retry_registry(scoped, "quality.ruff", store)

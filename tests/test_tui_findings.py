@@ -613,6 +613,16 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
     store.save_run(run)
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.press("down", "enter", "h", "enter", "enter", "w")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, WaiverProposalScreen)
+                and bool(app.screen.query("#waiver-save"))
+                and (focused := app.screen.focused) is not None
+                and focused.id == "waiver-reason"
+            ),
+            "the waiver form to mount and receive focus",
+        )
         assert isinstance(app.screen, WaiverProposalScreen)
         screen = app.screen
         save = screen.query_one("#waiver-save", Button)

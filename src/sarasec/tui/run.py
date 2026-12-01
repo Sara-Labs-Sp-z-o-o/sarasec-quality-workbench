@@ -36,7 +36,7 @@ from sarasec.core.text import safe_text
 from sarasec.findings.models import CheckoutProvenance, ModuleResult, ModuleStatus, RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
-from sarasec.plugins.registry import PluginRegistry
+from sarasec.plugins.registry import PluginRegistry, load_registry
 from sarasec.policy.engine import evaluate
 from sarasec.tui.findings import HistoryScreen, ResultsScreen, render_modules, status_style
 from sarasec.tui.footer import ShortcutFooter
@@ -184,6 +184,32 @@ def _retry_plan(plan: Plan, key: str) -> Plan:
     return replace(plan, entries=entries)
 
 
+def _retry_registry(plan: Plan, key: str, store: Store) -> PluginRegistry:
+    planned = [entry for entry in plan.entries if entry.status is PlanStatus.PLANNED]
+    if (
+        plan.context is not Context.LOCAL
+        or len(planned) != 1
+        or planned[0].key != key
+        or not _retryable(planned[0])
+    ):
+        raise ValueError("The retry plan must contain exactly one planned offline check.")
+    pinned = planned[0].plugin
+    registry = load_registry(store)
+    registered = registry.check(key)
+    if pinned is None:
+        if registered is not None:
+            raise ValueError("Check registration changed. Open a new plan.")
+    elif (
+        registered is None
+        or not registered.available
+        or registered.check_id != pinned.check_id
+        or registered.plugin.digest != pinned.package_digest
+        or registered.check.permissions.network
+    ):
+        raise ValueError("Check registration changed. Open a new plan.")
+    return registry
+
+
 class RetryCheckScreen(ModalScreen[str | None]):
     AUTO_FOCUS = "#retry-checks"
     BINDINGS = [Binding("escape", "dismiss", "Back")]
@@ -207,6 +233,7 @@ class RetryCheckScreen(ModalScreen[str | None]):
                 *(Option(Text(_display(key), overflow="fold"), id=key) for key in self.keys),
                 id="retry-checks",
             )
+        yield ShortcutFooter(include_app_navigation=False)
 
     def on_mount(self) -> None:
         self.query_one(OptionList).highlighted = 0
@@ -346,6 +373,7 @@ class RunScreen(Screen[None]):
                         yield Static(
                             f"Check: {_display(self.retry_key)}. Uses the previous run's plan. "
                             "Other planned checks remain incomplete. Start saves a new report.",
+                            id="run-retry-scope",
                             classes="section-help",
                             markup=False,
                         )
@@ -686,10 +714,15 @@ class RunScreen(Screen[None]):
         confirmed_health_plan: str | None = None,
     ) -> None:
         try:
+            registry = (
+                _retry_registry(self.plan, self.retry_key, self.store)
+                if self.retry_key is not None
+                else self.registry
+            )
             record = run_local_plan(
                 self.plan,
                 self.manifest,
-                self.registry,
+                registry,
                 self.store,
                 repo,
                 self.cancel_event,
