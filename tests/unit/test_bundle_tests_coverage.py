@@ -546,6 +546,68 @@ def test_malformed_branch_pairs_are_rejected_when_requested(bad_arc: list[int], 
     assert coverage_check.parse_report(report, str(repo)).lines
 
 
+def test_changed_line_floor_uses_the_scope_intersection(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    put(
+        repo,
+        "reports/changed.json",
+        json.dumps({"schema_version": 1, "files": {"src/a.py": [[3, 10**12]]}}),
+    )
+    settings = reports(
+        "reports/coverage.json", changed_scope="reports/changed.json", min_changed_line_percent=75
+    )
+    record = run_key(tmp_path, repo, "quality.coverage", settings)
+    result = module_of(record)
+    assert result.status is ModuleStatus.FINDINGS
+    assert [issue.rule_id for issue in result.findings] == ["coverage.changed-line-below-threshold"]
+    assert result.coverage and "changed-line coverage 50.0% (1/2)" in (result.coverage.detail or "")
+    assert record.scanner_versions["changed-line-scope"].startswith("sha256:")
+
+
+def test_missing_changed_paths_preserve_other_findings(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    put(
+        repo,
+        "reports/changed.json",
+        json.dumps({"schema_version": 1, "files": {"src/missing.py": [[1, 1]]}}),
+    )
+    settings = reports(
+        "reports/coverage.json",
+        changed_scope="reports/changed.json",
+        min_changed_line_percent=75,
+        min_line_percent=100,
+    )
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "src/missing.py" in (result.reason or "")
+    assert [issue.rule_id for issue in result.findings] == ["coverage.below-threshold"]
+
+
+def test_empty_scope_identifies_no_measured_changes(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    put(repo, "reports/changed.json", '{"schema_version":1,"files":{}}')
+    settings = reports(
+        "reports/coverage.json", changed_scope="reports/changed.json", min_changed_line_percent=75
+    )
+    result = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    assert result.status is ModuleStatus.PASSED
+    assert result.coverage and "no measured head lines changed" in (result.coverage.detail or "")
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        '{"schema_version":true,"files":{}}',
+        '{"schema_version":1,"files":{"src/a.py":[[1,2],[2,4]]}}',
+        '{"schema_version":1,"files":{"../a.py":[[1,2]]}}',
+        '{"schema_version":1,"files":{"src/a.py":[],"src/a.py":[[1,2]]}}',
+    ],
+)
+def test_invalid_changed_line_scope_is_refused(scope: str) -> None:
+    with pytest.raises(CheckError):
+        coverage_check._read_changed_scope(art(scope, "scope.json"))
+
+
 def test_critical_path_meeting_its_minimum_passes(tmp_path: Path, repo: Path) -> None:
     put(repo, "reports/coverage.json", COVERAGE_JSON)
     settings = reports(

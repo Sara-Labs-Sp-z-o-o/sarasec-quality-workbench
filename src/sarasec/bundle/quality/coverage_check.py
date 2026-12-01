@@ -8,16 +8,18 @@ covered when any report covers it. Branch thresholds additionally use per-branch
 from coverage.py JSON or LCOV.
 
 Coverage shows which lines ran, not that the tests are meaningful, so a threshold is only a
-declared floor. Changed-line coverage needs a baseline comparison and is not evaluated here.
+declared floor. Changed-line coverage uses a separately supplied head-line scope.
 Paths that cannot be mapped to this checkout still count toward the totals, as they were
 measured, but cannot match a critical-path pattern.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Any
 
@@ -301,12 +303,104 @@ def percent(covered: int, total: int) -> str:
     return f"{tenths // 10}.{tenths % 10}%"
 
 
+def _scope_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in values:
+            raise ValueError("duplicate scope key")
+        values[key] = value
+    return values
+
+
+def _read_changed_scope(artifact: Artifact) -> dict[str, list[tuple[int, int]]]:
+    try:
+        data = json.loads(artifact.data.decode("utf-8"), object_pairs_hook=_scope_object)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise CheckError(f"{artifact.path} is not valid changed-line scope JSON") from exc
+    if (
+        not isinstance(data, dict)
+        or _int(data.get("schema_version")) != 1
+        or not isinstance(files := data.get("files"), dict)
+    ):
+        raise CheckError(f"{artifact.path} is not a version 1 changed-line scope")
+    scope: dict[str, list[tuple[int, int]]] = {}
+    for path, ranges in files.items():
+        if _bundle.safe_relative(path).removeprefix("./") != path:
+            raise CheckError(f"{artifact.path} contains a noncanonical scope path")
+        if not isinstance(ranges, list) or not ranges:
+            raise CheckError(f"{artifact.path} contains missing or invalid line ranges")
+        spans: list[tuple[int, int]] = []
+        previous_end = 0
+        for pair in ranges:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise CheckError(f"{artifact.path} contains an invalid line range")
+            start, end = _int(pair[0]), _int(pair[1])
+            if start is None or end is None or not previous_end < start <= end:
+                raise CheckError(f"{artifact.path} contains overlapping or invalid line ranges")
+            spans.append((start, end))
+            previous_end = end
+        scope[path] = spans
+    return scope
+
+
+def _changed_counts(merged: Lines, scope: dict[str, list[tuple[int, int]]]) -> tuple[int, int]:
+    total = hit = 0
+    for path, ranges in scope.items():
+        lines = merged[path]
+        numbers = sorted(lines)
+        for start, end in ranges:
+            lower = bisect_left(numbers, start)
+            upper = bisect_right(numbers, end, lower)
+            total += upper - lower
+            hit += sum(lines[number] for number in numbers[lower:upper])
+    return hit, total
+
+
+def _changed_coverage(
+    config: dict[str, Any],
+    merged: Lines,
+    floor: int,
+    findings: list[dict[str, Any]],
+    versions: dict[str, str],
+) -> tuple[str, str]:
+    path = config.get("changed_scope", "")
+    if not isinstance(path, str) or any(c in path for c in "*?["):
+        raise CheckError("setting changed_scope must be one literal artifact path")
+    if not path:
+        return "", "min_changed_line_percent requires a changed_scope artifact"
+    artifacts = _bundle.find_artifacts([path])
+    if not artifacts.found:
+        return "", _bundle.unreadable(artifacts.missing, "changed-line scope")
+    (artifact,) = artifacts.found
+    scope = _read_changed_scope(artifact)
+    versions["changed-line-scope"] = artifacts.fingerprint()
+    missing = sorted(scope.keys() - merged.keys())
+    if missing:
+        return "", f"changed paths missing from coverage reports: {', '.join(missing)}"
+    covered, total = _changed_counts(merged, scope)
+    if not total:
+        return "no measured head lines changed", ""
+    percentage = percent(covered, total)
+    if covered * 100 < floor * total:
+        findings.append(
+            _bundle.finding(
+                "coverage.changed-line-below-threshold",
+                "medium",
+                artifact.path,
+                f"changed-line coverage {percentage} is below the declared minimum "
+                f"{floor}% ({covered} of {total} changed lines)",
+            )
+        )
+    return f"changed-line coverage {percentage} ({covered}/{total})", ""
+
+
 def run(config: dict[str, Any]) -> Result:
     patterns = _bundle.option_paths(config, "reports")
     if not patterns:
         return Result(unit="lines", detail=HINT)
     minimum = _percent_setting(config, "min_line_percent")
     branch_minimum = _percent_setting(config, "min_branch_percent")
+    changed_minimum = _percent_setting(config, "min_changed_line_percent")
     critical_minimum = _percent_setting(config, "min_critical_percent")
     critical = _bundle.option_paths(config, "critical_paths")
     root = os.getcwd()
@@ -402,16 +496,21 @@ def run(config: dict[str, Any]) -> Result:
                         f"{branch_minimum}% ({branch_covered} of {branch_total} branches)",
                     )
                 )
+    changed_detail, changed_gap = "changed lines not evaluated", ""
+    if changed_minimum and not artifacts.missing:
+        changed_detail, changed_gap = _changed_coverage(
+            config, merged, changed_minimum, findings, versions
+        )
     if artifacts.missing:
         detail, analyzed = _bundle.unreadable(artifacts.missing, "coverage"), 0
     elif not total:
         detail, analyzed = "the reports contain no measurable lines", 0
-    elif branch_gap:
-        detail, analyzed = branch_gap, 0
+    elif branch_gap or changed_gap:
+        detail, analyzed = "; ".join(gap for gap in (branch_gap, changed_gap) if gap), 0
     else:
         detail = (
             f"line coverage {percent(covered, total)} ({covered}/{total}) in "
-            f"{len(artifacts.found)} report(s){branch_detail}; changed lines not evaluated"
+            f"{len(artifacts.found)} report(s){branch_detail}; {changed_detail}"
         )
         analyzed = total
     return Result(

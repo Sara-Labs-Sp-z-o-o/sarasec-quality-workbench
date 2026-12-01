@@ -181,6 +181,17 @@ checks:
           maximum: 100
           default: 0
           description: Total branch coverage minimum for coverage.py JSON or LCOV; 0 disables it.
+        changed_scope:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative JSON file produced by sarasec coverage scope.
+        min_changed_line_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Minimum coverage for measured changed head lines; 0 disables it.
         critical_paths:
           type: string_list
           max_items: 32

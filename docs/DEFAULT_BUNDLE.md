@@ -340,11 +340,24 @@ The host's bounded runner uses the read-only target checkout as its working dire
 
 The [plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11) describes the sandbox limits. On POSIX, the sandbox restricts writes and network access while retaining the host user's read access. On Windows, supported checks run against a read-only staged checkout in AppContainer. See the [Windows guide](WINDOWS_SCANS.md) for the supported checks and prerequisites.
 
+## Changed-line coverage floor
+
+Generate a scope from the same head revision as the coverage reports. Limit the Git diff to the source files your coverage job measures. The example uses `src/`:
+
+```bash
+git diff --no-color -U0 -M BASE HEAD -- src/ > change.diff
+sarasec coverage scope --diff change.diff > reports/changed-lines.json
+```
+
+Set `changed_scope: reports/changed-lines.json` and `min_changed_line_percent: 80` on `org.sarasec.quality/coverage`. The plugin checks the measured lines in the supplied head ranges. Missing coverage for a scoped file or a missing scope makes the check incomplete. If no measured lines changed, the report says so and skips the changed-line floor. The scope carries paths and line numbers. Generate it in the trusted CI job alongside the coverage evidence.
+
+For a baseline-aware gate, generate the baseline's scope by comparing the base revision to itself and use the same coverage configuration on both revisions. The head's `coverage.changed-line-below-threshold` finding is evaluated using the existing findings policy. Set the floor to zero to disable it.
+
 ## Known limitations
 
 - `tsc`, ESLint and the target's test commands are not run directly; only their reports are read. A report carries no proof of when or from which revision it was produced, so a stale report reads as current. Only the digest of what was read is recorded.
 - Paths in reports from another machine are mapped onto the checkout by stripping the checkout prefix or by the longest matching suffix that is a real file. A path that cannot be placed is not invented: coverage still counts it, and other findings point at the report instead.
-- With `min_branch_percent` above zero, use branch-enabled LCOV or generate each JSON report using [coverage.py branch measurement](https://coverage.readthedocs.io/en/latest/branch.html) and `coverage json`. Use reports from the same source revision and compatible coverage configurations. SaraSec uses coverage.py's static per-file branch totals and matches missing branch pairs against executions across the reports. This accounts for exits that coverage.py suppresses with `# pragma: no branch`. The check emits `coverage.branch-below-threshold` when coverage falls below the declared floor. Missing per-branch data, incompatible counts for the same file, Cobertura XML, or zero measurable branches makes the check incomplete. Line coverage continues to accept coverage.py JSON, Cobertura XML and LCOV. Changed-line coverage and changes in coverage percentages between revisions are outside the current policy.
+- With `min_branch_percent` above zero, use branch-enabled LCOV or generate each JSON report using [coverage.py branch measurement](https://coverage.readthedocs.io/en/latest/branch.html) and `coverage json`. Use reports from the same source revision and compatible coverage configurations. SaraSec uses coverage.py's static per-file branch totals and matches missing branch pairs against executions across the reports. This accounts for exits that coverage.py suppresses with `# pragma: no branch`. The check emits `coverage.branch-below-threshold` when coverage falls below the declared floor. Missing per-branch data, incompatible counts for the same file, Cobertura XML, or zero measurable branches makes the check incomplete. Line coverage continues to accept coverage.py JSON, Cobertura XML and LCOV. Coverage percentage changes between revisions are outside the current policy.
 - For LCOV, use a combined tracefile with one source section per file. SaraSec counts its `BRDA` records and requires matching `BRF` and `BRH` counts for sections with branches. Use `BRF:0` to describe a file with no branches. A section with only unreachable branches may omit both summaries. Exception and fallthrough flags retain their branch counts. Unreachable records with zero hits are excluded, matching the LCOV summaries. Unsupported metadata, an executed unreachable branch, or a repeated source file prevents evaluation of the branch floor. Separate coverage.py and LCOV reports may cover different files. [LCOV tracefile format](https://github.com/linux-test-project/lcov/blob/master/docs/man/geninfo.rst#tracefile-format)
 - Flaky detection recognizes duplicate results within one report and the retry markers some runners write. It cannot see retries a runner does not report.
 - The host does not enforce Ruff's or mypy's version constraints. Windows mypy uses its staged environment, so unresolved dependency types can make the check incomplete.
