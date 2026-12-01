@@ -128,6 +128,53 @@ needs_bundle_sandbox = pytest.mark.skipif(
 )
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" and not os.environ.get("SARASEC_WINDOWS_PROBE"),
+    reason="the native Windows CI pass exercises the demo in AppContainer",
+)
+def test_documented_offline_artifact_demo() -> None:
+    if sys.platform != "win32" and not sandbox_available():
+        if sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("the Linux quick-start demo requires a working bubblewrap sandbox")
+        pytest.skip("no OS sandbox on this host")
+
+    target = Path("examples/targets/artifact-demo").resolve()
+    manifest = ["--manifest", str(target / "sarasec.yaml")]
+    before = {path.name: path.read_bytes() for path in target.iterdir()}
+    added = runner.invoke(app, ["plugins", "bundle", "add"])
+    assert added.exit_code == 0, added.output
+    planned = runner.invoke(app, ["plan", *manifest, "--profile", "fast", "--dry-run"])
+    assert planned.exit_code == 0, planned.output
+    assert "network denied" in planned.output and "adapter registered" in planned.output
+    assert "quality.tests" in planned.output and "quality.coverage" not in planned.output
+
+    expected_rules = {
+        "fast": {"test.failed"},
+        "standard": {"test.failed", "coverage.below-threshold", "coverage.branch-below-threshold"},
+    }
+    run_id = ""
+    for profile, rules in expected_rules.items():
+        result = runner.invoke(
+            app,
+            ["run", *manifest, "--repo", str(target), "--profile", profile, "--json"],
+        )
+        assert result.exit_code == 0, result.output
+        record = json.loads(result.output)
+        run_id = record["run_id"]
+        assert record["profile"] == profile
+        assert record["verdict"]["status"] == "passed"
+        assert {module["status"] for module in record["modules"]} == {"findings"}
+        assert {
+            item["rule_id"] for module in record["modules"] for item in module["findings"]
+        } == rules
+
+    report = runner.invoke(app, ["export", "--run-id", run_id, "--format", "markdown"])
+    assert report.exit_code == 0, report.output
+    assert all(rule in report.output for rule in expected_rules["standard"])
+    assert "75.0%" in report.output and "50.0%" in report.output
+    assert {path.name: path.read_bytes() for path in target.iterdir()} == before
+
+
 @needs_bundle_sandbox
 def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
