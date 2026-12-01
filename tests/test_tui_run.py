@@ -1465,7 +1465,6 @@ async def test_retry_opens_setup_and_persists_a_separate_partial_report(
     assert executed == ["quality.ruff", "quality.mypy", "quality.mypy"]
 
 
-
 def test_retry_refuses_a_plugin_removed_after_the_original_plan(tmp_path: Path) -> None:
     from sarasec.plugins.package import package_digest
     from sarasec.plugins.registry import load_registry, register_package, unregister
