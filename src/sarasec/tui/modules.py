@@ -910,12 +910,15 @@ class ModulesScreen(Screen[None]):
             return
         manifest = self.draft.manifest()
         profile = self.profile or manifest.execution.default_profile
+        members = manifest.effective_profiles()[profile]
+        _, state = self.local
         keys = [spec.key for spec in MODULES]
         plugin_keys = {check.check_id for check in self.draft.registry.checks()}
-        plugin_keys.update(key for key in manifest.effective_profiles()[profile] if "/" in key)
+        for definition in (state.base.manifest, state.effective.manifest, manifest):
+            plugin_keys.update(key for key in definition.effective_profiles()[profile] if "/" in key)
         keys.extend(sorted(plugin_keys))
         self.app.push_screen(
-            ProfileChecksScreen(profile, tuple(keys), manifest.effective_profiles()[profile]),
+            ProfileChecksScreen(profile, tuple(keys), members),
             lambda members: self._after_profile_checks(profile, members),
         )
 
