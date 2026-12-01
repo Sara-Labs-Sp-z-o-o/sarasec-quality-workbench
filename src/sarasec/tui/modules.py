@@ -714,7 +714,7 @@ class ModulesScreen(Screen[None]):
             note = Text(f"Cannot load latest attempt: {clean(exc)}", style="red", overflow="fold")
         if self.record is not None:
             note = Text(overflow="fold")
-            note.append("RESULTS FROM LATEST ATTEMPT  ", style="bold cyan")
+            note.append("LATEST ATTEMPT  ", style="bold cyan")
             note.append(clean(self.record.run_id), style="bold")
             note.append(f"  ·  {clean(self.record.profile)}  ·  {clean(self.record.finished_at)}")
             revision = clean(self.record.head_sha or "not recorded")
@@ -808,28 +808,27 @@ class ModulesScreen(Screen[None]):
                 f"{registered.plugin.plugin_id} ({availability})" if registered else availability
             )
             label = Text(safe_text(key), style="bold", overflow="fold")
-            provider_text = Text(safe_text(provider), overflow="fold")
+            result = Text(overflow="fold")
             if self.record is not None and not key.startswith("integrations."):
                 outcome = recorded.get(key)
-                provider_text.append("\nLast: ", style="dim")
-                provider_text.append(
+                result.append("Last: ", style="dim")
+                result.append(
                     outcome.value if outcome is not None else "not in report",
                     style=status_style(outcome.value) if outcome is not None else "dim",
                 )
+                result.append("\n")
             if compact:
-                details = Text(
-                    f"Mode: {safe_text(mode)} ({safe_text(source)})\n"
-                    f"Network: {safe_text(network)}\n",
-                    overflow="fold",
-                )
-                details.append_text(provider_text)
+                details = Text(f"Mode: {safe_text(mode)} ({safe_text(source)})\n", overflow="fold")
+                details.append_text(result)
+                details.append(f"Network: {safe_text(network)}\n{safe_text(provider)}")
                 table.add_row(label, details, height=None)
             else:
+                result.append(safe_text(provider))
                 cells = (
                     Text(safe_text(value), overflow="fold")
                     for value in (mode, source, network)
                 )
-                table.add_row(label, *cells, provider_text, height=None)
+                table.add_row(label, *cells, result, height=None)
         if self.visible_keys:
             table.move_cursor(row=min(cursor, len(self.visible_keys) - 1))
 
