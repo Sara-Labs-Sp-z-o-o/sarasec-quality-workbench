@@ -1847,6 +1847,17 @@ def test_source_excerpt_reads_committed_text_and_rejects_non_checkout_paths(tmp_
         read_source_excerpt(checkout, tree, "src/a.py", 1)
 
 
+def test_source_preview_bounds_actual_blob_output() -> None:
+    import os
+    import sys
+
+    from sarasec.tui.source_preview import _read_blob
+
+    argv = (sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * 100000)")
+    with pytest.raises(ValueError, match="size limit"):
+        _read_blob(argv, dict(os.environ))
+
+
 async def test_finding_location_opens_committed_source_on_explicit_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

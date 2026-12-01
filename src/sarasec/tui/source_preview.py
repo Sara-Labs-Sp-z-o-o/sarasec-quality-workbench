@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import subprocess
+from threading import Timer
 from pathlib import Path
 
 from rich.syntax import Syntax
@@ -43,6 +44,27 @@ def preview_revision(record: RunRecord) -> str | None:
     if head and head == record.head_sha == checkout.head_after and _OBJECT_ID.fullmatch(head):
         return head
     return None
+
+
+def _read_blob(argv: tuple[str, ...], env: dict[str, str]) -> bytes:
+    with subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
+    ) as process:
+        assert process.stdout is not None
+        timer = Timer(5, process.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            contents = process.stdout.read(_MAX_BLOB_BYTES + 1)
+            if len(contents) > _MAX_BLOB_BYTES:
+                raise ValueError("The committed file exceeds the preview size limit.")
+            if process.wait() != 0:
+                raise ValueError("The committed file is unavailable or its read timed out.")
+            return contents
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
 
 
 def read_source_excerpt(
@@ -131,7 +153,7 @@ def read_source_excerpt(
     size = int(git("cat-file", "-s", object_id))
     if not 0 <= size <= _MAX_BLOB_BYTES:
         raise ValueError("The committed file exceeds the preview size limit.")
-    contents = git("cat-file", "blob", object_id)
+    contents = _read_blob((*prefix, "cat-file", "blob", object_id), env)
     if len(contents) != size or b"\x00" in contents:
         raise ValueError("This file is unavailable as a text preview.")
     try:
