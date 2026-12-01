@@ -15,14 +15,20 @@ from sarasec.config.loader import (
     manifest_digest,
 )
 from sarasec.config.schema import Manifest, Threshold
-from sarasec.core.modules import MODULES, Mode, ModuleKind
+from sarasec.core.modules import MODULES, MODULES_BY_KEY, Mode, ModuleKind
 from sarasec.core.netgrant import in_ci_job
-from sarasec.core.planner import CI_ARTIFACTS_INPUT, Context, PlanError, build_plan
+from sarasec.core.planner import (
+    CI_ARTIFACTS_INPUT,
+    Context,
+    PlanError,
+    build_plan,
+    effective_module,
+)
 from sarasec.core.store import ModuleRevision, Store
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, load_registry
 
-_MODULE_FIELDS = frozenset({"checks", "plugin_checks", "integrations"})
+_MODULE_FIELDS = frozenset({"checks", "plugin_checks", "integrations", "profiles"})
 
 
 def validate_module_configuration(
@@ -48,6 +54,28 @@ def validate_module_configuration(
             build_plan(manifest, digest, profile, Context.LOCAL, registry)
         except PlanError as exc:
             raise ConfigError(f"{profile}: {exc}") from exc
+
+
+def _check_profile_changes(base: Manifest, updated: Manifest, registry: PluginRegistry) -> None:
+    original = base.effective_profiles()
+    profiles = updated.effective_profiles()
+    if profiles.keys() != original.keys():
+        raise ConfigError("Local revisions can only edit existing profile definitions.")
+    for profile, members in profiles.items():
+        for key in sorted(set(members) ^ set(original[profile])):
+            registered = registry.check(key)
+            spec = MODULES_BY_KEY.get(key)
+            if (registered is not None and registered.check.permissions.network) or (
+                spec is not None
+                and (
+                    spec.network_active
+                    or any(
+                        effective_module(manifest, spec)[3] == "cloud"
+                        for manifest in (base, updated)
+                    )
+                )
+            ):
+                raise ConfigError(f"{profile}: configure network check membership in the manifest")
 
 
 def _check_network_changes(base: Manifest, updated: Manifest, registry: PluginRegistry) -> None:
@@ -165,10 +193,13 @@ class ModuleConfiguration:
             )
         except ValueError as exc:
             raise ConfigError(f"{label} is invalid") from exc
-        if base.manifest.execution.network != "denied":
-            _check_network_changes(
-                base.manifest, updated, self.registry or load_registry(self.store)
-            )
+        network_allowed = base.manifest.execution.network != "denied"
+        if "profiles" in fields or network_allowed:
+            registry = self.registry or load_registry(self.store)
+            if "profiles" in fields:
+                _check_profile_changes(base.manifest, updated, registry)
+            if network_allowed:
+                _check_network_changes(base.manifest, updated, registry)
         return LoadedManifest(updated, base.path, manifest_digest(updated))
 
     def prepare(
@@ -219,7 +250,7 @@ class ModuleConfiguration:
         draft_json = draft.model_dump(mode="json")
         if any(base_json[key] != draft_json[key] for key in base_json.keys() - _MODULE_FIELDS):
             raise ConfigError(
-                "A module revision can only change checks, plugin checks or integrations."
+                "A module revision can only change checks, plugin checks, integrations or profiles."
             )
         settings = {
             key: draft_json[key] for key in _MODULE_FIELDS if base_json[key] != draft_json[key]

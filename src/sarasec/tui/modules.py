@@ -18,7 +18,7 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Header, Input, Select, Static
+from textual.widgets import Button, DataTable, Header, Input, Select, SelectionList, Static
 
 from sarasec.advisory.ollama import OWNER as ADVICE_CHECK_ID
 from sarasec.config.loader import ConfigError, LoadedManifest
@@ -85,6 +85,24 @@ class ModuleDraft:
         if current_checks.get(spec.name) != original_checks.get(spec.name):
             source = "draft"
         return mode.value, source
+
+    def set_profile_members(self, profile: str, selected: tuple[str, ...]) -> None:
+        previous = self.manifest().effective_profiles()[profile]
+        if set(selected) == set(previous):
+            return
+        original = Manifest.model_validate(self.original).effective_profiles()[profile]
+        proposed = deepcopy(self.data)
+        if set(selected) == set(original):
+            if profile in self.original["profiles"]:
+                proposed["profiles"][profile] = list(original)
+            else:
+                proposed["profiles"].pop(profile, None)
+        else:
+            ordered = [key for key in previous if key in selected]
+            ordered.extend(key for key in selected if key not in previous)
+            proposed["profiles"][profile] = ordered
+        Manifest.model_validate(proposed)
+        self.data = proposed
 
     def cycle(self, key: str) -> None:
         proposed = deepcopy(self.data)
@@ -580,6 +598,55 @@ class PluginSettingsScreen(ModalScreen[dict[str, object] | None]):
         self.dismiss(None)
 
 
+class ProfileChecksScreen(Screen[tuple[str, ...] | None]):
+    AUTO_FOCUS = "#profile-check-list"
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("ctrl+enter", "apply_profile", "Apply to draft"),
+    ]
+    CSS = """
+    #profile-editor { height: 1fr; padding: 0 1; }
+    #profile-editor-title, #profile-editor-note { height: auto; }
+    #profile-check-list { height: 1fr; min-height: 2; }
+    #profile-editor-apply { height: 3; }
+    """
+
+    def __init__(self, profile: str, keys: tuple[str, ...], members: tuple[str, ...]) -> None:
+        super().__init__()
+        self.profile = profile
+        self.keys = keys
+        self.members = frozenset(members)
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Vertical(id="profile-editor"):
+            title = Text(overflow="fold")
+            title.append("PROFILE CHECKS  ", style="bold cyan")
+            title.append(safe_text(self.profile), style="bold")
+            yield Static(title, id="profile-editor-title", markup=False)
+            yield Static(
+                "Space toggles · Ctrl+Enter applies to draft.",
+                id="profile-editor-note",
+                markup=False,
+            )
+            yield SelectionList[str](
+                *((Text(safe_text(key)), key, key in self.members) for key in self.keys),
+                id="profile-check-list",
+            )
+            yield Button("Apply to draft", id="profile-editor-apply")
+        yield ShortcutFooter(include_app_navigation=False, include_palette=True)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "profile-editor-apply":
+            self.action_apply_profile()
+
+    def action_apply_profile(self) -> None:
+        self.dismiss(tuple(self.query_one("#profile-check-list", SelectionList).selected))
+
+    def action_back(self) -> None:
+        self.dismiss(None)
+
+
 class ModulesScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
@@ -591,6 +658,7 @@ class ModulesScreen(Screen[None]):
         Binding("ctrl+s", "save", "Save"),
         Binding("slash", "search", "Search"),
         Binding("f5", "reload_results", "Refresh"),
+        Binding("b", "edit_profile", "Profile"),
         Binding("enter", "inspect_plugin", "Plugin details", priority=True),
     ]
     CSS = """
@@ -609,6 +677,7 @@ class ModulesScreen(Screen[None]):
         local: tuple[ModuleConfiguration, ModuleConfigurationState] | None = None,
         repository_manifest: LoadedManifest | None = None,
         store: Store | None = None,
+        profile: str | None = None,
     ) -> None:
         super().__init__()
         self.draft = ModuleDraft(manifest, registry)
@@ -616,6 +685,7 @@ class ModulesScreen(Screen[None]):
         self.local = local
         self.repository_manifest = repository_manifest
         self.store = store
+        self.profile = profile if profile in manifest.effective_profiles() else None
         self.record: RunRecord | None = None
         self.visible_keys: list[str] = []
         self.invalid_plugins = [
@@ -684,6 +754,8 @@ class ModulesScreen(Screen[None]):
         yield ShortcutFooter()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "edit_profile":
+            return self.local is not None
         if action == "reload_results":
             return self.store is not None
         if action == "save" and self.local is None:
@@ -832,6 +904,36 @@ class ModulesScreen(Screen[None]):
 
     def on_input_changed(self, event: Input.Changed) -> None:
         self.refresh_rows()
+
+    def action_edit_profile(self) -> None:
+        if self.local is None:
+            return
+        manifest = self.draft.manifest()
+        profile = self.profile or manifest.execution.default_profile
+        members = manifest.effective_profiles()[profile]
+        _, state = self.local
+        keys = [spec.key for spec in MODULES]
+        plugin_keys = {check.check_id for check in self.draft.registry.checks()}
+        for definition in (state.base.manifest, state.effective.manifest, manifest):
+            defined_members = definition.effective_profiles()[profile]
+            plugin_keys.update(key for key in defined_members if "/" in key)
+        keys.extend(sorted(plugin_keys))
+        self.app.push_screen(
+            ProfileChecksScreen(profile, tuple(keys), members),
+            lambda members: self._after_profile_checks(profile, members),
+        )
+
+    def _after_profile_checks(self, profile: str, members: tuple[str, ...] | None) -> None:
+        if members is None:
+            return
+        try:
+            self.draft.set_profile_members(profile, members)
+        except ValidationError as exc:
+            self._show_error("Profile rejected", exc)
+        else:
+            self.query_one("#module-status", Static).update(
+                "Press D to review the profile draft or Ctrl+S to save."
+            )
 
     def action_search(self) -> None:
         self.query_one(Input).focus()

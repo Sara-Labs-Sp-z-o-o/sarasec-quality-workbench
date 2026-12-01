@@ -830,3 +830,124 @@ async def test_target_registration_survives_a_failed_list_refresh(
                 await pilot.pause(0.02)
         await pilot.press("enter")
         assert app.selected_target is not None and app.selected_target.id == "demo-app"
+
+
+async def test_profile_membership_is_drafted_and_saved_locally(tmp_path: Path) -> None:
+    from textual.widgets import SelectionList
+
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.plugins.package import package_digest
+    from sarasec.plugins.registry import register_package
+    from sarasec.tui.modules import ModulesScreen, ProfileChecksScreen
+
+    store, path = register_demo(tmp_path)
+    original = path.read_bytes()
+    package = Path("src/sarasec/bundle/quality").resolve()
+    register_package(store, package, package_digest(package))
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter")
+        app.query_one("#profile", Select).value = "pre-commit"
+        await pilot.press("m")
+        assert isinstance(app.screen, ModulesScreen)
+        modules = app.screen
+        await pilot.press("b")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, ProfileChecksScreen) or not app.screen.query(
+                "#profile-check-list"
+            ):
+                await pilot.pause(0.02)
+        editor = app.screen
+        assert isinstance(editor, ProfileChecksScreen)
+        assert editor.profile == "pre-commit"
+        checks = editor.query_one(SelectionList)
+        assert set(checks.selected) == {"quality.ruff", "security.secrets"}
+        direct = "org.sarasec.quality/mypy"
+        checks.highlighted = editor.keys.index(direct)
+        await pilot.press("space")
+        checks.highlighted = editor.keys.index("security.secrets")
+        await pilot.press("space")
+        assert set(checks.selected) == {"quality.ruff", direct}
+        await pilot.press("ctrl+enter")
+        async with asyncio.timeout(5):
+            while direct not in modules.draft.manifest().effective_profiles()["pre-commit"]:
+                await pilot.pause(0.02)
+        config = ModuleConfiguration(store, "demo-app")
+        assert config.load().effective.manifest.effective_profiles()["pre-commit"] == (
+            "quality.ruff",
+            "security.secrets",
+        )
+        assert "profiles" in modules.draft.diff()
+        await pilot.press("ctrl+s")
+        async with asyncio.timeout(5):
+            while config.load().effective.manifest.effective_profiles()["pre-commit"] != (
+                "quality.ruff",
+                direct,
+            ):
+                await pilot.pause(0.02)
+    assert path.read_bytes() == original
+
+
+def test_readding_original_members_clears_the_profile_diff() -> None:
+    from sarasec.tui.modules import ModuleDraft
+
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    draft = ModuleDraft(manifest)
+    draft.set_profile_members("pre-commit", ("security.secrets",))
+    draft.set_profile_members("pre-commit", ("security.secrets", "quality.ruff"))
+    assert not draft.diff()
+
+
+@pytest.mark.parametrize("network", ["allowed", "denied"])
+@pytest.mark.parametrize("removal", [True, False])
+def test_local_profiles_do_not_change_network_membership(
+    tmp_path: Path, network: str, removal: bool
+) -> None:
+    from sarasec.config.loader import ConfigError
+    from sarasec.config.schema import Manifest
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.plugins.registry import PluginRegistry
+
+    store, path = register_demo(tmp_path)
+    payload = load_manifest(path).manifest.model_dump(mode="json")
+    payload["execution"]["network"] = network
+    payload["network_tests"]["allowed_environments"] = ["staging"]
+    members = payload["profiles"]["pre-commit"]
+    if removal:
+        members.append("security.dast")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    config = ModuleConfiguration(store, "demo-app", PluginRegistry())
+    state = config.load()
+    if removal:
+        members.remove("security.dast")
+    else:
+        members.append("security.dast")
+    draft = Manifest.model_validate(payload)
+    with pytest.raises(ConfigError, match="network check membership"):
+        config.save(state, draft)
+    assert not config.load(history=True).revisions
+
+
+def test_profile_added_gate_requires_owner_and_remains_local(tmp_path: Path) -> None:
+    from sarasec.config.loader import ConfigError
+    from sarasec.config.schema import Manifest
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.core.planner import Context
+    from sarasec.plugins.registry import PluginRegistry
+
+    store, path = register_demo(tmp_path)
+    config = ModuleConfiguration(store, "demo-app", PluginRegistry())
+    state = config.load()
+    payload = state.effective.manifest.model_dump(mode="json")
+    payload["profiles"]["pre-commit"].append("security.sast")
+    draft = Manifest.model_validate(payload)
+    changes = config.gate_changes(state, draft)
+    assert [(change.key, change.profiles) for change in changes] == [
+        ("security.sast", ("pre-commit",))
+    ]
+    with pytest.raises(ConfigError, match="policy owner"):
+        config.save(state, draft)
+    config.save(state, draft, policy_owner="Synthetic Owner")
+    assert "security.sast" in config.load().effective.manifest.effective_profiles()["pre-commit"]
+    ci = ModuleConfiguration(store, "demo-app", PluginRegistry(), context=Context.PULL_REQUEST)
+    assert ci.load().effective == load_manifest(path)

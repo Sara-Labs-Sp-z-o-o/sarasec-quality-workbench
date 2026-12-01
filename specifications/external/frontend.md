@@ -119,6 +119,8 @@ Use typed fields for paths, enumerations, integer limits, durations, provider ID
 
 Save local overrides per target as versioned revisions in the workbench's SQLite store, outside the target repository. Each explicit save creates an atomically stored, validated revision; rollback restores a selected prior revision as a new revision so the history remains reviewable. The TUI and CLI resolve effective configuration through the same backend service. Local overrides do not silently change CI policy or the target's version-controlled manifest.
 
+Select a profile on Targets, then open Modules and press `B` to edit its check membership. Use Space to toggle checks and `Ctrl+Enter` to apply the list to the draft. Review it with `D` and save with `Ctrl+S`. The revision applies to local plans. CI continues to use the repository manifest. Adding an active gate prompts for an owner, and network check membership stays in the repository manifest.
+
 ## 5. Profile selection and execution safety
 
 **Fast:** quick changed-file lint, types, secrets and configured low-cost checks.  
