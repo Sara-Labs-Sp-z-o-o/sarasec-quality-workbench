@@ -45,6 +45,7 @@ _NAVIGATION_ACTIONS = {
     "previous_history",
     "previous_page",
     "results",
+    "retry_check",
     "run",
     "show_advisories",
     "toggle_activity",

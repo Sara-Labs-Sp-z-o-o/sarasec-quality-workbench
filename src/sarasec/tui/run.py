@@ -8,6 +8,7 @@ import subprocess
 import threading
 from collections import deque
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from typing import Literal
@@ -20,21 +21,22 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.message import Message
-from textual.screen import Screen
-from textual.widgets import Button, Header, Input, Label, Select, Static
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, Header, Input, Label, OptionList, Select, Static
+from textual.widgets.option_list import Option
 
 from sarasec.baseline.load import BaselineError, check_target, checkout_unusable_reason, verified
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
-from sarasec.core.planner import Plan
+from sarasec.core.planner import Context, Plan, PlanEntry, PlanStatus
 from sarasec.core.runner import ModuleProgress, compute_seal, execute_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.core.text import safe_text
 from sarasec.findings.models import CheckoutProvenance, ModuleResult, ModuleStatus, RunRecord
 from sarasec.findings.redaction import redact
 from sarasec.plugins.adapter import merged_adapters
-from sarasec.plugins.registry import PluginRegistry
+from sarasec.plugins.registry import PluginRegistry, load_registry
 from sarasec.policy.engine import evaluate
 from sarasec.tui.findings import HistoryScreen, ResultsScreen, render_modules, status_style
 from sarasec.tui.footer import ShortcutFooter
@@ -153,6 +155,94 @@ def run_local_plan(
         return record
 
 
+_OUTSIDE_RETRY = "Outside this single-check retry."
+
+
+def _retryable(entry: PlanEntry) -> bool:
+    return (
+        entry.status is PlanStatus.PLANNED
+        and not entry.network_active
+        and entry.network_preview is None
+    )
+
+
+def _retry_plan(plan: Plan, key: str) -> Plan:
+    matching = [entry for entry in plan.entries if entry.key == key]
+    if plan.context is not Context.LOCAL or len(matching) != 1 or not _retryable(matching[0]):
+        raise ValueError("Retry requires one planned offline check from a local run.")
+    entries = tuple(
+        replace(
+            entry,
+            status=PlanStatus.NOT_CONFIGURED,
+            reason=_OUTSIDE_RETRY,
+            network_preview=None,
+        )
+        if entry.key != key and entry.status is PlanStatus.PLANNED
+        else entry
+        for entry in plan.entries
+    )
+    return replace(plan, entries=entries)
+
+
+def _retry_registry(plan: Plan, key: str, store: Store) -> PluginRegistry:
+    planned = [entry for entry in plan.entries if entry.status is PlanStatus.PLANNED]
+    if (
+        plan.context is not Context.LOCAL
+        or len(planned) != 1
+        or planned[0].key != key
+        or not _retryable(planned[0])
+    ):
+        raise ValueError("The retry plan must contain exactly one planned offline check.")
+    pinned = planned[0].plugin
+    registry = load_registry(store)
+    registered = registry.check(key)
+    if pinned is None:
+        if registered is not None:
+            raise ValueError("Check registration changed. Open a new plan.")
+    elif (
+        registered is None
+        or not registered.available
+        or registered.check_id != pinned.check_id
+        or registered.plugin.digest != pinned.package_digest
+        or registered.check.permissions.network
+    ):
+        raise ValueError("Check registration changed. Open a new plan.")
+    return registry
+
+
+class RetryCheckScreen(ModalScreen[str | None]):
+    AUTO_FOCUS = "#retry-checks"
+    BINDINGS = [Binding("escape", "dismiss", "Back")]
+    CSS = """
+    RetryCheckScreen { align: center middle; }
+    #retry-dialog { width: 68; max-width: 100%; height: 85%; max-height: 18;
+                    border: solid $accent; background: $surface; padding: 0 1; }
+    #retry-dialog Static { height: auto; }
+    #retry-checks { height: 1fr; min-height: 2; }
+    """
+
+    def __init__(self, keys: tuple[str, ...]) -> None:
+        super().__init__()
+        self.keys = keys
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="retry-dialog"):
+            yield Static(Text("RETRY CHECK", style="bold cyan"), markup=False)
+            yield Static("Enter selects an offline check and opens run setup.", markup=False)
+            yield OptionList(
+                *(Option(Text(_display(key), overflow="fold"), id=key) for key in self.keys),
+                id="retry-checks",
+            )
+        yield ShortcutFooter(include_app_navigation=False)
+
+    def on_mount(self) -> None:
+        self.query_one(OptionList).highlighted = 0
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_id in self.keys:
+            self.dismiss(event.option_id)
+
+
 class RunProgress(Message):
     def __init__(self, key: str, result: ModuleResult | None) -> None:
         super().__init__()
@@ -208,6 +298,7 @@ class RunScreen(Screen[None]):
         Binding("down", "setup_next", show=False, priority=True),
         Binding("up", "setup_previous", show=False, priority=True),
         Binding("f", "results", "Results", id="run-key-results"),
+        Binding("t", "retry_check", "Retry"),
         Binding("h", "history", "History"),
         Binding("l", "toggle_activity", "Activity", id="run-key-activity"),
         Binding("slash", "search_activity", "Search activity"),
@@ -228,13 +319,23 @@ class RunScreen(Screen[None]):
     """
 
     def __init__(
-        self, plan: Plan, manifest: Manifest, registry: PluginRegistry, store: Store
+        self,
+        plan: Plan,
+        manifest: Manifest,
+        registry: PluginRegistry,
+        store: Store,
+        *,
+        checkout: Path | None = None,
+        retry_key: str | None = None,
     ) -> None:
         super().__init__()
         self.plan = plan
         self.manifest = manifest
         self.registry = registry
         self.store = store
+        self.checkout = checkout if checkout is not None else Path.cwd().resolve()
+        self.retry_key = retry_key
+        self.retry_options: tuple[str, ...] = ()
         self.cancel_event = threading.Event()
         self.running = False
         self.finished = False
@@ -261,18 +362,28 @@ class RunScreen(Screen[None]):
             with VerticalScroll(id="run-content"):
                 with Vertical(classes="run-section"):
                     yield Static(
-                        f"RUN CHECKS · {safe_text(self.plan.target_id)} · "
+                        f"{'RETRY CHECK' if self.retry_key is not None else 'RUN CHECKS'} · "
+                        f"{safe_text(self.plan.target_id)} · "
                         f"{safe_text(self.plan.profile)} profile",
                         id="run-intro",
                         classes="section-heading",
                         markup=False,
                     )
-                    yield Static(
-                        "Uses the effective configuration and plan. "
-                        "A scoped service health request requires destination confirmation.",
-                        classes="section-help",
-                        markup=False,
-                    )
+                    if self.retry_key is not None:
+                        yield Static(
+                            f"Check: {_display(self.retry_key)}. Uses the previous run's plan. "
+                            "Other planned checks remain incomplete. Start saves a new report.",
+                            id="run-retry-scope",
+                            classes="section-help",
+                            markup=False,
+                        )
+                    else:
+                        yield Static(
+                            "Uses the effective configuration and plan. "
+                            "A scoped service health request requires destination confirmation.",
+                            classes="section-help",
+                            markup=False,
+                        )
                 with Vertical(classes="run-section"):
                     yield Static("1  CHECKOUT", classes="section-heading")
                     yield Static(
@@ -282,7 +393,7 @@ class RunScreen(Screen[None]):
                         markup=False,
                     )
                     yield Label("Repository folder", id="run-repo-label")
-                    yield Input(value=str(Path.cwd().resolve()), id="run-repo")
+                    yield Input(value=str(self.checkout), id="run-repo")
                 with Vertical(classes="run-section"):
                     yield Static("2  BASELINE (OPTIONAL)", classes="section-heading")
                     yield Static(
@@ -563,6 +674,7 @@ class RunScreen(Screen[None]):
             self.query_one("#run-status", Static).update("Service health request cancelled.")
             return
         self.running = True
+        self.checkout = repo
         self.refresh_bindings()
         self.query_one("#run-status", Static).update("Running… Ctrl+X requests cancellation.")
         for control in self.query(".run-section, #run-details, #run-start"):
@@ -602,10 +714,15 @@ class RunScreen(Screen[None]):
         confirmed_health_plan: str | None = None,
     ) -> None:
         try:
+            registry = (
+                _retry_registry(self.plan, self.retry_key, self.store)
+                if self.retry_key is not None
+                else self.registry
+            )
             record = run_local_plan(
                 self.plan,
                 self.manifest,
-                self.registry,
+                registry,
                 self.store,
                 repo,
                 self.cancel_event,
@@ -757,6 +874,18 @@ class RunScreen(Screen[None]):
             return
         assert record is not None
         self.record = record
+        failed = {
+            module.key
+            for module in record.modules
+            if module.status in {ModuleStatus.ERROR, ModuleStatus.INCOMPLETE}
+        }
+        candidates = tuple(
+            entry for entry in self.plan.entries if entry.key in failed and _retryable(entry)
+        )
+        if candidates and self.plan.context is Context.LOCAL:
+            offline = replace(self.plan, entries=candidates)
+            available = merged_adapters(default_adapters(), offline, self.manifest, self.registry)
+            self.retry_options = tuple(entry.key for entry in candidates if entry.key in available)
         self._log_activity(f"Run {record.status.value} · report saved", style="bold")
         self.refresh_bindings()
         verdict = record.verdict
@@ -797,6 +926,8 @@ class RunScreen(Screen[None]):
                 and bool(self.activity)
                 and focused_id != "run-activity-filter"
             )
+        if action == "retry_check":
+            return bool(self.retry_options) and not self.showing_activity
         if action == "results":
             return self.record is not None and not self.running
         if action == "history":
@@ -833,6 +964,24 @@ class RunScreen(Screen[None]):
     def action_results(self) -> None:
         if self.record is not None and not self.running:
             self.app.push_screen(ResultsScreen(self.record, store=self.store))
+
+    def action_retry_check(self) -> None:
+        if self.retry_options and not self.showing_activity:
+            self.app.push_screen(RetryCheckScreen(self.retry_options), self._open_retry)
+
+    def _open_retry(self, key: str | None) -> None:
+        if key is not None and key in self.retry_options:
+            plan = _retry_plan(self.plan, key)
+            self.app.push_screen(
+                RunScreen(
+                    plan,
+                    self.manifest,
+                    self.registry,
+                    self.store,
+                    checkout=self.checkout,
+                    retry_key=key,
+                )
+            )
 
     def action_history(self) -> None:
         if self.running or self.finished:

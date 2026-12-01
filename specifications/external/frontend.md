@@ -141,6 +141,8 @@ The run preview must include:
 
 The local monitor shows the active check, handled plan entries, and recent recorded outcomes. The activity view (`L`) shows check events, sanitized diagnostics and the latest error from the current run. Press `/` in Activity to filter the retained events as they arrive. Press `Y` to copy all retained events when the terminal supports clipboard requests. The final policy verdict and exportable results become available after the report is saved.
 
+After a completed run with an eligible offline check in error or incomplete, press `T` in the monitor to choose what to retry. Confirm the checkout and press Start to save a separate report. The retry uses the previous plan's check configuration. Other planned checks remain incomplete in the new report.
+
 Use an event-driven monitor showing each adapter's lifecycle (`queued -> running -> done/error/cancelled`) and progress if known. The display must account for checks that emit no progress or time out.
 
 Important details:

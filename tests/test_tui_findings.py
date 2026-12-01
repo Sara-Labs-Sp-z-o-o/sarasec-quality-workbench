@@ -192,19 +192,10 @@ async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Pat
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 24)) as pilot:
         targets = app.screen
-        footer = targets.query_one(ShortcutFooter)
         await pilot.press("down", "enter")
-        await until(
-            pilot,
-            lambda: any(
-                key.active.binding.action == "overview" for key in footer.query(ShortcutKey)
-            ),
-            "overview shortcut for invalid target",
+        await click_footer_key(
+            pilot, targets, "o", lambda: isinstance(app.screen, TargetOverviewScreen)
         )
-        key = next(
-            key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview"
-        )
-        assert await pilot.click(key)
         await until(
             pilot,
             lambda: (
@@ -613,6 +604,16 @@ async def test_blocking_finding_exports_a_reviewable_waiver(tmp_path: Path) -> N
     store.save_run(run)
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.press("down", "enter", "h", "enter", "enter", "w")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, WaiverProposalScreen)
+                and bool(app.screen.query("#waiver-save"))
+                and (focused := app.screen.focused) is not None
+                and focused.id == "waiver-reason"
+            ),
+            "the waiver form to mount and receive focus",
+        )
         assert isinstance(app.screen, WaiverProposalScreen)
         screen = app.screen
         save = screen.query_one("#waiver-save", Button)
