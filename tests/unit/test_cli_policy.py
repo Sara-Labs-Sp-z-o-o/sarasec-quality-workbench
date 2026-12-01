@@ -424,7 +424,7 @@ def test_coverage_scope_exports_changed_head_ranges(tmp_path: Path) -> None:
         "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
         "@@ -2 +2,2 @@\n-old\n+first\n+second\n"
         "@@ -4 +4,0 @@\n-removed\n"
-        "diff --git a/ä.py b/ä.py\nnew file mode 100644\n"
+        'diff --git "a/\\303\\244.py" "b/\\303\\244.py"\nnew file mode 100644\n'
         '--- /dev/null\n+++ "b/\\303\\244.py"\n@@ -0,0 +1 @@\n+new\n',
         encoding="utf-8",
     )
@@ -440,6 +440,10 @@ def test_coverage_scope_exports_changed_head_ranges(tmp_path: Path) -> None:
     "text",
     [
         "unrecognized text",
+        "diff --git a/a.py b/a.py\nindex 1111111..2222222 100644\n",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/other.py\n@@ -1 +1 @@\n-old\n+new",
+        'diff --git "a/a\\\\b.py" "b/a\\\\b.py"\n--- "a/a\\\\b.py"\n+++ "b/a\\\\b.py"\n'
+        "@@ -1 +1 @@\n-old\n+new",
         "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old",
         "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n same\n-a\n+b",
         "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +9 @@\n-old\n+new",
