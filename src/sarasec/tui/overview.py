@@ -50,6 +50,7 @@ def read_latest_attempt(
         raise StoreError("The run changed while loading. Refresh to read it again.")
     return record, Text()
 
+
 def _report_summary(record: RunRecord) -> Group:
     report = Text(overflow="fold")
     report.append("LATEST STORED RUN\n", style="bold cyan")

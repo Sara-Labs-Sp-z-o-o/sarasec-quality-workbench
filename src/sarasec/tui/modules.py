@@ -824,8 +824,7 @@ class ModulesScreen(Screen[None]):
             else:
                 result.append(safe_text(provider))
                 cells = (
-                    Text(safe_text(value), overflow="fold")
-                    for value in (mode, source, network)
+                    Text(safe_text(value), overflow="fold") for value in (mode, source, network)
                 )
                 table.add_row(label, *cells, result, height=None)
         if self.visible_keys:

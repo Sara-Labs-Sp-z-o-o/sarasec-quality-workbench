@@ -298,15 +298,6 @@ class WorkbenchApp(App[None]):
             )
             status.update(f"No targets registered. {hint}")
             return
-        if registered_id is not None:
-            tip = (
-                "Press Enter to select."
-                if any(target.id == registered_id for target in self.targets)
-                else "That target is no longer listed."
-            )
-            status.update(f"Registered {safe_text(registered_id)}. {tip}")
-        else:
-            status.update("Select a target. No scan will be started.")
         self.query_one("#target-columns", Static).display = True
         rows = []
         for target in self.targets:
@@ -324,7 +315,16 @@ class WorkbenchApp(App[None]):
                 None,
             )
         if not preserve_selection:
-            target_list.focus()
+            target_list.screen.set_focus(target_list)
+        if registered_id is not None:
+            tip = (
+                "Press Enter to select."
+                if any(target.id == registered_id for target in self.targets)
+                else "That target is no longer listed."
+            )
+            status.update(f"Registered {safe_text(registered_id)}. {tip}")
+        else:
+            status.update("Select a target. No scan will be started.")
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         index = event.index
