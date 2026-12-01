@@ -25,7 +25,8 @@ from sarasec.findings.redaction import redact
 from sarasec.tui.footer import ShortcutFooter
 
 _OBJECT_ID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
-_MAX_BLOB_BYTES = 256 * 1024
+_MAX_BLOB_BYTES = 64 * 1024
+_MAX_LINE_LENGTH = 1024
 _CONTEXT_LINES = 12
 
 
@@ -75,7 +76,14 @@ def read_source_excerpt(
         except ExecError as exc:
             raise ValueError("Git was not found on the trusted search path.") from exc
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
+    env.update(
+        GIT_NO_LAZY_FETCH="1",
+        GIT_ALLOW_PROTOCOL="",
+        GIT_TERMINAL_PROMPT="0",
+        GIT_TRACE2="0",
+        GIT_TRACE2_EVENT="0",
+        GIT_TRACE2_PERF="0",
+    )
     prefix = (
         binary,
         "--no-pager",
@@ -91,7 +99,8 @@ def read_source_excerpt(
             return subprocess.run(
                 [*prefix, *args],
                 stdin=subprocess.DEVNULL,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 check=True,
                 timeout=5,
                 env=env,
@@ -101,6 +110,17 @@ def read_source_excerpt(
 
     if git("rev-parse", "--is-inside-work-tree", "--show-prefix").strip() != b"true":
         raise ValueError("Choose the checkout root folder.")
+    top_level = Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n")))
+    if top_level.resolve() != root:
+        raise ValueError("Choose the checkout root folder.")
+    object_format = git("rev-parse", "--show-object-format").strip()
+    if len(revision) != {b"sha1": 40, b"sha256": 64}.get(object_format):
+        raise ValueError("The recorded revision does not match this checkout's object format.")
+    resolved = git(
+        "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"
+    ).strip()
+    if resolved != revision.encode("ascii") or git("cat-file", "-t", revision).strip() != b"commit":
+        raise ValueError("The recorded revision is not an exact commit.")
     tree_row = git("ls-tree", "-z", revision, "--", relative)
     metadata, separator, _filename = tree_row.partition(b"\t")
     if not separator or not metadata.startswith((b"100644 blob ", b"100755 blob ")):
@@ -118,10 +138,12 @@ def read_source_excerpt(
         text = contents.decode("utf-8").replace("\r\n", "\n")
     except UnicodeDecodeError:
         raise ValueError("Only UTF-8 text files can be previewed.") from None
+    if any(len(row) > _MAX_LINE_LENGTH for row in text.split("\n")):
+        raise ValueError("The committed file has a line that exceeds the preview limit.")
     cleaned = redact(text, max_len=None)
     if cleaned.count("\n") != text.count("\n"):
         raise ValueError("Redaction changed the line numbering. The excerpt is unavailable.")
-    lines = cleaned.split("\n")
+    lines = cleaned.removesuffix("\n").split("\n") if cleaned else []
     if line > len(lines):
         raise ValueError("The recorded line is outside the committed file.")
     first = max(1, line - _CONTEXT_LINES)
@@ -153,6 +175,7 @@ class SourcePreviewScreen(Screen[None]):
         self.path = path
         self.revision = revision
         self.line = line
+        self.reading = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -199,7 +222,8 @@ class SourcePreviewScreen(Screen[None]):
         self.set_focus(self.query_one("#read-committed-file", Button))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "read-committed-file":
+        if event.button.id == "read-committed-file" and not self.reading:
+            self.reading = True
             self._read()
 
     @work(exclusive=True)
@@ -210,6 +234,7 @@ class SourcePreviewScreen(Screen[None]):
         excerpt.update("")
         if not field.value.strip():
             status.update(Text("Enter a checkout root.", style="yellow"))
+            self.reading = False
             self.set_focus(field)
             return
         status.update("Reading the committed file…")
@@ -224,7 +249,7 @@ class SourcePreviewScreen(Screen[None]):
             excerpt.update(
                 Syntax(
                     source,
-                    Syntax.guess_lexer(self.path, source),
+                    Syntax.guess_lexer(self.path),
                     line_numbers=True,
                     start_line=first,
                     highlight_lines={self.line},
@@ -232,6 +257,8 @@ class SourcePreviewScreen(Screen[None]):
                 )
             )
             status.scroll_visible(animate=False)
+        finally:
+            self.reading = False
 
     def action_back(self) -> None:
         self.app.pop_screen()

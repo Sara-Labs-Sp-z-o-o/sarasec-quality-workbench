@@ -94,3 +94,11 @@ def test_advisory_cannot_be_verified() -> None:
     assert f.verification_status is VerificationStatus.UNVERIFIED
     g = norm([raw(verification_status=VerificationStatus.VERIFIED)])[0]
     assert g.verification_status is VerificationStatus.VERIFIED
+
+
+def test_normalized_provenance_records_unmodified_paths() -> None:
+    canonical = norm([raw(path="src/a.py")])[0]
+    transformed = norm([raw(path="src/\x1b[31ma.py")])[0]
+    assert canonical.path == transformed.path == "src/a.py"
+    assert canonical.provenance[0]["path_preserved"] is True
+    assert transformed.provenance[0]["path_preserved"] is False

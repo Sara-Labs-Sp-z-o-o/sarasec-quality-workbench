@@ -81,6 +81,7 @@ def normalize_findings(
                 redact(item.source_diagnostic_id, 128) if item.source_diagnostic_id else None
             ),
             "line": item.span.line_start if item.span else None,
+            "path_preserved": clean_path is not None and item.path == clean_path == path,
         }
         existing = merged.get(fp)
         if existing is None:

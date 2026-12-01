@@ -1091,7 +1091,13 @@ class FindingLocationScreen(Screen[None]):
         self.coordinate = _copyable_location(finding)
         self.advisory = advisory
         self.source_revision = (
-            preview_revision(record) if self.coordinate is not None and not advisory else None
+            preview_revision(record)
+            if self.coordinate is not None
+            and finding.span is not None
+            and not advisory
+            and finding.provenance
+            and all(item.get("path_preserved") is True for item in finding.provenance)
+            else None
         )
 
     def compose(self) -> ComposeResult:
@@ -1165,12 +1171,10 @@ class FindingLocationScreen(Screen[None]):
             self.notify("Clipboard copy requested. Use terminal selection for manual copy.")
 
     def action_preview_source(self) -> None:
-        if self.source_revision is not None:
-            span = self.finding.span
+        span = self.finding.span
+        if self.source_revision is not None and span is not None:
             self.app.push_screen(
-                SourcePreviewScreen(
-                    self.finding.path, self.source_revision, span.line_start if span else 1
-                )
+                SourcePreviewScreen(self.finding.path, self.source_revision, span.line_start)
             )
 
     def action_back(self) -> None:
