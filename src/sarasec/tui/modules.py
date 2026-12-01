@@ -915,7 +915,8 @@ class ModulesScreen(Screen[None]):
         keys = [spec.key for spec in MODULES]
         plugin_keys = {check.check_id for check in self.draft.registry.checks()}
         for definition in (state.base.manifest, state.effective.manifest, manifest):
-            plugin_keys.update(key for key in definition.effective_profiles()[profile] if "/" in key)
+            defined_members = definition.effective_profiles()[profile]
+            plugin_keys.update(key for key in defined_members if "/" in key)
         keys.extend(sorted(plugin_keys))
         self.app.push_screen(
             ProfileChecksScreen(profile, tuple(keys), members),
