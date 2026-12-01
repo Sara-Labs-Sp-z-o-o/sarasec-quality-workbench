@@ -12,7 +12,7 @@ from policy_support import finding, module, plugin, record, sealed
 from rich.syntax import Syntax
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
-from textual.widgets import Button, Input, ListView, OptionList, Select, Static
+from textual.widgets import Button, DataTable, Input, ListView, OptionList, Select, Static
 from tui_render_support import quit_with_ctrl_q, render_text
 
 from sarasec.baseline import LineMap
@@ -1709,6 +1709,7 @@ async def test_modules_show_latest_attempt_outcomes_and_do_not_reuse_old_report(
         target="demo-app",
         repository="example-org/demo-app",
         head="synthetic-head",
+        status=RunStatus.INCOMPLETE,
     )
     store.save_run(run)
     store.begin_run("other-run", "other-target", "2027-01-01T00:00:00+00:00")
@@ -1729,8 +1730,18 @@ async def test_modules_show_latest_attempt_outcomes_and_do_not_reuse_old_report(
 
         selected = screen.visible_keys.index("quality.coverage")
         table.move_cursor(row=selected)
-        await pilot.resize_terminal(60, 12)
+        await pilot.resize_terminal(80, 12)
+        await until(pilot, lambda: table.ordered_columns[-1].width <= 20, "80-column grid")
+        provider_column = table.ordered_columns[-1]
+        assert provider_column.label.cell_len <= provider_column.width
+        assert table.cursor_row == selected
+
+        await pilot.resize_terminal(36, 12)
         await until(pilot, lambda: len(table.columns) == 2, "compact module grid")
+        assert "Last: findings" in row_text("quality.ruff")
+        assert table.cursor_row == selected
+        await pilot.resize_terminal(100, 28)
+        await until(pilot, lambda: len(table.columns) == 5, "wide module grid")
         assert "Last: findings" in row_text("quality.ruff")
         assert table.cursor_row == selected
 

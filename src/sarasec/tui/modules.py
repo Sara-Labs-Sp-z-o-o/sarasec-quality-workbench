@@ -590,7 +590,7 @@ class ModulesScreen(Screen[None]):
         Binding("r", "reset", "Rollback"),
         Binding("ctrl+s", "save", "Save"),
         Binding("slash", "search", "Search"),
-        Binding("f5", "reload_results", "Refresh results"),
+        Binding("f5", "reload_results", "Refresh"),
         Binding("enter", "inspect_plugin", "Plugin details", priority=True),
     ]
     CSS = """
@@ -753,7 +753,7 @@ class ModulesScreen(Screen[None]):
         else:
             flexible = available - 27
             name_width = flexible // 2
-            last_column = "Provider / last result" if self.store else "Provider / status"
+            last_column = "Provider / result" if self.store else "Provider / status"
             headings = table_headings("Module", "Mode", "Source", "Network", last_column)
             widths = (name_width, 10, 9, 8, flexible - name_width)
         for heading, column_width in zip(headings, widths, strict=True):
