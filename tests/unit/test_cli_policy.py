@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -415,3 +416,38 @@ class TestLineDiff:
 
     def test_a_missing_diff_file_exits_3(self, scan, manifest, repo) -> None:  # type: ignore[no-untyped-def]
         assert invoke(manifest, repo, "--diff", "missing.diff").exit_code == 3
+
+
+def test_coverage_scope_exports_changed_head_ranges(tmp_path: Path) -> None:
+    diff = tmp_path / "source.diff"
+    diff.write_text(
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+        "@@ -2 +2,2 @@\n-old\n+first\n+second\n"
+        "@@ -4 +4,0 @@\n-removed\n"
+        "diff --git a/ä.py b/ä.py\nnew file mode 100644\n"
+        '--- /dev/null\n+++ "b/\\303\\244.py"\n@@ -0,0 +1 @@\n+new\n',
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "schema_version": 1,
+        "files": {"a.py": [[2, 3]], "ä.py": [[1, 1]]},
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "unrecognized text",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n same\n-a\n+b",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +9 @@\n-old\n+new",
+    ],
+)
+def test_coverage_scope_rejects_unreliable_diff(text: str, tmp_path: Path) -> None:
+    diff = tmp_path / "source.diff"
+    diff.write_text(text, encoding="utf-8")
+    result = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    assert result.exit_code == 3, result.output
+    assert "diff is invalid" in result.output

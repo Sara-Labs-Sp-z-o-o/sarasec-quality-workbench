@@ -43,6 +43,19 @@ class LineMap:
         return line + offset
 
 
+# Extended Git headers for regular, renamed, mode-only and binary file sections.
+_GIT_METADATA = (
+    "index ",
+    "old mode ",
+    "new mode ",
+    "new file mode ",
+    "deleted file mode ",
+    "similarity index ",
+    "dissimilarity index ",
+    "Binary files ",
+)
+
+
 _ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 
 
@@ -86,10 +99,13 @@ def _path(raw: str, prefix: str) -> str | None:
     return normalize_path(name[len(prefix) :])
 
 
-def parse_diff(text: str) -> LineMap:
+def parse_diff(text: str, *, strict: bool = False) -> LineMap:
     """Parse `git diff -U0 -M` output. Paths git quoted are decoded. Anything that still cannot
     be read, such as a malformed quoted path or one outside the repository, marks the map
-    unreliable: a diff that is partly unreadable is not evidence about any file."""
+    unreliable: a diff that is partly unreadable is not evidence about any file.
+
+    Strict mode requires complete zero-context Git sections for changed-line evidence.
+    """
     files: dict[str, list[Hunk]] = {}
     added: set[str] = set()
     renames: dict[str, str] = {}
@@ -97,7 +113,9 @@ def parse_diff(text: str) -> LineMap:
     current: str | None = None
     from_dev_null = False
     rename_from: str | None = None
-    old_remaining = new_remaining = 0
+    in_file = has_metadata = has_old_path = has_pair = saw_hunk = False
+    old_end = new_end = old_remaining = new_remaining = 0
+    deleted = False
     for raw_line in text.split("\n"):
         line = raw_line.removesuffix("\r")
         if old_remaining and line.startswith("-"):
@@ -107,20 +125,34 @@ def parse_diff(text: str) -> LineMap:
             new_remaining -= 1
             continue
         if old_remaining and new_remaining and line.startswith(" "):
+            if strict:
+                reliable = False
             old_remaining -= 1
             new_remaining -= 1
             continue
         if line == r"\ No newline at end of file":
             continue
+        if strict and (old_remaining or new_remaining):
+            reliable = False
         old_remaining = new_remaining = 0
         if line.startswith("diff --git "):
+            if strict and in_file and (not has_metadata or (has_old_path and not saw_hunk)):
+                reliable = False
+            in_file = True
+            has_metadata = has_old_path = has_pair = saw_hunk = deleted = False
+            old_end = new_end = 0
             current, from_dev_null, rename_from = None, False, None
         elif line.startswith("rename from "):
+            if strict and not in_file:
+                reliable = False
             raw_from = _name(line[len("rename from ") :])
             rename_from = normalize_path(raw_from) if raw_from is not None else None
             if rename_from is None:
                 reliable = False
         elif line.startswith("rename to "):
+            if strict and not in_file:
+                reliable = False
+            has_metadata = True
             raw_to = _name(line[len("rename to ") :])
             new = normalize_path(raw_to) if raw_to is not None else None
             if new is None or rename_from is None:
@@ -128,12 +160,19 @@ def parse_diff(text: str) -> LineMap:
             else:
                 renames[new] = rename_from
         elif line.startswith("--- "):
+            if strict and (not in_file or has_old_path):
+                reliable = False
+            has_metadata = has_old_path = True
             from_dev_null = line[4:].split("\t", 1)[0] == "/dev/null"
             if not from_dev_null and _path(line[4:], "a/") is None:
                 reliable = False
         elif line.startswith("+++ "):
+            if strict and (not has_old_path or has_pair):
+                reliable = False
+            has_pair = True
             target = line[4:].split("\t", 1)[0]
             if target == "/dev/null":
+                deleted = True
                 current = None  # a deleted file has no head lines
                 continue
             current = _path(line[4:], "b/")
@@ -150,8 +189,34 @@ def parse_diff(text: str) -> LineMap:
                 reliable = False
                 continue
             old_remaining, new_remaining = old_count, new_count
+            if strict:
+                old_before = old_start - bool(old_count)
+                new_before = new_start - bool(new_count)
+                if (
+                    not has_pair
+                    or not (old_count or new_count)
+                    or old_before - old_end != new_before - new_end
+                    or old_before < old_end
+                    or (from_dev_null and (old_count or old_start))
+                    or (deleted and (new_count or new_start))
+                    or (current is not None and not saw_hunk and current in files)
+                ):
+                    reliable = False
+                old_end, new_end = old_before + old_count, new_before + new_count
+            saw_hunk = True
             if current is not None:
                 files.setdefault(current, []).append((old_start, old_count, new_start, new_count))
+        elif strict and line:
+            if in_file and not has_old_path and line.startswith(_GIT_METADATA):
+                has_metadata = True
+            else:
+                reliable = False
+    if strict and (
+        old_remaining
+        or new_remaining
+        or (in_file and (not has_metadata or (has_old_path and not saw_hunk)))
+    ):
+        reliable = False
     return LineMap(
         files={p: tuple(h) for p, h in files.items()},
         added=frozenset(added),

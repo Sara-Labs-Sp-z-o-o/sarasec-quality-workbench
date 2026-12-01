@@ -47,8 +47,10 @@ app = typer.Typer(
 )
 targets_app = typer.Typer(help="Manage registered targets.", no_args_is_help=True)
 config_app = typer.Typer(help="Inspect and validate target configuration.", no_args_is_help=True)
+coverage_app = typer.Typer(help="Prepare coverage inputs.", no_args_is_help=True)
 app.add_typer(targets_app, name="targets")
 app.add_typer(config_app, name="config")
+app.add_typer(coverage_app, name="coverage")
 findings_app = typer.Typer(help="Inspect findings in stored reports.", no_args_is_help=True)
 app.add_typer(findings_app, name="findings")
 app.add_typer(plugins_app, name="plugins")
@@ -336,7 +338,7 @@ def _load_baseline(store: Store, value: str | None) -> tuple[RunRecord | None, s
     return verified(stored), f"run {value}"
 
 
-def _load_diff(path: Path | None) -> LineMap | None:
+def _load_diff(path: Path | None, *, strict: bool = False) -> LineMap | None:
     if path is None:
         return None
     try:
@@ -344,15 +346,39 @@ def _load_diff(path: Path | None) -> LineMap | None:
             data = source.read(MAX_DIFF_BYTES + 1)
         if len(data) > MAX_DIFF_BYTES:
             raise BaselineError(f"diff is larger than {MAX_DIFF_BYTES} bytes")
-        line_map = parse_diff(data.decode("utf-8", errors="replace"))
+        line_map = parse_diff(
+            data.decode("utf-8", errors="strict" if strict else "replace"), strict=strict
+        )
+    except UnicodeDecodeError as exc:
+        raise BaselineError("diff is not UTF-8") from exc
     except OSError as exc:
         raise BaselineError(f"cannot read diff: {exc.strerror}: {path}") from exc
     if not line_map.reliable:
+        if strict:
+            raise BaselineError("diff is invalid; regenerate it with git diff --no-color -U0 -M")
         raise BaselineError(
             f"diff {path} could not be read reliably (a path git quoted or one outside the "
             "repository); regenerate it with `git diff -U0 -M BASE HEAD`"
         )
     return line_map
+
+
+@coverage_app.command("scope")
+def coverage_scope(
+    diff: Annotated[Path, typer.Option("--diff", help="Complete zero-context Git diff.")],
+) -> None:
+    """Write changed head-line ranges as a versioned JSON artifact."""
+    try:
+        lines = _load_diff(diff, strict=True)
+    except BaselineError as exc:
+        raise _fail(safe_text(str(exc))) from exc
+    assert lines is not None
+    files: dict[str, list[list[int]]] = {}
+    for path, hunks in lines.files.items():
+        ranges = [[start, start + count - 1] for _, _, start, count in hunks if count]
+        if ranges:
+            files[path] = ranges
+    typer.echo(json.dumps({"schema_version": 1, "files": files}, sort_keys=True))
 
 
 def _load_renames(path: Path | None) -> dict[str, str]:

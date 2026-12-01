@@ -119,6 +119,17 @@ A waiver names one finding (`fingerprint`) or one rule together with a path glob
 
 Waivers live in the manifest, so **the manifest that decides a run must come from a revision the author of the change does not control**. In a pull request workflow, read it from the base revision and require review for changes to it. The example does this. The verdict records the policy digest, which covers thresholds and waivers.
 
+## Export changed head lines
+
+Generate a UTF-8, zero-context Git diff and pass it to the coverage scope command:
+
+```bash
+git diff --no-color -U0 -M BASE HEAD > change.diff
+sarasec coverage scope --diff change.diff > changed-lines.json
+```
+
+Replace `BASE` and `HEAD` with the revisions used for the comparison. The JSON contains repository-relative head paths and inclusive line ranges. It contains no diff source text. Deletions, binary changes, and unchanged renames contribute no head lines. The command exits 3 for incomplete or unsupported diff syntax.
+
 ## List stored findings
 
 ```bash
