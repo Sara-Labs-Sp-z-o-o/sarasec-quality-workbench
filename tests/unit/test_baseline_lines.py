@@ -211,7 +211,8 @@ def test_it_agrees_with_what_real_git_prints(tmp_path: Path) -> None:
     git("mv", "a.py", "b.py")
     git("add", "-A")
     git("commit", "-q", "-m", "head")
-    lines = parse_diff(git("diff", "-U0", "-M", base, "HEAD"))
+    lines = parse_diff(git("diff", "-U0", "-M", base, "HEAD"), strict=True)
+    assert lines.reliable
     assert lines.reliable and lines.renames == {"b.py": "a.py"}
     new_text = (tmp_path / "b.py").read_text().splitlines()
     for old_no in range(1, 21):
