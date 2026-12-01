@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots and local advice receipts), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with eleven, including a read-only service health check, two offline advisory importers (PostHog and local model advice) and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots and local advice receipts), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with thirteen independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with eleven, including a read-only service health check, two offline advisory importers (PostHog and local model advice) and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -12,6 +12,7 @@ Each check takes over an existing built-in module key through a registered alias
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
 | `org.sarasec.quality/tests` | `quality.tests` | Ingests JUnit XML (pytest `--junitxml`, Vitest, Playwright and others) | Tests that actually ran |
 | `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines and optional branch counts |
+| `org.sarasec.quality/changed_coverage` | Full plugin check ID | Ingests coverage.py JSON or LCOV with a changed head-line scope | Measured lines and changed-line coverage |
 | `org.sarasec.quality/performance_budget` | `quality.performance_budget` | Ingests Lighthouse JSON and pytest-benchmark JSON against declared budgets | Budgets judged |
 
 ## Try the offline artifact demo
@@ -349,9 +350,9 @@ git diff --no-color -U0 -M BASE HEAD -- src/ > change.diff
 sarasec coverage scope --diff change.diff > reports/changed-lines.json
 ```
 
-Set `changed_scope: reports/changed-lines.json` and `min_changed_line_percent: 80` on `org.sarasec.quality/coverage`. The plugin checks the measured lines in the supplied head ranges. Missing coverage for a scoped file or a missing scope makes the check incomplete. If no measured lines changed, the report says so and skips the changed-line floor. The scope carries paths and line numbers. Generate it in the trusted CI job alongside the coverage evidence.
+Select `org.sarasec.quality/changed_coverage` in the profile and configure it with `reports`, `changed_scope: reports/changed-lines.json`, and `min_changed_line_percent: 80`. This check accepts coverage.py JSON and LCOV. The overall coverage check has its own outcome. The plugin checks the measured lines in the supplied head ranges. Missing coverage for a scoped file or a missing scope makes the check incomplete. If no measured lines changed, the report says so and skips the changed-line floor. The scope carries paths and line numbers. Generate it in the trusted CI job alongside the coverage evidence.
 
-For a baseline-aware gate, generate the baseline's scope by comparing the base revision to itself and use the same coverage configuration on both revisions. The head's `coverage.changed-line-below-threshold` finding is evaluated using the existing findings policy. Set the floor to zero to disable it.
+For a baseline-aware gate, generate the baseline's scope by comparing the base revision to itself and use the same coverage configuration on both revisions. The head's `coverage.changed-line-below-threshold` finding is evaluated using the existing findings policy. Set the check to off to disable it.
 
 ## Known limitations
 

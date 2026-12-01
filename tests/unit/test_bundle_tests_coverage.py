@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import changed_coverage_check
 import coverage_check
 import pytest
 import tests_check
@@ -556,7 +557,7 @@ def test_changed_line_floor_uses_the_scope_intersection(tmp_path: Path, repo: Pa
     settings = reports(
         "reports/coverage.json", changed_scope="reports/changed.json", min_changed_line_percent=75
     )
-    record = run_key(tmp_path, repo, "quality.coverage", settings)
+    record = run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings)
     result = module_of(record)
     assert result.status is ModuleStatus.FINDINGS
     assert [issue.rule_id for issue in result.findings] == ["coverage.changed-line-below-threshold"]
@@ -564,7 +565,7 @@ def test_changed_line_floor_uses_the_scope_intersection(tmp_path: Path, repo: Pa
     assert record.scanner_versions["changed-line-scope"].startswith("sha256:")
 
 
-def test_missing_changed_paths_preserve_other_findings(tmp_path: Path, repo: Path) -> None:
+def test_missing_changed_paths_make_the_check_incomplete(tmp_path: Path, repo: Path) -> None:
     put(repo, "reports/coverage.json", COVERAGE_JSON)
     put(
         repo,
@@ -575,12 +576,32 @@ def test_missing_changed_paths_preserve_other_findings(tmp_path: Path, repo: Pat
         "reports/coverage.json",
         changed_scope="reports/changed.json",
         min_changed_line_percent=75,
-        min_line_percent=100,
     )
-    result = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    result = module_of(run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings))
     assert result.status is ModuleStatus.INCOMPLETE
     assert "src/missing.py" in (result.reason or "")
-    assert [issue.rule_id for issue in result.findings] == ["coverage.below-threshold"]
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "SF:src/a.py\nDA:1,1\nLF:2\nLH:1\nend_of_record\n",
+        "SF:src/a.py\nDA:1,1\n",
+        '{"meta":{},"files":{"src/a.py":{"executed_lines":[1],"missing_lines":[],'
+        '"summary":{"num_statements":2}}}}',
+    ],
+)
+def test_incomplete_line_report_cannot_satisfy_changed_floor(
+    report: str, tmp_path: Path, repo: Path
+) -> None:
+    put(repo, "reports/coverage", report)
+    put(repo, "reports/changed.json", '{"schema_version":1,"files":{"src/a.py":[[2,2]]}}')
+    settings = reports(
+        "reports/coverage", changed_scope="reports/changed.json", min_changed_line_percent=100
+    )
+    result = module_of(run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "evidence unavailable" in (result.reason or "")
 
 
 def test_empty_scope_identifies_no_measured_changes(tmp_path: Path, repo: Path) -> None:
@@ -589,7 +610,7 @@ def test_empty_scope_identifies_no_measured_changes(tmp_path: Path, repo: Path) 
     settings = reports(
         "reports/coverage.json", changed_scope="reports/changed.json", min_changed_line_percent=75
     )
-    result = module_of(run_key(tmp_path, repo, "quality.coverage", settings))
+    result = module_of(run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings))
     assert result.status is ModuleStatus.PASSED
     assert result.coverage and "no measured head lines changed" in (result.coverage.detail or "")
 
@@ -605,7 +626,7 @@ def test_empty_scope_identifies_no_measured_changes(tmp_path: Path, repo: Path) 
 )
 def test_invalid_changed_line_scope_is_refused(scope: str) -> None:
     with pytest.raises(CheckError):
-        coverage_check._read_changed_scope(art(scope, "scope.json"))
+        changed_coverage_check._read_changed_scope(art(scope, "scope.json"))
 
 
 def test_critical_path_meeting_its_minimum_passes(tmp_path: Path, repo: Path) -> None:
