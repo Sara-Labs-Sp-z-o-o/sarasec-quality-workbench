@@ -88,17 +88,19 @@ class ModuleDraft:
 
     def set_profile_members(self, profile: str, selected: tuple[str, ...]) -> None:
         previous = self.manifest().effective_profiles()[profile]
-        ordered = tuple(key for key in previous if key in selected) + tuple(
-            key for key in selected if key not in previous
-        )
-        if ordered == previous:
+        if set(selected) == set(previous):
             return
-        proposed = deepcopy(self.data)
         original = Manifest.model_validate(self.original).effective_profiles()[profile]
-        if ordered == original and profile not in self.original["profiles"]:
-            proposed["profiles"].pop(profile, None)
+        proposed = deepcopy(self.data)
+        if set(selected) == set(original):
+            if profile in self.original["profiles"]:
+                proposed["profiles"][profile] = list(original)
+            else:
+                proposed["profiles"].pop(profile, None)
         else:
-            proposed["profiles"][profile] = list(ordered)
+            ordered = [key for key in previous if key in selected]
+            ordered.extend(key for key in selected if key not in previous)
+            proposed["profiles"][profile] = ordered
         Manifest.model_validate(proposed)
         self.data = proposed
 
@@ -908,9 +910,12 @@ class ModulesScreen(Screen[None]):
             return
         manifest = self.draft.manifest()
         profile = self.profile or manifest.execution.default_profile
-        keys = tuple(key for key in self.keys if not key.startswith("integrations."))
+        keys = [spec.key for spec in MODULES]
+        plugin_keys = {check.check_id for check in self.draft.registry.checks()}
+        plugin_keys.update(key for key in manifest.effective_profiles()[profile] if "/" in key)
+        keys.extend(sorted(plugin_keys))
         self.app.push_screen(
-            ProfileChecksScreen(profile, keys, manifest.effective_profiles()[profile]),
+            ProfileChecksScreen(profile, tuple(keys), manifest.effective_profiles()[profile]),
             lambda members: self._after_profile_checks(profile, members),
         )
 

@@ -56,19 +56,31 @@ def validate_module_configuration(
             raise ConfigError(f"{profile}: {exc}") from exc
 
 
-def _check_network_changes(base: Manifest, updated: Manifest, registry: PluginRegistry) -> None:
-    # The version-controlled manifest remains the source for active network checks.
-    # Compare against the current registry at read time as aliases and permissions can change.
-    original_profiles = base.effective_profiles()
-    for profile, members in updated.effective_profiles().items():
-        for key in sorted(set(members) - set(original_profiles.get(profile, ()))):
+def _check_profile_changes(base: Manifest, updated: Manifest, registry: PluginRegistry) -> None:
+    original = base.effective_profiles()
+    profiles = updated.effective_profiles()
+    if profiles.keys() != original.keys():
+        raise ConfigError("Local revisions can only edit existing profile definitions.")
+    for profile, members in profiles.items():
+        for key in sorted(set(members) ^ set(original[profile])):
             registered = registry.check(key)
             spec = MODULES_BY_KEY.get(key)
             if (registered is not None and registered.check.permissions.network) or (
                 spec is not None
-                and (spec.network_active or effective_module(updated, spec)[3] == "cloud")
+                and (
+                    spec.network_active
+                    or any(
+                        effective_module(manifest, spec)[3] == "cloud"
+                        for manifest in (base, updated)
+                    )
+                )
             ):
                 raise ConfigError(f"{profile}: configure network check membership in the manifest")
+
+
+def _check_network_changes(base: Manifest, updated: Manifest, registry: PluginRegistry) -> None:
+    # The version-controlled manifest remains the source for active network checks.
+    # Compare against the current registry at read time as aliases and permissions can change.
     for spec in MODULES:
         before = base.checks.get(spec.group, {}).get(spec.name)
         after = updated.checks.get(spec.group, {}).get(spec.name)
@@ -181,12 +193,13 @@ class ModuleConfiguration:
             )
         except ValueError as exc:
             raise ConfigError(f"{label} is invalid") from exc
-        if updated.effective_profiles().keys() != base.manifest.effective_profiles().keys():
-            raise ConfigError(f"{label} can only edit existing profile definitions.")
-        if base.manifest.execution.network != "denied":
-            _check_network_changes(
-                base.manifest, updated, self.registry or load_registry(self.store)
-            )
+        network_allowed = base.manifest.execution.network != "denied"
+        if "profiles" in fields or network_allowed:
+            registry = self.registry or load_registry(self.store)
+            if "profiles" in fields:
+                _check_profile_changes(base.manifest, updated, registry)
+            if network_allowed:
+                _check_network_changes(base.manifest, updated, registry)
         return LoadedManifest(updated, base.path, manifest_digest(updated))
 
     def prepare(
