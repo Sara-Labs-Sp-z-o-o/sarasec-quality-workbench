@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
 import sqlite3
@@ -11,6 +12,7 @@ from copy import deepcopy
 from pydantic import ValidationError
 from rich.highlighter import JSONHighlighter
 from rich.text import Text
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
@@ -29,12 +31,15 @@ from sarasec.core.module_config import (
 )
 from sarasec.core.modules import INTEGRATION_NETWORK, INTEGRATIONS, MODULES, MODULES_BY_KEY
 from sarasec.core.planner import effective_module
-from sarasec.core.store import ModuleRevision, StoreError
+from sarasec.core.store import ModuleRevision, Store, StoreError
 from sarasec.core.text import safe_text
+from sarasec.findings.models import RunRecord
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 from sarasec.tui.advice import AdvicePreviewScreen
+from sarasec.tui.findings import clean, status_style
 from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.overview import read_latest_attempt
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.posthog import POSTHOG_CHECK_ID, PostHogPreviewScreen
 from sarasec.tui.tables import COMPACT_TABLE_WIDTH, table_headings
@@ -585,11 +590,12 @@ class ModulesScreen(Screen[None]):
         Binding("r", "reset", "Rollback"),
         Binding("ctrl+s", "save", "Save"),
         Binding("slash", "search", "Search"),
+        Binding("f5", "reload_results", "Refresh"),
         Binding("enter", "inspect_plugin", "Plugin details", priority=True),
     ]
     CSS = """
     #modules-content { height: 1fr; padding: 0 1; }
-    #modules-help { height: auto; }
+    #modules-help, #modules-recorded-run { height: auto; }
     #module-table { height: 1fr; min-height: 3; scrollbar-size-vertical: 1; }
     #module-table .datatable--header { text-style: bold; color: $text-accent; }
     #module-status { height: auto; }
@@ -602,12 +608,15 @@ class ModulesScreen(Screen[None]):
         *,
         local: tuple[ModuleConfiguration, ModuleConfigurationState] | None = None,
         repository_manifest: LoadedManifest | None = None,
+        store: Store | None = None,
     ) -> None:
         super().__init__()
         self.draft = ModuleDraft(manifest, registry)
         self._table_width: int | None = None
         self.local = local
         self.repository_manifest = repository_manifest
+        self.store = store
+        self.record: RunRecord | None = None
         self.visible_keys: list[str] = []
         self.invalid_plugins = [
             f"{plugin.plugin_id}: {plugin.reason or plugin.availability.value}"
@@ -663,6 +672,8 @@ class ModulesScreen(Screen[None]):
         yield Header()
         with VerticalScroll(id="modules-content"):
             yield Static(self._help(), id="modules-help", markup=False)
+            if self.store is not None:
+                yield Static("Loading latest attempt…", id="modules-recorded-run", markup=False)
             yield Input(placeholder="Filter modules (/ to focus)", id="module-filter", compact=True)
             yield DataTable(id="module-table", cursor_type="row", zebra_stripes=True)
             yield Static(
@@ -673,6 +684,8 @@ class ModulesScreen(Screen[None]):
         yield ShortcutFooter()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "reload_results":
+            return self.store is not None
         if action == "save" and self.local is None:
             return False
         return True
@@ -681,6 +694,33 @@ class ModulesScreen(Screen[None]):
         table = self.query_one(DataTable)
         self.refresh_rows()
         table.focus()
+        if self.store is not None:
+            self.action_reload_results()
+
+    @work(exclusive=True)
+    async def action_reload_results(self) -> None:
+        if self.store is None:
+            return
+        self.record = None
+        current = self.query_one("#modules-recorded-run", Static)
+        current.update("Loading latest attempt…")
+        self.refresh_rows()
+        target = self.draft.manifest().target
+        try:
+            self.record, note = await asyncio.to_thread(
+                read_latest_attempt, self.store, target.id, target.repository
+            )
+        except (StoreError, OSError, sqlite3.Error, ValueError) as exc:
+            note = Text(f"Cannot load latest attempt: {clean(exc)}", style="red", overflow="fold")
+        if self.record is not None:
+            note = Text(overflow="fold")
+            note.append("LATEST ATTEMPT  ", style="bold cyan")
+            note.append(clean(self.record.run_id), style="bold")
+            note.append(f"  ·  {clean(self.record.profile)}  ·  {clean(self.record.finished_at)}")
+            revision = clean(self.record.head_sha or "not recorded")
+            note.append(f"  ·  Declared HEAD {revision}", style="dim")
+        current.update(note)
+        self.refresh_rows()
 
     def on_resize(self, event: Resize) -> None:
         if self._table_width is not None and event.size.width != self._table_width:
@@ -713,12 +753,16 @@ class ModulesScreen(Screen[None]):
         else:
             flexible = available - 27
             name_width = flexible // 2
-            headings = table_headings("Module", "Mode", "Source", "Network", "Provider / status")
+            last_column = "Provider / result" if self.store else "Provider / status"
+            headings = table_headings("Module", "Mode", "Source", "Network", last_column)
             widths = (name_width, 10, 9, 8, flexible - name_width)
         for heading, column_width in zip(headings, widths, strict=True):
             table.add_column(heading, width=column_width)
         base = self.local[1].base.manifest if self.local is not None else None
         current = self.local[1].effective.manifest if self.local is not None else None
+        recorded = (
+            {module.key: module.status for module in self.record.modules} if self.record else {}
+        )
         for key in self.visible_keys:
             mode, source = self.draft.mode(key)
             spec = MODULES_BY_KEY.get(key)
@@ -764,19 +808,25 @@ class ModulesScreen(Screen[None]):
                 f"{registered.plugin.plugin_id} ({availability})" if registered else availability
             )
             label = Text(safe_text(key), style="bold", overflow="fold")
+            result = Text(overflow="fold")
+            if self.record is not None and not key.startswith("integrations."):
+                outcome = recorded.get(key)
+                result.append("Last: ", style="dim")
+                result.append(
+                    outcome.value if outcome is not None else "not in report",
+                    style=status_style(outcome.value) if outcome is not None else "dim",
+                )
+                result.append("\n")
             if compact:
-                details = Text(
-                    f"Mode: {safe_text(mode)} ({safe_text(source)})\n"
-                    f"Network: {safe_text(network)}\n{safe_text(provider)}",
-                    overflow="fold",
-                )
-                table.add_row(label, details, height=None)
+                result.append(f"Mode: {safe_text(mode)} ({safe_text(source)})\n")
+                result.append(f"Network: {safe_text(network)}\n{safe_text(provider)}")
+                table.add_row(label, result, height=None)
             else:
+                result.append(safe_text(provider))
                 cells = (
-                    Text(safe_text(value), overflow="fold")
-                    for value in (mode, source, network, provider)
+                    Text(safe_text(value), overflow="fold") for value in (mode, source, network)
                 )
-                table.add_row(label, *cells, height=None)
+                table.add_row(label, *cells, result, height=None)
         if self.visible_keys:
             table.move_cursor(row=min(cursor, len(self.visible_keys) - 1))
 

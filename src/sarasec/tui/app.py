@@ -109,6 +109,7 @@ class HelpScreen(ModalScreen[None]):
                 "Modules",
                 (
                     ("D / V", "Preview and validate draft changes"),
+                    ("F5", "Refresh recorded outcomes"),
                     ("Ctrl+S", "Save draft as a local revision"),
                     ("R", "Restore an earlier revision or discard the draft"),
                 ),
@@ -297,15 +298,6 @@ class WorkbenchApp(App[None]):
             )
             status.update(f"No targets registered. {hint}")
             return
-        if registered_id is not None:
-            tip = (
-                "Press Enter to select."
-                if any(target.id == registered_id for target in self.targets)
-                else "That target is no longer listed."
-            )
-            status.update(f"Registered {safe_text(registered_id)}. {tip}")
-        else:
-            status.update("Select a target. No scan will be started.")
         self.query_one("#target-columns", Static).display = True
         rows = []
         for target in self.targets:
@@ -323,7 +315,16 @@ class WorkbenchApp(App[None]):
                 None,
             )
         if not preserve_selection:
-            target_list.focus()
+            target_list.screen.set_focus(target_list)
+        if registered_id is not None:
+            tip = (
+                "Press Enter to select."
+                if any(target.id == registered_id for target in self.targets)
+                else "That target is no longer listed."
+            )
+            status.update(f"Registered {safe_text(registered_id)}. {tip}")
+        else:
+            status.update("Select a target. No scan will be started.")
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         index = event.index
@@ -452,7 +453,11 @@ class WorkbenchApp(App[None]):
             local = (config, state) if config is not None and config.local else None
             self.push_screen(
                 ModulesScreen(
-                    state.effective.manifest, registry, local=local, repository_manifest=state.base
+                    state.effective.manifest,
+                    registry,
+                    local=local,
+                    repository_manifest=state.base,
+                    store=self.store,
                 )
             )
 
