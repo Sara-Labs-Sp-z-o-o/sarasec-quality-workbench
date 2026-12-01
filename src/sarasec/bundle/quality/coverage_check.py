@@ -232,6 +232,9 @@ def _lcov_file_branches(records: list[str], report: str, path: str) -> FileBranc
         branches[key] = hits > 0, bool(unreachable)
     measured = [hit for hit, unreachable in branches.values() if not unreachable]
     total, hit = len(measured), sum(measured)
+    if branches and not total and not summary:
+        # LCOV may emit unreachable edges without branch summaries when all are excluded.
+        return FileBranches(0, {}, lcov_missing=0)
     if summary.get("BRF") != total or summary.get("BRH", 0 if not branches else None) != hit:
         return None
     return FileBranches(total, {}, lcov_missing=total - hit)

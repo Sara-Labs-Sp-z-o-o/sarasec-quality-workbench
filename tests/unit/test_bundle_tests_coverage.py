@@ -485,6 +485,14 @@ def test_lcov_branch_metadata_keeps_edge_hits_and_excludes_unreachable(repo: Pat
     assert (parsed.branches["src/a.py"].total, parsed.branches["src/a.py"].missing) == (2, 1)
 
 
+def test_all_unreachable_lcov_section_can_omit_branch_summaries(repo: Path) -> None:
+    trace = LCOV_BRANCHES + "SF:src/b.py\nDA:1,1\nBRDA:1,U0,0,-\nend_of_record\n"
+    parsed = coverage_check.parse_report(art(trace, "lcov.info"), str(repo), collect_branches=True)
+    assert parsed.branches is not None
+    assert parsed.branches["src/b.py"].total == 0
+    assert parsed.branches["src/a.py"].total == 2
+
+
 @pytest.mark.parametrize(
     "text",
     [
