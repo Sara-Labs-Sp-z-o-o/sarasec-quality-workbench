@@ -744,7 +744,7 @@ async def test_add_target_rejects_invalid_files_and_duplicate_ids(tmp_path: Path
         field.value = str(duplicate)
         await pilot.press("enter")
         async with asyncio.timeout(5):
-            while not submit.has_focus:
+            while not submit.has_focus or submit.has_class("-active"):
                 await pilot.pause(0.02)
         await pilot.press("enter")
         async with asyncio.timeout(5):
