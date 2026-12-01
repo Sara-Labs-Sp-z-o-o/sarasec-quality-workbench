@@ -115,6 +115,13 @@ class HelpScreen(ModalScreen[None]):
                 ),
             )
             yield self._shortcuts(
+                "Run monitor",
+                (
+                    ("T", "Retry a failed offline check"),
+                    ("Ctrl+X", "Request cancellation while a run is active"),
+                ),
+            )
+            yield self._shortcuts(
                 "Results",
                 (
                     ("/", "Search findings"),

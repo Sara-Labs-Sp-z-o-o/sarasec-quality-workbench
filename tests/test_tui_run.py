@@ -1345,3 +1345,111 @@ async def test_the_run_screen_tolerates_its_form_being_torn_down(tmp_path: Path)
         assert screen.check_action("back", ()) is True  # bindings are re-checked while closing
         await screen._load_initial_values()  # a late loader must not raise
         assert screen.is_attached
+
+
+def test_single_check_retry_marks_omitted_checks_incomplete() -> None:
+    from dataclasses import replace
+
+    from sarasec.core.planner import PlanStatus
+    from sarasec.tui.run import _retry_plan
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    planned = [entry for entry in plan.entries if entry.status is PlanStatus.PLANNED]
+    selected, other = planned[:2]
+    scoped = _retry_plan(plan, selected.key)
+    scoped_keys = [entry.key for entry in scoped.entries if entry.status is PlanStatus.PLANNED]
+    assert scoped_keys == [selected.key]
+    assert next(entry for entry in scoped.entries if entry.key == other.key).status is (
+        PlanStatus.NOT_CONFIGURED
+    )
+    assert scoped.digest != plan.digest
+    assert (scoped.profile, scoped.context, scoped.manifest_digest) == (
+        plan.profile,
+        plan.context,
+        plan.manifest_digest,
+    )
+    network = replace(plan, entries=(replace(selected, network_active=True), other))
+    with pytest.raises(ValueError, match="offline"):
+        _retry_plan(network, selected.key)
+    with pytest.raises(ValueError, match="local"):
+        _retry_plan(replace(plan, context=Context.PULL_REQUEST), selected.key)
+
+
+async def test_retry_opens_setup_and_persists_a_separate_partial_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from policy_support import module, record
+    from textual.widgets import Input, Static
+
+    from sarasec.core.adapter import AdapterContext, AdapterResult
+    from sarasec.core.planner import PlanStatus
+    from sarasec.findings.models import Coverage, ModuleStatus
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RetryCheckScreen, RunScreen
+
+    class SuccessfulAdapter:
+        capability_version = "1"
+        advisory = False
+
+        def __init__(self, key: str) -> None:
+            self.key = key
+
+        def run(self, ctx: AdapterContext) -> AdapterResult:
+            executed.append(ctx.entry.key)
+            return AdapterResult(coverage=Coverage(analyzed=1))
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    target = loaded.manifest.target
+    sample = record(
+        module("quality.ruff", status=ModuleStatus.ERROR),
+        module("quality.mypy", status=ModuleStatus.ERROR),
+        target=target.id,
+        repository=target.repository,
+        status=RunStatus.INCOMPLETE,
+    )
+    executed: list[str] = []
+    monkeypatch.setattr(
+        "sarasec.tui.run.default_adapters",
+        lambda: {key: SuccessfulAdapter(key) for key in ("quality.ruff", "quality.mypy")},
+    )
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    store = Store(tmp_path / "state")
+    store.save_run(sample)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 16)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store, checkout=checkout)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: screen.ready, "run setup")
+        screen._finish(sample, None)
+        await pilot.press("t")
+        await _until(pilot, lambda: isinstance(app.screen, RetryCheckScreen), "retry chooser")
+        await pilot.press("enter")
+        await _until(
+            pilot,
+            lambda: isinstance(app.screen, RunScreen) and app.screen is not screen,
+            "scoped setup",
+        )
+        scoped = app.screen
+        assert isinstance(scoped, RunScreen)
+        await _until(pilot, lambda: scoped.ready, "scoped checkout")
+        assert "Other planned checks remain incomplete" in str(
+            scoped.query_one(".section-help", Static).content
+        )
+        assert scoped.query_one("#run-repo", Input).value == str(checkout)
+        assert not executed
+        planned = [entry.key for entry in scoped.plan.entries if entry.status is PlanStatus.PLANNED]
+        assert planned == ["quality.ruff"]
+        await pilot.press("ctrl+enter")
+        await _until(pilot, lambda: scoped.record is not None, "saved scoped report")
+        result = scoped.record
+        assert result is not None
+        assert result.status is RunStatus.INCOMPLETE
+        assert result.module_status["quality.ruff"] == "passed"
+        assert result.module_status["quality.mypy"] == "incomplete"
+        assert store.get_run(result.run_id) == result
+        assert store.get_run(sample.run_id) == sample
+    assert executed == ["quality.ruff"]
