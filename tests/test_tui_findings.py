@@ -192,19 +192,10 @@ async def test_target_overview_shortcut_appears_for_invalid_target(tmp_path: Pat
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 24)) as pilot:
         targets = app.screen
-        footer = targets.query_one(ShortcutFooter)
         await pilot.press("down", "enter")
-        await until(
-            pilot,
-            lambda: any(
-                key.active.binding.action == "overview" for key in footer.query(ShortcutKey)
-            ),
-            "overview shortcut for invalid target",
+        await click_footer_key(
+            pilot, targets, "o", lambda: isinstance(app.screen, TargetOverviewScreen)
         )
-        key = next(
-            key for key in footer.query(ShortcutKey) if key.active.binding.action == "overview"
-        )
-        assert await pilot.click(key)
         await until(
             pilot,
             lambda: (
