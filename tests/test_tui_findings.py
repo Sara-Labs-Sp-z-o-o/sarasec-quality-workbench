@@ -1770,3 +1770,202 @@ async def test_modules_show_latest_attempt_outcomes_and_do_not_reuse_old_report(
         assert "Last:" not in row_text("quality.ruff")
         assert table.cursor_row == selected
     assert store.get_run(run.run_id) == run
+
+
+def _committed_source(tmp_path: Path) -> tuple[Path, str]:
+    import subprocess
+
+    checkout = tmp_path / "source-checkout"
+    checkout.mkdir()
+    source = checkout / "src"
+    source.mkdir()
+    path = source / "a.py"
+    path.write_text(
+        "message = 'recorded source'\napi_key = 'synthetic-preview-secret-value'\n",
+        encoding="utf-8",
+    )
+    (source / "multiline.txt").write_text(
+        "before\n-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----\nafter\n",
+        encoding="utf-8",
+    )
+    (source / "long.py").write_text("a" * 1025, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    subprocess.run(["git", "add", "src"], cwd=checkout, check=True)
+    link = subprocess.check_output(
+        ["git", "hash-object", "-w", "--stdin"], input="../outside.txt", cwd=checkout, text=True
+    ).strip()
+    subprocess.run(
+        ["git", "update-index", "--add", "--cacheinfo", f"120000,{link},link.py"],
+        cwd=checkout,
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=SaraSec Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "Add synthetic source",
+        ],
+        cwd=checkout,
+        check=True,
+    )
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+    path.write_text("message = 'uncommitted source'\n", encoding="utf-8")
+    return checkout, head
+
+
+def test_source_excerpt_reads_committed_text_and_rejects_non_checkout_paths(tmp_path: Path) -> None:
+    import subprocess
+
+    from sarasec.tui.source_preview import read_source_excerpt
+
+    checkout, head = _committed_source(tmp_path)
+    excerpt, first, last = read_source_excerpt(checkout, head, "src/a.py", 2)
+    assert (first, last) == (1, 2)
+    assert "recorded source" in excerpt and "uncommitted source" not in excerpt
+    assert "synthetic-preview-secret-value" not in excerpt and "[REDACTED]" in excerpt
+    with pytest.raises(ValueError, match="checkout root"):
+        read_source_excerpt(checkout / "src", head, "src/a.py", 1)
+    with pytest.raises(ValueError, match="coordinates"):
+        read_source_excerpt(checkout, head, "../a.py", 1)
+    with pytest.raises(ValueError, match="outside"):
+        read_source_excerpt(checkout, head, "src/a.py", 3)
+    with pytest.raises(ValueError, match="regular file"):
+        read_source_excerpt(checkout, head, "link.py", 1)
+    with pytest.raises(ValueError, match="line numbering"):
+        read_source_excerpt(checkout, head, "src/multiline.txt", 5)
+    with pytest.raises(ValueError, match="line that exceeds"):
+        read_source_excerpt(checkout, head, "src/long.py", 1)
+    tree = subprocess.check_output(
+        ["git", "rev-parse", "HEAD^{tree}"], cwd=checkout, text=True
+    ).strip()
+    with pytest.raises(ValueError, match="unavailable|exact commit"):
+        read_source_excerpt(checkout, tree, "src/a.py", 1)
+
+
+def test_source_preview_refuses_git_without_no_lazy_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from sarasec.tui.source_preview import read_source_excerpt
+
+    commands: list[str] = []
+
+    def old_git(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        commands.append(argv[-1])
+        return subprocess.CompletedProcess(argv, 0, stdout=b"git version 2.45.0")
+
+    monkeypatch.setattr(subprocess, "run", old_git)
+    with pytest.raises(ValueError, match="requires Git 2.46"):
+        read_source_excerpt(tmp_path, "a" * 40, "src/a.py", 1)
+    assert commands == ["version"]
+
+
+def test_source_preview_bounds_actual_blob_output() -> None:
+    import os
+    import sys
+
+    from sarasec.tui.source_preview import _read_blob
+
+    argv = (sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * 100000)")
+    with pytest.raises(ValueError, match="size limit"):
+        _read_blob(argv, dict(os.environ))
+
+
+async def test_finding_location_opens_committed_source_on_explicit_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.tui import source_preview
+    from sarasec.tui.source_preview import SourcePreviewScreen
+
+    reads: list[tuple[Path, str, str, int]] = []
+    release = threading.Event()
+    read = source_preview.read_source_excerpt
+
+    def track(root: Path, revision: str, relative: str, line: int) -> tuple[str, int, int]:
+        reads.append((root, revision, relative, line))
+        if not release.wait(5):
+            raise AssertionError("test did not release the source read")
+        return read(root, revision, relative, line)
+
+    monkeypatch.setattr(source_preview, "read_source_excerpt", track)
+
+    checkout, head = _committed_source(tmp_path)
+    app, store = app_with_target(tmp_path)
+    normalized = normalize_findings(
+        [
+            RawFinding(
+                rule_id="E501",
+                category="lint",
+                severity=Severity.MEDIUM,
+                confidence=Confidence.HIGH,
+                path="src/a.py",
+                message="Synthetic issue",
+                span=Span(line_start=2),
+            )
+        ],
+        engine="ruff",
+        engine_version="1",
+        seen_at="2026-01-01T00:00:00+00:00",
+    )
+    run = record(
+        module(findings=tuple(normalized)),
+        target="demo-app",
+        repository="example-org/demo-app",
+        head=head,
+    ).model_copy(
+        update={
+            "checkout": CheckoutProvenance(
+                observed_head=head,
+                head_after=head,
+                state_before="clean",
+                state_after="clean",
+                revision_matches=True,
+            )
+        }
+    )
+    store.save_run(run)
+    async with app.run_test(size=(80, 14)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter", "l")
+        await until(pilot, lambda: isinstance(app.screen, FindingLocationScreen), "location view")
+        location_screen = app.screen
+        await pilot.press("s")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, SourcePreviewScreen)
+                and bool(app.screen.query("#source-checkout"))
+            ),
+            "source setup",
+        )
+        screen = app.screen
+        assert isinstance(screen, SourcePreviewScreen)
+        field = screen.query_one("#source-checkout", Input)
+        button = screen.query_one("#read-committed-file", Button)
+        rendered = screen.query_one("#source-excerpt", Static)
+        await until(pilot, lambda: field.has_focus, "checkout field focus")
+        field.value = str(checkout)
+        await pilot.press("enter")
+        await until(pilot, lambda: button.has_focus, "explicit read button focus")
+        assert not rendered.content and not reads
+        await pilot.press("enter")
+        try:
+            await until(pilot, lambda: bool(reads), "an active source read")
+            await pilot.press("escape")
+            assert screen.is_active
+        finally:
+            release.set()
+        await until(pilot, lambda: isinstance(rendered.content, Syntax), "committed source excerpt")
+        excerpt = rendered.content
+        assert isinstance(excerpt, Syntax)
+        assert "recorded source" in excerpt.code and "uncommitted source" not in excerpt.code
+        assert "synthetic-preview-secret-value" not in excerpt.code
+        assert reads == [(checkout, head, "src/a.py", 2)]
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is location_screen, "return to finding location")
+    assert store.get_run(run.run_id) == run
