@@ -130,6 +130,9 @@ def read_source_excerpt(
         except subprocess.CalledProcessError:
             raise ValueError("The committed file is unavailable in this checkout.") from None
 
+    version = re.match(rb"git version (\d+)\.(\d+)", git("version"))
+    if version is None or (int(version[1]), int(version[2])) < (2, 46):
+        raise ValueError("Source preview requires Git 2.46 or newer to disable lazy fetching.")
     if git("rev-parse", "--is-inside-work-tree", "--show-prefix").strip() != b"true":
         raise ValueError("Choose the checkout root folder.")
     top_level = Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n")))

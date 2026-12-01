@@ -1847,6 +1847,25 @@ def test_source_excerpt_reads_committed_text_and_rejects_non_checkout_paths(tmp_
         read_source_excerpt(checkout, tree, "src/a.py", 1)
 
 
+def test_source_preview_refuses_git_without_no_lazy_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from sarasec.tui.source_preview import read_source_excerpt
+
+    commands: list[str] = []
+
+    def old_git(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        commands.append(argv[-1])
+        return subprocess.CompletedProcess(argv, 0, stdout=b"git version 2.45.0")
+
+    monkeypatch.setattr(subprocess, "run", old_git)
+    with pytest.raises(ValueError, match="requires Git 2.46"):
+        read_source_excerpt(tmp_path, "a" * 40, "src/a.py", 1)
+    assert commands == ["version"]
+
+
 def test_source_preview_bounds_actual_blob_output() -> None:
     import os
     import sys
