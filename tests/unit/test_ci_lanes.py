@@ -50,22 +50,34 @@ def test_readme_screenshot_gallery_is_complete() -> None:
     assert not LANES["screenshot_errors"](REPO)
 
 
-def test_screenshot_check_catches_a_missing_link_and_invalid_file(tmp_path: Path) -> None:
+def test_screenshot_check_catches_absent_markdown_and_invalid_file(tmp_path: Path) -> None:
     gallery = tmp_path / LANES["GALLERY"]
     gallery.mkdir(parents=True)
     names = sorted(LANES["CORE_SCREENSHOTS"])
     for name in names:
-        (gallery / name).write_bytes(LANES["PNG_HEADER"])
-    (gallery / names[-1]).write_text("not an image", encoding="utf-8")
+        (gallery / name).write_bytes((REPO / LANES["GALLERY"] / name).read_bytes())
+    (gallery / names[-1]).write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    commented = f"<!-- ![Demo](docs/assets/screenshots/{names[0]}) -->"
+    truncated = f"![Demo](docs/assets/screenshots/{names[1]}"
+    fenced = f"`````markdown\n![Demo](docs/assets/screenshots/{names[2]})\n``````"
     (tmp_path / "README.md").write_text(
-        "\n".join(f"![Demo](docs/assets/screenshots/{name})" for name in names[:-1])
-        + "\n![Broken](docs/assets/screenshots/missing.png)",
+        "\n".join(
+            [
+                commented,
+                truncated,
+                fenced,
+                f"![Present](docs/assets/screenshots/{names[3]})",
+                "![Broken](./docs/assets/screenshots/missing.png)",
+            ]
+        ),
         encoding="utf-8",
     )
     errors = LANES["screenshot_errors"](tmp_path)
-    assert any("missing an image reference" in error and names[-1] in error for error in errors)
+    for name in (*names[:3], names[-1]):
+        assert any("missing an image reference" in error and name in error for error in errors)
     assert any("Invalid PNG" in error and names[-1] in error for error in errors)
     assert any("Missing regular screenshot" in error and "missing.png" in error for error in errors)
+    assert not any(names[3] in error for error in errors)
 
 
 @pytest.fixture
