@@ -20,6 +20,8 @@ from sarasec.plugins.package import package_digest
 runner = CliRunner()
 PLUGIN_ID = "org.sarasec.quality"
 SECURITY_ID = "org.sarasec.security"
+# The autouse state fixture clears CI markers before tests exercise the local context.
+_ON_GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 def test_lock_matches_the_bundled_packages() -> None:
@@ -134,7 +136,7 @@ needs_bundle_sandbox = pytest.mark.skipif(
 )
 def test_documented_offline_artifact_demo() -> None:
     if sys.platform != "win32" and not sandbox_available():
-        if sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS") == "true":
+        if sys.platform == "linux" and _ON_GITHUB_ACTIONS:
             pytest.fail("the Linux quick-start demo requires a working bubblewrap sandbox")
         pytest.skip("no OS sandbox on this host")
 
