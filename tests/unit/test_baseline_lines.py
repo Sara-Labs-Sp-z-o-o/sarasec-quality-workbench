@@ -27,6 +27,44 @@ def test_a_replaced_line_is_touched_and_its_neighbours_are_not() -> None:
     assert [lines.base_to_head("src/a.py", n) for n in (4, 5, 6)] == [4, None, 6]
 
 
+def test_header_like_source_lines_do_not_change_the_hunk_path() -> None:
+    text = file_diff(
+        "src/a.py",
+        "@@ -5 +5 @@",
+        "--- removed source text",
+        "+++ b/decoy.py",
+        "@@ -9 +9 @@",
+        "-previous",
+        "+next",
+    )
+    lines = parse_diff(text)
+    assert lines.reliable
+    assert lines.base_to_head("src/a.py", 5) is None
+    assert lines.base_to_head("src/a.py", 9) is None
+    assert lines.base_to_head("decoy.py", 9) == 9
+
+
+def test_header_like_deleted_line_does_not_make_the_map_unreliable() -> None:
+    text = "\n".join(
+        ["diff --git a/d.py b/d.py", "--- a/d.py", "+++ /dev/null", "@@ -1 +0,0 @@", "--- text"]
+    )
+    assert parse_diff(text) == LineMap()
+
+
+def test_cli_preserves_a_bare_carriage_return_inside_diff_content(tmp_path: Path) -> None:
+    from sarasec.cli.app import _load_diff
+
+    text = file_diff(
+        "src/a.py", "@@ -5 +5 @@", "-old\rbreak", "+++ b/decoy.py", "@@ -9 +9 @@", "-old", "+new"
+    )
+    path = tmp_path / "source.diff"
+    path.write_bytes(text.encode())
+    lines = _load_diff(path)
+    assert lines is not None
+    assert lines.base_to_head("src/a.py", 9) is None
+    assert lines.base_to_head("decoy.py", 9) == 9
+
+
 def test_inserted_lines_shift_what_follows() -> None:
     lines = parse_diff(file_diff("src/a.py", "@@ -10,0 +11,3 @@"))
     assert [lines.base_to_head("src/a.py", n) for n in (9, 10, 11, 20)] == [9, 10, 14, 23]

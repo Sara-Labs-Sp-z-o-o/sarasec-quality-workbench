@@ -340,9 +340,11 @@ def _load_diff(path: Path | None) -> LineMap | None:
     if path is None:
         return None
     try:
-        if path.stat().st_size > MAX_DIFF_BYTES:
+        with path.open("rb") as source:
+            data = source.read(MAX_DIFF_BYTES + 1)
+        if len(data) > MAX_DIFF_BYTES:
             raise BaselineError(f"diff is larger than {MAX_DIFF_BYTES} bytes")
-        line_map = parse_diff(path.read_text(encoding="utf-8", errors="replace"))
+        line_map = parse_diff(data.decode("utf-8", errors="replace"))
     except OSError as exc:
         raise BaselineError(f"cannot read diff: {exc.strerror}: {path}") from exc
     if not line_map.reliable:
