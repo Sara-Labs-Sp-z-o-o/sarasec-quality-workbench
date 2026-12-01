@@ -115,7 +115,7 @@ def run(config: dict[str, Any]) -> Result:
     artifacts = _bundle.find_artifacts(patterns)
     if artifacts.missing:
         return Result(unit="lines", detail=_bundle.unreadable(artifacts.missing, "coverage"))
-    versions = {"coverage-reports": artifacts.fingerprint()}
+    versions = {"changed-line-coverage-reports": artifacts.fingerprint()}
     root = os.getcwd()
     checked: Lines = {}
     incomplete: list[str] = []

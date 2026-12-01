@@ -563,6 +563,8 @@ def test_changed_line_floor_uses_the_scope_intersection(tmp_path: Path, repo: Pa
     assert [issue.rule_id for issue in result.findings] == ["coverage.changed-line-below-threshold"]
     assert result.coverage and "changed-line coverage 50.0% (1/2)" in (result.coverage.detail or "")
     assert record.scanner_versions["changed-line-scope"].startswith("sha256:")
+    assert record.scanner_versions["changed-line-coverage-reports"].startswith("sha256:")
+    assert "coverage-reports" not in record.scanner_versions
 
 
 def test_missing_changed_paths_make_the_check_incomplete(tmp_path: Path, repo: Path) -> None:
