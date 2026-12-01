@@ -1,5 +1,6 @@
 """Exercise the read-only plan preview with synthetic targets."""
 
+import asyncio
 from io import StringIO
 from pathlib import Path
 
@@ -7,14 +8,16 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 from textual.containers import VerticalScroll
-from textual.widgets import Select, Static
+from textual.widgets import OptionList, Select, Static
 
 from sarasec.config.loader import load_manifest
+from sarasec.config.schema import Manifest
+from sarasec.core.module_config import ModuleConfiguration
 from sarasec.core.planner import Context, PlanStatus, build_plan
 from sarasec.core.store import Store
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.models import RegistryTargetSource
-from sarasec.tui.plan import PlanScreen, render_plan
+from sarasec.tui.plan import PlanContextScreen, PlanScreen, render_plan
 
 
 def registered_target(tmp_path: Path) -> tuple[Store, Path]:
@@ -133,3 +136,55 @@ async def test_plan_refuses_manifest_that_becomes_invalid(tmp_path: Path) -> Non
         await pilot.press("p")
         assert not isinstance(app.screen, PlanScreen)
         assert "Cannot open plan:" in str(app.query_one("#selection", Static).render())
+
+
+async def test_context_preview_uses_repository_configuration_and_cannot_launch(
+    tmp_path: Path,
+) -> None:
+    store, path = registered_target(tmp_path)
+    config = ModuleConfiguration(store, "demo-app")
+    state = config.load()
+    changes = state.effective.manifest.model_dump(mode="json")
+    changes["checks"]["security"]["secrets"]["mode"] = "off"
+    config.save(state, Manifest.model_validate(changes))
+    original = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter", "p")
+        screen = app.screen
+        assert isinstance(screen, PlanScreen)
+        assert screen.manifest.checks["security"]["secrets"].mode == "off"
+
+        await pilot.press("c")
+        async with asyncio.timeout(5):
+            while not (
+                isinstance(app.screen, PlanContextScreen) and isinstance(app.focused, OptionList)
+            ):
+                await pilot.pause(0.02)
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(5):
+            while screen.plan.context is not Context.PULL_REQUEST or screen.loading_context:
+                await pilot.pause(0.02)
+
+        assert screen.manifest == state.base.manifest
+        assert screen.manifest.checks["security"]["secrets"].mode == "audit"
+        assert not screen.check_action("launch", ())
+        assert "r" not in screen.active_bindings
+        await pilot.press("r")
+        assert screen.is_active
+
+        await pilot.press("c")
+        async with asyncio.timeout(5):
+            while not (
+                isinstance(app.screen, PlanContextScreen) and isinstance(app.focused, OptionList)
+            ):
+                await pilot.pause(0.02)
+        await pilot.press("up", "enter")
+        async with asyncio.timeout(5):
+            while screen.plan.context is not Context.LOCAL or screen.loading_context:
+                await pilot.pause(0.02)
+        assert screen.manifest.checks["security"]["secrets"].mode == "off"
+        assert screen.check_action("launch", ())
+    assert path.read_bytes() == original
+    assert not store.list_runs(target_id="demo-app")

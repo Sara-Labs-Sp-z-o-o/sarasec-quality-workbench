@@ -1,20 +1,23 @@
-"""Read-only local plan preview backed by the shared planner."""
+"""Read-only plan preview backed by the shared planner."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Collection
 
 from rich.console import Group
 from rich.text import Text
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.events import Resize
-from textual.screen import Screen
-from textual.widgets import Header, Static
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Header, OptionList, Static
+from textual.widgets.option_list import Option
 
 from sarasec.config.schema import Manifest
-from sarasec.core.planner import Plan, PlanStatus
+from sarasec.core.planner import Context, Plan, PlanError, PlanStatus
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.tables import report_table
 
@@ -35,7 +38,11 @@ def render_plan(
     overview = Text()
     overview.append("PLAN PREVIEW\n", style="bold cyan")
     overview.append("Read-only · no checks will run\n", style="bold yellow")
-    overview.append("Uses the effective configuration, including saved local revisions.\n\n")
+    overview.append(
+        "Uses the effective configuration, including saved local revisions.\n\n"
+        if plan.context is Context.LOCAL
+        else "Uses the repository manifest. Local revisions apply only to Local.\n\n"
+    )
     overview.append("OVERVIEW\n", style="bold cyan")
     overview.append(
         f"  Target: {_safe(plan.target_id)}   Profile: {_safe(plan.profile)}"
@@ -106,12 +113,52 @@ def render_plan(
     for key, mode in sorted(plan.integrations.items()):
         details.append(f"  {_safe(key)}: {_safe(mode)}\n")
     details.append("\nPLAN DETAILS\n", style="bold cyan")
+    launch_hint = (
+        "Press R to choose a checkout and launch this plan."
+        if plan.context is Context.LOCAL
+        else "Preview only. Choose Local to open run setup."
+    )
     details.append(
         f"  Manifest digest: {_safe(plan.manifest_digest)}\n"
         f"  Plan digest: {_safe(plan.digest)}\n\n"
-        "Press R to choose a checkout and launch this plan."
+        f"{launch_hint}"
     )
     return Group(overview, table, details)
+
+
+class PlanContextScreen(ModalScreen[Context | None]):
+    AUTO_FOCUS = "#plan-context-options"
+    BINDINGS = [Binding("escape", "dismiss", "Back")]
+    CSS = """
+    PlanContextScreen { align: center middle; }
+    #plan-context-picker { width: 48; max-width: 100%; height: auto; max-height: 100%;
+                           border: solid $accent; background: $surface; padding: 0 1; }
+    #plan-context-picker Static { height: auto; }
+    #plan-context-options { height: auto; }
+    """
+
+    def __init__(self, active: Context) -> None:
+        super().__init__()
+        self.active = active
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="plan-context-picker"):
+            yield Static(Text("PLAN CONTEXT", style="bold cyan"), markup=False)
+            yield OptionList(
+                Option("Local", id=Context.LOCAL.value),
+                Option("Pull request", id=Context.PULL_REQUEST.value),
+                Option("Scheduled", id=Context.SCHEDULED.value),
+                Option("Manual", id=Context.MANUAL.value),
+                id="plan-context-options",
+            )
+        yield ShortcutFooter(include_app_navigation=False)
+
+    def on_mount(self) -> None:
+        self.query_one(OptionList).highlighted = list(Context).index(self.active)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_id is not None:
+            self.dismiss(Context(event.option_id))
 
 
 class PlanScreen(Screen[None]):
@@ -119,10 +166,11 @@ class PlanScreen(Screen[None]):
         Binding("escape", "back", "Back"),
         Binding("q", "back", "Back"),
         Binding("r", "launch", "Run"),
+        Binding("c", "choose_context", "Context"),
     ]
     CSS = """
     #plan-content { height: 1fr; padding: 0 1; }
-    #plan-text { height: auto; }
+    #plan-text, #plan-context-status { height: auto; }
     """
 
     def __init__(
@@ -131,10 +179,13 @@ class PlanScreen(Screen[None]):
         manifest: Manifest,
         available: Collection[str],
         launch: Callable[[], None] | None = None,
+        build_context: Callable[[Context], tuple[Plan, Manifest, Collection[str]]] | None = None,
     ) -> None:
         super().__init__()
         self.plan = plan
         self.launch = launch
+        self.build_context = build_context
+        self.loading_context = False
         self.manifest = manifest
         self.available = available
         self.preview = render_plan(plan, manifest, available)
@@ -142,6 +193,7 @@ class PlanScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="plan-content"):
+            yield Static("", id="plan-context-status", markup=False)
             yield Static(self.preview, id="plan-text", markup=False)
         yield ShortcutFooter()
 
@@ -149,13 +201,53 @@ class PlanScreen(Screen[None]):
         self.query_one("#plan-content", VerticalScroll).focus()
 
     def on_resize(self, event: Resize) -> None:
-        self.preview = render_plan(
-            self.plan, self.manifest, self.available, compact=event.size.width < 90
-        )
+        self._refresh_preview(event.size.width)
+
+    def _refresh_preview(self, width: int) -> None:
+        self.preview = render_plan(self.plan, self.manifest, self.available, compact=width < 90)
         self.query_one("#plan-text", Static).update(self.preview)
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "launch":
+            return (
+                self.launch is not None
+                and self.plan.context is Context.LOCAL
+                and not self.loading_context
+            )
+        if action == "choose_context":
+            return self.build_context is not None and not self.loading_context
+        return True
+
+    def action_choose_context(self) -> None:
+        if self.build_context is not None and not self.loading_context:
+            self.app.push_screen(PlanContextScreen(self.plan.context), self._after_context)
+
+    def _after_context(self, context: Context | None) -> None:
+        if context is not None and context is not self.plan.context:
+            self.loading_context = True
+            self.refresh_bindings()
+            self._change_context(context)
+
+    @work(exclusive=True)
+    async def _change_context(self, context: Context) -> None:
+        assert self.build_context is not None
+        status = self.query_one("#plan-context-status", Static)
+        status.update(f"Preparing {context.value} preview…")
+        try:
+            self.plan, self.manifest, self.available = await asyncio.to_thread(
+                self.build_context, context
+            )
+        except PlanError as exc:
+            status.update(Text(f"Cannot preview {context.value}: {_safe(exc)}", style="red"))
+        else:
+            status.update("")
+            self._refresh_preview(self.size.width)
+        finally:
+            self.loading_context = False
+            self.refresh_bindings()
+
     def action_launch(self) -> None:
-        if self.launch is not None:
+        if self.launch is not None and self.check_action("launch", ()):
             self.launch()
 
     def action_back(self) -> None:
