@@ -109,6 +109,7 @@ class HelpScreen(ModalScreen[None]):
                 "Modules",
                 (
                     ("D / V", "Preview and validate draft changes"),
+                    ("F5", "Refresh recorded outcomes"),
                     ("Ctrl+S", "Save draft as a local revision"),
                     ("R", "Restore an earlier revision or discard the draft"),
                 ),
@@ -452,7 +453,11 @@ class WorkbenchApp(App[None]):
             local = (config, state) if config is not None and config.local else None
             self.push_screen(
                 ModulesScreen(
-                    state.effective.manifest, registry, local=local, repository_manifest=state.base
+                    state.effective.manifest,
+                    registry,
+                    local=local,
+                    repository_manifest=state.base,
+                    store=self.store,
                 )
             )
 

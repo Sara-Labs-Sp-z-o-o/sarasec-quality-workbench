@@ -37,6 +37,7 @@ from sarasec.tui.export import ExportScreen
 from sarasec.tui.findings import FindingLocationScreen, FindingScreen, HistoryScreen, ResultsScreen
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
+from sarasec.tui.modules import ModulesScreen
 from sarasec.tui.overview import TargetOverviewScreen
 from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
@@ -1697,3 +1698,50 @@ async def test_finding_location_disables_copy_for_unusable_paths(
         assert "c" not in app.screen.active_bindings
         await pilot.press("c")
         assert not copied
+
+
+async def test_modules_show_latest_attempt_outcomes_and_do_not_reuse_old_report(
+    tmp_path: Path,
+) -> None:
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding(),), status=ModuleStatus.FINDINGS),
+        target="demo-app",
+        repository="example-org/demo-app",
+        head="synthetic-head",
+    )
+    store.save_run(run)
+    store.begin_run("other-run", "other-target", "2027-01-01T00:00:00+00:00")
+    async with app.run_test(size=(100, 28)) as pilot:
+        await pilot.press("down", "enter", "m")
+        screen = app.screen
+        assert isinstance(screen, ModulesScreen)
+        table = screen.query_one(DataTable)
+        header = screen.query_one("#modules-recorded-run", Static)
+        await until(pilot, lambda: "synthetic-head" in str(header.content), "recorded results")
+
+        def row_text(key: str) -> str:
+            return render_text(table.get_row_at(screen.visible_keys.index(key))[-1])
+
+        assert "Last: findings" in row_text("quality.ruff")
+        assert "Last: not in report" in row_text("quality.coverage")
+        assert "Last:" not in row_text("integrations.ci_artifact_ingest")
+
+        selected = screen.visible_keys.index("quality.coverage")
+        table.move_cursor(row=selected)
+        await pilot.resize_terminal(60, 12)
+        await until(pilot, lambda: len(table.columns) == 2, "compact module grid")
+        assert "Last: findings" in row_text("quality.ruff")
+        assert table.cursor_row == selected
+
+        store.begin_run("new-attempt", run.target_id, "2027-01-02T00:00:00+00:00")
+        await pilot.press("f5")
+        await until(
+            pilot,
+            lambda: "No stored report is available" in str(header.content),
+            "latest running attempt without report",
+        )
+        assert "running" in str(header.content)
+        assert "Last:" not in row_text("quality.ruff")
+        assert table.cursor_row == selected
+    assert store.get_run(run.run_id) == run

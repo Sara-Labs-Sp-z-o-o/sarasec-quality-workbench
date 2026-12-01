@@ -22,6 +22,34 @@ from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.models import Target
 
 
+def read_latest_attempt(
+    store: Store, target_id: str, repository: str
+) -> tuple[RunRecord | None, Text]:
+    """Read the latest attempt for this target and validate its stored report."""
+    rows = store.list_runs(target_id=target_id, limit=2)
+    if not rows:
+        return None, Text("No runs recorded for this target.", style="dim")
+    run_id, stored_target, state, started_at = rows[0]
+    if len(rows) > 1 and rows[1][3] == started_at:
+        return None, Text(
+            "Multiple runs share the latest start time. Press H to choose a run in History.",
+            style="yellow",
+        )
+    if stored_target != target_id:
+        raise StoreError("The run entry belongs to a different target.")
+    record = store.get_run(run_id)
+    if record is None:
+        latest = Text()
+        latest.append("LATEST RUN ENTRY\n", style="bold cyan")
+        latest.append(clean(state), style=status_style(state))
+        latest.append(" · No stored report is available. Press H to inspect earlier runs.")
+        return None, latest
+    if record.target_id != target_id or record.repository != repository:
+        raise StoreError("The stored report belongs to a different target or repository.")
+    if (record.run_id, record.started_at, record.status.value) != (run_id, started_at, state):
+        raise StoreError("The run changed while loading. Refresh to read it again.")
+    return record, Text()
+
 def _report_summary(record: RunRecord) -> Group:
     report = Text(overflow="fold")
     report.append("LATEST STORED RUN\n", style="bold cyan")
@@ -101,31 +129,6 @@ class TargetOverviewScreen(Screen[None]):
     def on_mount(self) -> None:
         self.action_reload()
 
-    def _read_latest(self) -> tuple[RunRecord | None, Text]:
-        rows = self.store.list_runs(target_id=self.target.id, limit=2)
-        if not rows:
-            return None, Text("No runs recorded for this target.", style="dim")
-        run_id, target_id, state, started_at = rows[0]
-        if len(rows) > 1 and rows[1][3] == started_at:
-            return None, Text(
-                "Multiple runs share the latest start time. Press H to choose a run in History.",
-                style="yellow",
-            )
-        if target_id != self.target.id:
-            raise StoreError("The run entry belongs to a different target.")
-        record = self.store.get_run(run_id)
-        if record is None:
-            latest = Text()
-            latest.append("LATEST RUN ENTRY\n", style="bold cyan")
-            latest.append(clean(state), style=status_style(state))
-            latest.append(" · No stored report is available. Press H to inspect earlier runs.")
-            return None, latest
-        if record.target_id != target_id or record.repository != self.target.repository:
-            raise StoreError("The stored report belongs to a different target or repository.")
-        if (record.run_id, record.started_at, record.status.value) != (run_id, started_at, state):
-            raise StoreError("The run changed while loading. Refresh to read it again.")
-        return record, Text()
-
     @work(exclusive=True)
     async def action_reload(self) -> None:
         self.record = None
@@ -133,7 +136,9 @@ class TargetOverviewScreen(Screen[None]):
         details = self.query_one("#overview-run", Static)
         details.update("Loading latest run…")
         try:
-            self.record, message = await asyncio.to_thread(self._read_latest)
+            self.record, message = await asyncio.to_thread(
+                read_latest_attempt, self.store, self.target.id, self.target.repository
+            )
         except (StoreError, OSError, sqlite3.Error, ValueError) as exc:
             details.update(Text(f"Cannot load latest run: {clean(exc)}", style="red"))
         else:
