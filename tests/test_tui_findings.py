@@ -1770,3 +1770,124 @@ async def test_modules_show_latest_attempt_outcomes_and_do_not_reuse_old_report(
         assert "Last:" not in row_text("quality.ruff")
         assert table.cursor_row == selected
     assert store.get_run(run.run_id) == run
+
+
+def _committed_source(tmp_path: Path) -> tuple[Path, str]:
+    import subprocess
+
+    checkout = tmp_path / "source-checkout"
+    checkout.mkdir()
+    source = checkout / "src"
+    source.mkdir()
+    path = source / "a.py"
+    path.write_text(
+        "message = 'recorded source'\napi_key = 'synthetic-preview-secret-value'\n",
+        encoding="utf-8",
+    )
+    (source / "multiline.txt").write_text(
+        "before\n-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----\nafter\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    subprocess.run(["git", "add", "src/a.py", "src/multiline.txt"], cwd=checkout, check=True)
+    link = subprocess.check_output(
+        ["git", "hash-object", "-w", "--stdin"], input="../outside.txt", cwd=checkout, text=True
+    ).strip()
+    subprocess.run(
+        ["git", "update-index", "--add", "--cacheinfo", f"120000,{link},link.py"],
+        cwd=checkout,
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=SaraSec Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "Add synthetic source",
+        ],
+        cwd=checkout,
+        check=True,
+    )
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+    path.write_text("message = 'uncommitted source'\n", encoding="utf-8")
+    return checkout, head
+
+
+def test_source_excerpt_reads_committed_text_and_rejects_non_checkout_paths(tmp_path: Path) -> None:
+    from sarasec.tui.source_preview import read_source_excerpt
+
+    checkout, head = _committed_source(tmp_path)
+    excerpt, first, last = read_source_excerpt(checkout, head, "src/a.py", 2)
+    assert first == 1 and last >= 2
+    assert "recorded source" in excerpt and "uncommitted source" not in excerpt
+    assert "synthetic-preview-secret-value" not in excerpt and "[REDACTED]" in excerpt
+    with pytest.raises(ValueError, match="checkout root"):
+        read_source_excerpt(checkout / "src", head, "src/a.py", 1)
+    with pytest.raises(ValueError, match="coordinates"):
+        read_source_excerpt(checkout, head, "../a.py", 1)
+    with pytest.raises(ValueError, match="outside"):
+        read_source_excerpt(checkout, head, "src/a.py", 9)
+    with pytest.raises(ValueError, match="regular file"):
+        read_source_excerpt(checkout, head, "link.py", 1)
+    with pytest.raises(ValueError, match="line numbering"):
+        read_source_excerpt(checkout, head, "src/multiline.txt", 5)
+
+
+async def test_finding_location_opens_committed_source_on_explicit_read(tmp_path: Path) -> None:
+    from sarasec.tui.source_preview import SourcePreviewScreen
+
+    checkout, head = _committed_source(tmp_path)
+    app, store = app_with_target(tmp_path)
+    run = record(
+        module(findings=(finding(path="src/a.py", line=2),)),
+        target="demo-app",
+        repository="example-org/demo-app",
+        head=head,
+    ).model_copy(
+        update={
+            "checkout": CheckoutProvenance(
+                observed_head=head,
+                head_after=head,
+                state_before="clean",
+                state_after="clean",
+                revision_matches=True,
+            )
+        }
+    )
+    store.save_run(run)
+    async with app.run_test(size=(80, 14)) as pilot:
+        await pilot.press("down", "enter", "h", "enter", "enter", "l")
+        await until(pilot, lambda: isinstance(app.screen, FindingLocationScreen), "location view")
+        location_screen = app.screen
+        await pilot.press("s")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, SourcePreviewScreen)
+                and bool(app.screen.query("#source-checkout"))
+            ),
+            "source setup",
+        )
+        screen = app.screen
+        assert isinstance(screen, SourcePreviewScreen)
+        field = screen.query_one("#source-checkout", Input)
+        button = screen.query_one("#read-committed-file", Button)
+        rendered = screen.query_one("#source-excerpt", Static)
+        await until(pilot, lambda: field.has_focus, "checkout field focus")
+        field.value = str(checkout)
+        await pilot.press("enter")
+        await until(pilot, lambda: button.has_focus, "explicit read button focus")
+        assert not rendered.content
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(rendered.content, Syntax), "committed source excerpt")
+        excerpt = rendered.content
+        assert isinstance(excerpt, Syntax)
+        assert "recorded source" in excerpt.code and "uncommitted source" not in excerpt.code
+        assert "synthetic-preview-secret-value" not in excerpt.code
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is location_screen, "return to finding location")
+    assert store.get_run(run.run_id) == run

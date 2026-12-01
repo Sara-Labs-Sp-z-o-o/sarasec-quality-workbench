@@ -47,6 +47,7 @@ from sarasec.tui.overview import TargetOverviewScreen
 from sarasec.tui.plan import PlanScreen
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.run import RunScreen
+from sarasec.tui.source_preview import SourcePreviewScreen
 from sarasec.tui.tables import table_headings, table_row
 from sarasec.tui.target_registration import TargetRegistrationScreen
 from sarasec.tui.triage import TriageScreen
@@ -131,6 +132,7 @@ class HelpScreen(ModalScreen[None]):
                     ("C", "Clear findings search"),
                     ("L", "Recorded source location and scanner details (Finding Detail)"),
                     ("C", "Copy coordinates (Location view)"),
+                    ("S", "Preview committed source (Location view)"),
                     ("[ / ]", "Previous / next page"),
                     ("E", "Export the stored run"),
                     ("B / C", "Set reference / compare in History"),
@@ -226,6 +228,7 @@ class WorkbenchApp(App[None]):
             ResultsScreen,
             RevisionScreen,
             RunScreen,
+            SourcePreviewScreen,
             TargetOverviewScreen,
             TargetRegistrationScreen,
             TriageScreen,
@@ -423,7 +426,9 @@ class WorkbenchApp(App[None]):
             "run",
         }:
             return False
-        if isinstance(self.screen, (FindingLocationScreen, ProfileChecksScreen)):
+        if isinstance(
+            self.screen, (FindingLocationScreen, ProfileChecksScreen, SourcePreviewScreen)
+        ):
             return action in {"command_palette", "help", "quit"}
         if action == "overview":
             return self.selected_target is not None and not any(

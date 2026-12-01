@@ -34,6 +34,7 @@ from sarasec.tui.tables import (
     table_headings,
     table_row,
 )
+from sarasec.tui.source_preview import SourcePreviewScreen, preview_revision
 from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
@@ -1073,6 +1074,7 @@ class FindingLocationScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
         Binding("c", "copy_location", "Copy location"),
+        Binding("s", "preview_source", "Source"),
     ]
     CSS = """
     #finding-location-content { height: 1fr; padding: 0 1; }
@@ -1088,6 +1090,9 @@ class FindingLocationScreen(Screen[None]):
         self.module = next((module for module in record.modules if module.key == module_key), None)
         self.coordinate = _copyable_location(finding)
         self.advisory = advisory
+        self.source_revision = (
+            preview_revision(record) if self.coordinate is not None and not advisory else None
+        )
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -1102,6 +1107,8 @@ class FindingLocationScreen(Screen[None]):
                 detail.append("Advisory paths may point to artifacts.\n", style="dim")
             else:
                 detail.append("Confirm the file and line in your checkout.\n", style="dim")
+            if self.source_revision is not None:
+                detail.append("Press S to preview the committed file.\n", style="dim")
             if not self.coordinate:
                 detail.append(
                     "Location cannot be copied as a repository-relative path.\n", style="yellow"
@@ -1146,12 +1153,25 @@ class FindingLocationScreen(Screen[None]):
         yield ShortcutFooter(include_app_navigation=False, include_palette=True)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        return self.coordinate is not None if action == "copy_location" else True
+        if action == "copy_location":
+            return self.coordinate is not None
+        if action == "preview_source":
+            return self.source_revision is not None
+        return True
 
     def action_copy_location(self) -> None:
         if self.coordinate is not None:
             self.app.copy_to_clipboard(self.coordinate)
             self.notify("Clipboard copy requested. Use terminal selection for manual copy.")
+
+    def action_preview_source(self) -> None:
+        if self.source_revision is not None:
+            span = self.finding.span
+            self.app.push_screen(
+                SourcePreviewScreen(
+                    self.finding.path, self.source_revision, span.line_start if span else 1
+                )
+            )
 
     def action_back(self) -> None:
         self.app.pop_screen()

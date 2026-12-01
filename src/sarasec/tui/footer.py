@@ -45,6 +45,7 @@ _NAVIGATION_ACTIONS = {
     "plan",
     "previous_history",
     "previous_page",
+    "preview_source",
     "results",
     "retry_check",
     "run",

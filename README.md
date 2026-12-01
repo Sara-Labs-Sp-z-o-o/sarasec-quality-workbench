@@ -64,6 +64,8 @@ For a visual walkthrough with an isolated, synthetic finding and no scanner exec
 
 In **Finding Detail**, press `L` for the recorded path, revision observations and scanner provenance. Press `C` to copy usable repository-relative coordinates. An advisory path may name an artifact.
 
+From Finding Location, press `S` when the report records matching revisions and clean checkout observations. Choose a local checkout root and select **Read committed file**. The excerpt comes from the recorded Git commit, with redaction, line numbers and the finding line highlighted.
+
 To try the History comparison, run `uv run --locked python examples/demo_tui_findings.py --compare`. Open History with `H`, move to the earlier run, press `B` to set it as the reference, then select the other run and press `C`. Press `D` for recorded scanner and configuration changes, or `F` for the breakdown of stored findings by severity and recorded baseline relation. Press `R` for the reference results or Enter for the selected results. The comparison shows what each report recorded. Differences in counts do not classify findings or change either verdict.
 
 Press `A` in Results to see the advisory modules and their findings when a run includes advisories. The advisory view has its own search and shows model suggestions and runtime observations for human review.

@@ -174,6 +174,8 @@ Actions:
 
 **Zero findings** is displayed alongside **verified scan coverage**. Avoid labels such as `100% secure` or `AI-clean`.
 
+From Finding Location, press `S` when the report records matching revisions and clean checkout observations. Choose a local checkout root and select **Read committed file**. The excerpt comes from the recorded Git commit, with redaction, line numbers and the finding line highlighted.
+
 ## 8. AI and PostHog settings screens
 
 ### AI review settings
