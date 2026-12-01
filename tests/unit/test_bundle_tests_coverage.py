@@ -472,6 +472,27 @@ def test_lcov_branch_floor_counts_hit_and_unreached_edges(tmp_path: Path, repo: 
     assert result.coverage and "branch coverage 50.0% (1/2)" in (result.coverage.detail or "")
 
 
+def test_lcov_branch_metadata_keeps_edge_hits_and_excludes_unreachable(repo: Path) -> None:
+    trace = (
+        "SF:src/a.py\nDA:1,1\n"
+        "BRDA:1,e0^2,throw,2\n"
+        "BRDA:1,f0^2,call(a,b),-\n"
+        "BRDA:1,U0^2,unreachable,0\n"
+        "BRF:2\nBRH:1\nend_of_record\n"
+    )
+    parsed = coverage_check.parse_report(art(trace, "lcov.info"), str(repo), collect_branches=True)
+    assert parsed.branches is not None
+    assert (parsed.branches["src/a.py"].total, parsed.branches["src/a.py"].missing) == (2, 1)
+
+
+def test_all_unreachable_lcov_section_can_omit_branch_summaries(repo: Path) -> None:
+    trace = LCOV_BRANCHES + "SF:src/b.py\nDA:1,1\nBRDA:1,U0,0,-\nend_of_record\n"
+    parsed = coverage_check.parse_report(art(trace, "lcov.info"), str(repo), collect_branches=True)
+    assert parsed.branches is not None
+    assert parsed.branches["src/b.py"].total == 0
+    assert parsed.branches["src/a.py"].total == 2
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -480,7 +501,10 @@ def test_lcov_branch_floor_counts_hit_and_unreached_edges(tmp_path: Path, repo: 
         LCOV_BRANCHES.replace("BRF:2", "BRF:3"),
         LCOV_BRANCHES.replace("BRH:1", "BRH:0"),
         LCOV_BRANCHES.replace("end_of_record", ""),
-        LCOV_BRANCHES.replace("1,0,0,1", "1,e0,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,x0,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,U0,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,e0^129,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,f0^2,0,1"),
         LCOV_BRANCHES * 2,
     ],
 )

@@ -16,6 +16,7 @@ measured, but cannot match a critical-path pattern.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -31,8 +32,11 @@ type Lines = dict[str, dict[int, bool]]
 type Arcs = dict[tuple[int, int], bool]
 _LCOV_TAGS = (
     "TN:", "SF:", "DA:", "FN:", "FNDA:", "FNF:", "FNH:", "BRDA:", "BRF:", "BRH:", "LF:", "LH:",
-    "VER:", "FNL:", "FNA:", "MCDC:", "MCDCF:", "MCDCH:",
+    "VER:", "FNL:", "FNA:", "MCDC:", "MCDCF:", "MCDCH:", "MCF:", "MCH:",
 )  # fmt: skip
+
+
+_LCOV_BRANCH_BLOCK = re.compile(r"[ef]?(U?)([0-9]+)(?:\^([0-9]+))?")
 
 
 @dataclass
@@ -190,7 +194,8 @@ def _int_attr(value: str | None) -> int | None:
 
 
 def _lcov_file_branches(records: list[str], report: str, path: str) -> FileBranches | None:
-    branches: dict[tuple[int, int, str], bool] = {}
+    branches: dict[tuple[int, int, str], tuple[bool, bool]] = {}
+    block_locations: dict[tuple[int, int], int] = {}
     summary: dict[str, int] = {}
     for record in records:
         tag, _, value = record.partition(":")
@@ -205,18 +210,31 @@ def _lcov_file_branches(records: list[str], report: str, path: str) -> FileBranc
             raise CheckError(f"{report}: invalid LCOV BRDA record in {path}")
         line, block, tail = fields
         branch, separator, taken = tail.rpartition(",")
-        at, block_id = _int_attr(line), _int_attr(block)
+        at = _int_attr(line)
+        block_match = _LCOV_BRANCH_BLOCK.fullmatch(block)
         hits = 0 if taken == "-" else _int_attr(taken)
         if at is None or at < 1 or not separator or not branch or hits is None:
             raise CheckError(f"{report}: invalid LCOV BRDA record in {path}")
-        if block_id is None:
-            # Newer LCOV exclusion and edge flags need their own accounting.
+        if block_match is None:
+            return None
+        unreachable, raw_block, raw_location = block_match.groups()
+        block_id = _int_attr(raw_block)
+        location = at if raw_location is None else _int_attr(raw_location)
+        if block_id is None or location is None or location < 1 or abs(at - location) > 127:
+            return None
+        if block_locations.setdefault((at, block_id), location) != location:
+            return None
+        if unreachable and hits:
             return None
         key = (at, block_id, branch)
         if key in branches:
             raise CheckError(f"{report}: repeated LCOV branch record in {path}")
-        branches[key] = hits > 0
-    total, hit = len(branches), sum(branches.values())
+        branches[key] = hits > 0, bool(unreachable)
+    measured = [hit for hit, unreachable in branches.values() if not unreachable]
+    total, hit = len(measured), sum(measured)
+    if branches and not total and not summary:
+        # LCOV may emit unreachable edges without branch summaries when all are excluded.
+        return FileBranches(0, {}, lcov_missing=0)
     if summary.get("BRF") != total or summary.get("BRH", 0 if not branches else None) != hit:
         return None
     return FileBranches(total, {}, lcov_missing=total - hit)
