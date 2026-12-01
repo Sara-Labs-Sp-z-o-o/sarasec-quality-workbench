@@ -141,9 +141,8 @@ def read_source_excerpt(
     object_format = git("rev-parse", "--show-object-format").strip()
     if len(revision) != {b"sha1": 40, b"sha256": 64}.get(object_format):
         raise ValueError("The recorded revision does not match this checkout's object format.")
-    resolved = git(
-        "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"
-    ).strip()
+    commit_ref = f"{revision}^{{commit}}"
+    resolved = git("rev-parse", "--verify", "--end-of-options", commit_ref).strip()
     if resolved != revision.encode("ascii") or git("cat-file", "-t", revision).strip() != b"commit":
         raise ValueError("The recorded revision is not an exact commit.")
     tree_row = git("ls-tree", "-z", revision, "--", relative)

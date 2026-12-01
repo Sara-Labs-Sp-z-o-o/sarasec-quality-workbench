@@ -26,6 +26,7 @@ from sarasec.findings.redaction import REDACTED, redact
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.export import ExportScreen
 from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.source_preview import SourcePreviewScreen, preview_revision
 from sarasec.tui.tables import (
     COMPACT_TABLE_WIDTH,
     ResponsiveTable,
@@ -34,7 +35,6 @@ from sarasec.tui.tables import (
     table_headings,
     table_row,
 )
-from sarasec.tui.source_preview import SourcePreviewScreen, preview_revision
 from sarasec.tui.triage import TriageScreen
 from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
