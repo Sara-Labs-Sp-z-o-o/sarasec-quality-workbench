@@ -97,7 +97,22 @@ def parse_diff(text: str) -> LineMap:
     current: str | None = None
     from_dev_null = False
     rename_from: str | None = None
-    for line in text.splitlines():
+    old_remaining = new_remaining = 0
+    for raw_line in text.split("\n"):
+        line = raw_line.removesuffix("\r")
+        if old_remaining and line.startswith("-"):
+            old_remaining -= 1
+            continue
+        if new_remaining and line.startswith("+"):
+            new_remaining -= 1
+            continue
+        if old_remaining and new_remaining and line.startswith(" "):
+            old_remaining -= 1
+            new_remaining -= 1
+            continue
+        if line == r"\ No newline at end of file":
+            continue
+        old_remaining = new_remaining = 0
         if line.startswith("diff --git "):
             current, from_dev_null, rename_from = None, False, None
         elif line.startswith("rename from "):
@@ -126,11 +141,17 @@ def parse_diff(text: str) -> LineMap:
                 reliable = False
             elif from_dev_null:
                 added.add(current)
-        elif current is not None and (match := _HUNK.match(line)):
-            old_start, old_count, new_start, new_count = (
-                int(g) if g is not None else 1 for g in match.groups()
-            )
-            files.setdefault(current, []).append((old_start, old_count, new_start, new_count))
+        elif match := _HUNK.match(line):
+            try:
+                old_start, old_count, new_start, new_count = (
+                    int(group) if group is not None else 1 for group in match.groups()
+                )
+            except ValueError:
+                reliable = False
+                continue
+            old_remaining, new_remaining = old_count, new_count
+            if current is not None:
+                files.setdefault(current, []).append((old_start, old_count, new_start, new_count))
     return LineMap(
         files={p: tuple(h) for p, h in files.items()},
         added=frozenset(added),
