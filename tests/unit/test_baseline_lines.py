@@ -51,6 +51,20 @@ def test_header_like_deleted_line_does_not_make_the_map_unreliable() -> None:
     assert parse_diff(text) == LineMap()
 
 
+def test_cli_preserves_a_bare_carriage_return_inside_diff_content(tmp_path: Path) -> None:
+    from sarasec.cli.app import _load_diff
+
+    text = file_diff(
+        "src/a.py", "@@ -5 +5 @@", "-old\rbreak", "+++ b/decoy.py", "@@ -9 +9 @@", "-old", "+new"
+    )
+    path = tmp_path / "source.diff"
+    path.write_bytes(text.encode())
+    lines = _load_diff(path)
+    assert lines is not None
+    assert lines.base_to_head("src/a.py", 9) is None
+    assert lines.base_to_head("decoy.py", 9) == 9
+
+
 def test_inserted_lines_shift_what_follows() -> None:
     lines = parse_diff(file_diff("src/a.py", "@@ -10,0 +11,3 @@"))
     assert [lines.base_to_head("src/a.py", n) for n in (9, 10, 11, 20)] == [9, 10, 14, 23]
