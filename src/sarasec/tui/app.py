@@ -40,6 +40,7 @@ from sarasec.tui.modules import (
     DiscardScreen,
     GateConfirmationScreen,
     ModulesScreen,
+    ProfileChecksScreen,
     RevisionScreen,
 )
 from sarasec.tui.overview import TargetOverviewScreen
@@ -110,6 +111,7 @@ class HelpScreen(ModalScreen[None]):
                 (
                     ("D / V", "Preview and validate draft changes"),
                     ("F5", "Refresh recorded outcomes"),
+                    ("B", "Edit checks in the selected profile"),
                     ("Ctrl+S", "Save draft as a local revision"),
                     ("R", "Restore an earlier revision or discard the draft"),
                 ),
@@ -219,6 +221,7 @@ class WorkbenchApp(App[None]):
             ModulesScreen,
             PlanScreen,
             PluginFieldsScreen,
+            ProfileChecksScreen,
             ReportPreviewScreen,
             ResultsScreen,
             RevisionScreen,
@@ -420,7 +423,7 @@ class WorkbenchApp(App[None]):
             "run",
         }:
             return False
-        if isinstance(self.screen, FindingLocationScreen):
+        if isinstance(self.screen, (FindingLocationScreen, ProfileChecksScreen)):
             return action in {"command_palette", "help", "quit"}
         if action == "overview":
             return self.selected_target is not None and not any(
@@ -458,6 +461,7 @@ class WorkbenchApp(App[None]):
         if selected is not None:
             state, registry, config = selected
             local = (config, state) if config is not None and config.local else None
+            profile = self.query_one("#profile", Select).value
             self.push_screen(
                 ModulesScreen(
                     state.effective.manifest,
@@ -465,6 +469,7 @@ class WorkbenchApp(App[None]):
                     local=local,
                     repository_manifest=state.base,
                     store=self.store,
+                    profile=profile if isinstance(profile, str) else None,
                 )
             )
 

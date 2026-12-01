@@ -26,6 +26,7 @@ _NAVIGATION_ACTIONS = {
     "back",
     "cancel",
     "dismiss",
+    "edit_profile",
     "finding_counts",
     "finding_location",
     "history",
