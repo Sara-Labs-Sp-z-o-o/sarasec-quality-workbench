@@ -1743,11 +1743,16 @@ async def test_modules_show_latest_attempt_outcomes_and_do_not_reuse_old_report(
         )
         assert table.cursor_row == ruff_row
 
-        table.move_cursor(row=selected)
         await pilot.resize_terminal(36, 12)
         await until(pilot, lambda: len(table.columns) == 2, "compact module grid")
-        assert "Last: findings" in row_text("quality.ruff")
-        assert table.cursor_row == selected
+        await until(
+            pilot,
+            lambda: table.size.height > 1 and "Last: findings" in table.render_line(1).text,
+            "recorded result on the first compact data line",
+        )
+        assert table.cursor_row == ruff_row
+
+        table.move_cursor(row=selected)
         await pilot.resize_terminal(100, 28)
         await until(pilot, lambda: len(table.columns) == 5, "wide module grid")
         assert "Last: findings" in row_text("quality.ruff")

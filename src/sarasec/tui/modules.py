@@ -818,10 +818,9 @@ class ModulesScreen(Screen[None]):
                 )
                 result.append("\n")
             if compact:
-                details = Text(f"Mode: {safe_text(mode)} ({safe_text(source)})\n", overflow="fold")
-                details.append_text(result)
-                details.append(f"Network: {safe_text(network)}\n{safe_text(provider)}")
-                table.add_row(label, details, height=None)
+                result.append(f"Mode: {safe_text(mode)} ({safe_text(source)})\n")
+                result.append(f"Network: {safe_text(network)}\n{safe_text(provider)}")
+                table.add_row(label, result, height=None)
             else:
                 result.append(safe_text(provider))
                 cells = (
