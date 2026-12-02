@@ -54,7 +54,7 @@ The digest check detects corruption and careless edits. It does not authenticate
 
 ### What can be compared
 
-Each module is compared on its own. Its base result must have completed with analyzed units and match the head on engine, engine version, plugin package digest and version, plugin configuration digest and coverage unit. If any of these differ, or the base module errored, was incomplete or is missing, the module's findings stay `unclassified` and the reason is listed. This is deliberate: a tool upgrade or a configuration change must not turn existing debt into new violations, and must not hide a regression behind a clean-looking diff. After a planned upgrade, produce a fresh baseline.
+Each module is compared on its own. Its base result must have completed with analyzed units and match the head on engine, engine version, plugin package digest and version, plugin configuration digest and coverage unit. If the supplied baseline is incompatible, the module's findings stay `unclassified` and the reason is listed. A gate check with a clean head is also `incomplete` when a supplied baseline has no comparable result. A clean gate check can bootstrap a baseline when none is supplied. After a planned upgrade, produce a fresh baseline.
 
 ### Matching
 

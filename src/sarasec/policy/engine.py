@@ -222,6 +222,15 @@ def evaluate(
         included = not use_checks or module.mode != Mode.ADVISORY.value
         if module.status in _INCOMPLETE and (included or checkout_failure):
             incomplete.append(f"{module.key}: {module.status.value} ({reason})")
+        if (
+            baseline is not None
+            and module.mode == Mode.GATE.value
+            and module.status is ModuleStatus.PASSED
+            and module.key in uncompared
+        ):
+            incomplete.append(
+                f"{module.key}: cannot compare with baseline ({uncompared[module.key]})"
+            )
         if module.mode != Mode.GATE.value or module.status is not ModuleStatus.FINDINGS:
             continue
         b, w, r, why = _evaluate_gate(
