@@ -127,7 +127,7 @@ Press `S` on Targets to see the effective settings and their source. The Setting
 
 ## 5. Profile selection and execution safety
 
-Press `C` in Plan to preview Local, Pull request, Scheduled, or Manual. Local includes saved local revisions and offers run setup. The other contexts use the repository manifest and are available as previews. If a local revision prevents the Local plan from opening, Plan can show the repository preview with recovery details.
+Press `C` in Plan to preview Local, Pull request, Scheduled, or Manual. Local includes saved local revisions and offers run setup. The other contexts use the repository manifest and are available as previews. Press `D` to inspect configured components and artifacts, network ceilings, plugin provenance, and explicit configuration overrides with redaction. If a local revision prevents the Local plan from opening, Plan can show the repository preview with recovery details.
 
 **Fast:** quick changed-file lint, types, secrets and configured low-cost checks.  
 **Standard:** PR-quality determinism, tests, coverage, SAST and dependencies.  
@@ -190,16 +190,18 @@ Show local provider first (Ollama-compatible API), available models, scope of co
 
 Advisory output must display provider, model, run cost estimate, data-scope summary and supporting evidence links. The TUI may export a fix suggestion as an agent brief, but never invokes a coding agent to modify source.
 
+The plugin editor’s `Ctrl+R` opens an offline request preview. Review the provider, destination, selected data scope, approval settings, and token or cost ceiling in the summary. Press `V` to inspect the exact JSON preview.
+
 ### PostHog settings
 
-Let the operator select a project, verify *read-only* connection permissions, choose signal types, ingestion lookback window and retention. Display only sanitized error/scout metadata and links back to PostHog; never import session replays or real user text into local reports. `signals.posthog` remains optional and can be toggled without affecting core scans.
+Let the operator select a project, verify *read-only* connection permissions, choose signal types, ingestion lookback window and retention. Display only sanitized error/scout metadata and links back to PostHog; never import session replays or real user text into local reports. `signals.posthog` remains optional and can be toggled without affecting core scans. The offline preview shows the requested permission scope and the configured bounds. Scope verification still happens in the provider.
 
 ## 9. Local-first operation and configuration persistence
 
 - Start with local filesystem manifests and SQLite. The UI does not require a backend HTTP server, network connection or GitHub login.
 - Keep operator configuration separate from the target repository by default (standard OS configuration directory); never write automatic patches into the target repository.
 - TUI preferences (theme, navigation state, last target) are **not** part of CI policy. Check configuration and baseline decisions are explicit, versioned and hashable.
-- When remote coordination is configured in the future, render the **same** models and check statuses; do not fork a second policy system.
+- When remote coordination is configured in the future, render the **same** models and check statuses; do not fork a second policy system. The coordinator preview shows the metadata and counts from the shared run summary. `V` exposes the exact JSON preview.
 - No automatic telemetry from the workbench itself. Existing end-user analytics are outside the tool.
 
 ## 10. Real TUI screenshots and operator documentation
@@ -238,7 +240,7 @@ Implement PRs in small, tested increments; E-FPR01/E-FPR02 should become usable 
 - [ ] A developer can discover, enable, disable, configure and schedule **every registered check** without manually editing YAML.
 - [ ] Published real screenshots show core operator journeys, are readable at GitHub README width, and are reproducible from a safe synthetic fixture; help and docs reflect keyboard shortcuts.
 - [ ] Disabled, missing, skipped, incomplete and passed states look visibly different in narrow and wide terminals.
-- [ ] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export.
+- [x] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export. [Keyboard and onboarding tests](../../tests/test_tui.py) and [run cancellation tests](../../tests/test_tui_run.py)
 - [ ] No UI action can launch uncontrolled production DAST/fuzzing or automatically apply code fixes.
 - [x] Changing local settings cannot silently change protected CI gate policy; publishing results and passing policy remain separate. [Local configuration tests](../../tests/test_tui.py) and [CI behavior](../../docs/CI_AND_BASELINES.md)
 - [ ] TUI and CLI produce identical plans/verdicts for the same config and source revisions. [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)

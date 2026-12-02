@@ -515,6 +515,7 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
     from policy_support import finding, module, record, sealed
     from rich.syntax import Syntax
     from textual.widgets import Button, Checkbox, DataTable, Input, ListView, Static
+    from tui_render_support import render_text
     from typer.testing import CliRunner
 
     from sarasec.advisory import ollama
@@ -633,6 +634,13 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
             await pilot.press("enter")
 
         await pilot.resize_terminal(80, 10)
+        checkout.focus()
+        await pilot.press("down")
+        assert patch.has_focus
+        await pilot.press("down")
+        assert button.has_focus
+        await pilot.press("up", "up")
+        assert checkout.has_focus
         await submit()
         await wait_for(lambda: "Enter the checkout directory" in str(status.content))
         assert screen.region.contains_region(status.region)
@@ -655,7 +663,22 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
             await wait_for(
                 lambda: isinstance(app.screen, RequestPreviewScreen) and app.screen.is_mounted
             )
+            summary = app.screen.query_one("#request-summary", Static)
             output = app.screen.query_one("#request-body", Static)
+            assert summary.display and not output.display
+            text = render_text(summary.content)
+            assert "Provider" in text and "openai" in text
+            assert "Approval configured" in text and "Cost ceiling" in text
+            assert "Confirmation" in text
+            await pilot.resize_terminal(36, 12)
+            narrow = render_text(summary.content, width=36)
+            assert "Details" in narrow and "Value" not in narrow
+            assert "Data scope" in narrow and "openai" in narrow
+            await pilot.resize_terminal(80, 10)
+            assert ("Redacted patch" in text) is include_diff
+            assert "private-value" not in text
+            await pilot.press("v")
+            assert output.display and not summary.display
             assert isinstance(output.content, Syntax)
             await wait_for(
                 lambda: app.screen.query_one("#request-body").region.overlaps(app.screen.region)
@@ -669,6 +692,8 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
             assert "PRIVATE_DIAGNOSTIC" not in output.content.code
             assert "private-value" not in output.content.code
             assert ("[REDACTED]" in output.content.code) is include_diff
+            await pilot.press("v")
+            assert summary.display and not output.display
             await pilot.press("escape")
             await wait_for(lambda: app.screen is screen)
 
@@ -687,7 +712,8 @@ async def test_posthog_request_preview_from_plugin_draft(
     import json
     from urllib.parse import parse_qs, urlsplit
 
-    from textual.widgets import Button, Input
+    from textual.widgets import Button, Input, Select, Static
+    from tui_render_support import render_text
 
     from sarasec.bundle import BUNDLE_DIR
     from sarasec.cli import signals
@@ -735,7 +761,16 @@ async def test_posthog_request_preview_from_plugin_draft(
         )
         form = app.screen
         assert isinstance(form, PostHogPreviewScreen)
-        form.query_one("#posthog-limit", Input).value = "12"
+        select = form.query_one("#posthog-source", Select)
+        await wait_for(lambda: select.has_focus)
+        await pilot.press("enter")
+        await wait_for(lambda: select.expanded)
+        await pilot.press("escape")
+        await wait_for(lambda: form.is_active and not select.expanded and select.has_focus)
+        await pilot.press("down")
+        limit = form.query_one("#posthog-limit", Input)
+        assert limit.has_focus
+        limit.value = "12"
         lookback = form.query_one("#posthog-lookback", Input)
         await wait_for(lambda: lookback.display == (region == "eu"))
         button = form.query_one("#posthog-preview", Button)
@@ -745,6 +780,10 @@ async def test_posthog_request_preview_from_plugin_draft(
         await wait_for(lambda: isinstance(app.screen, RequestPreviewScreen))
         screen = app.screen
         assert isinstance(screen, RequestPreviewScreen)
+        summary = screen.query_one("#request-summary", Static)
+        text = render_text(summary.content)
+        assert "Required credential scope" in text and "Scope not verified by preview" in text
+        assert "Maximum results" in text and "12" in text
         preview = json.loads(screen.body)
         url = urlsplit(preview["url"])
         assert url.scheme == "https" and "/api/projects/17/" in url.path
@@ -760,3 +799,35 @@ async def test_posthog_request_preview_from_plugin_draft(
         await pilot.press("escape")
         await wait_for(lambda: app.screen is editor)
         assert editor.settings == {}
+
+
+def test_advice_summary_distinguishes_approval_from_ci_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sarasec.tui.advice import _request_facts
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    rows = dict(
+        _request_facts(
+            {
+                "provider": "openai",
+                "model": "synthetic-model",
+                "origin": "https://api.openai.com",
+                "sends_source": False,
+                "selected_findings": 2,
+                "retain_advice": False,
+                "allow_cloud_review": True,
+                "preview_digest": "synthetic-digest",
+                "limits": {
+                    "max_input_tokens": 1024,
+                    "max_output_tokens": 512,
+                    "max_total_tokens": 1536,
+                    "timeout_s": 30,
+                    "max_cost_micro_usd": 1000,
+                },
+            }
+        )
+    )
+    assert rows["Approval configured"] == "Yes"
+    assert rows["Dispatch restriction"] == "Cloud requests are disabled in CI."
+    assert "confirmation digest" in str(rows["Confirmation"])

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable, Collection
 
 from rich.console import Group
+from rich.table import Table
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
@@ -18,8 +20,10 @@ from textual.widgets.option_list import Option
 
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Context, Plan, PlanError, PlanStatus
+from sarasec.findings.redaction import REDACTED, redact
+from sarasec.plugins.registry import PluginRegistry
 from sarasec.tui.footer import ShortcutFooter
-from sarasec.tui.tables import report_table
+from sarasec.tui.tables import ResponsiveTable, report_table
 
 
 def _safe(value: object) -> str:
@@ -126,6 +130,140 @@ def render_plan(
     return Group(overview, table, details)
 
 
+def _render_override(name: str, setting: object) -> str:
+    label = redact(name, None)
+    empty = f'{name} = ""'
+    if redact(empty, None) != empty:
+        return _safe(f"{label} = {REDACTED}")
+
+    value: object
+    if isinstance(setting, str):
+        value = setting if redact(setting, None) == setting else REDACTED
+    elif isinstance(setting, (list, tuple)):
+        value = [
+            item if isinstance(item, str) and redact(item, None) == item else REDACTED
+            for item in setting
+        ]
+    elif isinstance(setting, (bool, int)):
+        value = setting
+    else:
+        return _safe(f"{label} = {REDACTED}")
+    return _safe(f"{label} = {json.dumps(value, ensure_ascii=False)}")
+
+
+def render_plan_configuration(
+    plan: Plan, manifest: Manifest, registry: PluginRegistry | None
+) -> Group:
+    """Explain configured inputs and plan provenance without inspecting the checkout."""
+    target = manifest.target
+    network = manifest.network_tests
+    overview = Text(overflow="fold")
+    overview.append("PLAN CONFIGURATION\n", style="bold cyan")
+    overview.append(f"{_safe(plan.target_id)} · {_safe(plan.profile)} · {_safe(plan.context)}\n")
+    inputs = Text(overflow="fold")
+    languages = ", ".join(language.value for language in target.languages)
+    inputs.append(f"Languages: {_safe(languages)}\n")
+    for label, paths in (("Component", target.components), ("Artifact", target.artifacts)):
+        for name, path in sorted(paths.items()):
+            inputs.append(f"{label} {_safe(redact(name, None))}: {_safe(redact(path, None))}\n")
+    inputs.append("Results show any measured coverage a check reports.\n", style="dim")
+    inputs.append(
+        f"Network ceilings: {network.max_requests} requests · "
+        f"{network.max_duration_seconds} s · {network.max_concurrency} concurrent\n"
+    )
+    inputs.append("Configured limits apply when the runtime permits network access.\n", style="dim")
+
+    def build(compact: bool) -> Table:
+        table = report_table()
+        table.add_column("Check" if not compact else "Check configuration", overflow="fold")
+        if not compact:
+            table.add_column("Planner and configuration", ratio=3, overflow="fold")
+        for entry in plan.entries:
+            key = Text(_safe(entry.key), style="bold")
+            data = Text(f"{_safe(entry.mode)} ({_safe(entry.mode_source)}) · {_safe(entry.status)}")
+            if entry.engine:
+                data.append(f"\nEngine: {_safe(entry.engine)}")
+            if entry.mode == "gate":
+                threshold = manifest.policy.threshold_for(entry.key)
+                data.append(
+                    f"\nGate threshold: {_safe(threshold.min_severity.value)} severity · "
+                    f"{_safe(threshold.min_confidence.value)} confidence"
+                )
+            if entry.plugin is not None:
+                data.append(
+                    f"\nPlugin version: {_safe(entry.plugin.plugin_version)}"
+                    f"\nConfiguration digest: {_safe(entry.plugin.config_digest)}"
+                )
+            plugin_key: str | None
+            if entry.plugin is not None:
+                plugin_key = entry.plugin.check_id
+            elif "/" in entry.key:
+                plugin_key = entry.key
+            else:
+                plugin_key = registry.alias_owner(entry.key) if registry else None
+            if plugin_key is not None:
+                override = manifest.plugin_checks.get(plugin_key)
+                if override is not None and override.settings:
+                    if entry.plugin is None:
+                        data.append("\nOverride values unavailable without a validated check.")
+                    else:
+                        data.append("\nConfigured overrides (redacted):", style="bold")
+                        for name, setting in sorted(override.settings.items()):
+                            data.append(f"\n  {_render_override(name, setting)}")
+            else:
+                spec_group, _, spec_name = entry.key.partition(".")
+                builtin = manifest.checks.get(spec_group, {}).get(spec_name)
+                if builtin is not None:
+                    for label, value in (
+                        ("Source", builtin.source),
+                        ("Provider", builtin.provider),
+                    ):
+                        if value is not None:
+                            data.append(f"\n{label}: {_safe(redact(value, None))}")
+            if compact:
+                key.append("\n")
+                key.append_text(data)
+                table.add_row(key)
+            else:
+                table.add_row(key, data)
+        return table
+
+    checks = (
+        ResponsiveTable(build)
+        if plan.entries
+        else Text("This profile contains no checks.", style="dim")
+    )
+    return Group(overview, inputs, checks)
+
+
+class PlanConfigurationScreen(Screen[None]):
+    AUTO_FOCUS = "#plan-configuration"
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #plan-configuration { height: 1fr; padding: 0 1; }
+    #plan-configuration Static { height: auto; }
+    """
+
+    def __init__(self, plan: Plan, manifest: Manifest, registry: PluginRegistry | None) -> None:
+        super().__init__()
+        self.plan = plan
+        self.manifest = manifest
+        self.registry = registry
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="plan-configuration"):
+            yield Static(
+                render_plan_configuration(self.plan, self.manifest, self.registry),
+                id="plan-configuration-report",
+                markup=False,
+            )
+        yield ShortcutFooter(include_app_navigation=False, include_palette=True)
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
 class PlanContextScreen(ModalScreen[Context | None]):
     AUTO_FOCUS = "#plan-context-options"
     BINDINGS = [Binding("escape", "dismiss", "Back")]
@@ -167,6 +305,7 @@ class PlanScreen(Screen[None]):
         Binding("q", "back", "Back"),
         Binding("r", "launch", "Run"),
         Binding("c", "choose_context", "Context"),
+        Binding("d", "configuration", "Config"),
     ]
     CSS = """
     #plan-content { height: 1fr; padding: 0 1; }
@@ -183,6 +322,7 @@ class PlanScreen(Screen[None]):
         build_context: Callable[[Context], tuple[Plan, Manifest, Collection[str]]] | None = None,
         *,
         notice: tuple[str, str] | None = None,
+        registry: PluginRegistry | None = None,
     ) -> None:
         super().__init__()
         self.plan = plan
@@ -190,6 +330,7 @@ class PlanScreen(Screen[None]):
         self.build_context = build_context
         self.loading_context = False
         self.notice = notice
+        self.registry = registry
         self.manifest = manifest
         self.available = available
         self.preview = render_plan(plan, manifest, available)
@@ -228,7 +369,13 @@ class PlanScreen(Screen[None]):
             )
         if action == "choose_context":
             return self.build_context is not None and not self.loading_context
+        if action == "configuration":
+            return not self.loading_context
         return True
+
+    def action_configuration(self) -> None:
+        if not self.loading_context:
+            self.app.push_screen(PlanConfigurationScreen(self.plan, self.manifest, self.registry))
 
     def action_choose_context(self) -> None:
         if self.build_context is not None and not self.loading_context:
