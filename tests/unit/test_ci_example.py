@@ -28,9 +28,7 @@ def test_the_workflow_runs_untrusted_code_unprivileged(workflow: dict[Any, Any])
     triggers = workflow[True] if True in workflow else workflow["on"]  # YAML 1.1 reads `on` as True
     assert set(triggers) == {"pull_request"}
     assert workflow["permissions"] == {"contents": "read"}
-    assert "pull_request_target" not in EXAMPLE.read_text(encoding="utf-8").replace(
-        "Do not use pull_request_target here", ""
-    )
+    assert "pull_request_target" not in EXAMPLE.read_text(encoding="utf-8")
     for step in steps(workflow):
         if str(step.get("uses", "")).startswith("actions/checkout"):
             assert step["with"]["persist-credentials"] is False
@@ -91,6 +89,7 @@ def test_checkout_validation_precedes_scans(
         env[f"{name.upper()}_SHA"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
         ).strip()
+    actual = env.get(wrong_revision) if wrong_revision is not None else None
     if wrong_revision is not None:
         env[wrong_revision] = "0" * 40
 
@@ -98,6 +97,14 @@ def test_checkout_validation_precedes_scans(
         [bash, "-e", "-c", verify["run"]], cwd=tmp_path, env=env, capture_output=True, check=False
     )
     assert outcome.returncode == (0 if wrong_revision is None else 1), outcome.stderr
+    if wrong_revision is not None:
+        side = wrong_revision.removesuffix("_SHA").lower()
+        assert f"{side} checkout is at {actual}, expected {'0' * 40}".encode() in outcome.stderr
+    for step in all_steps:
+        if step.get("name") == "Export reports" or str(step.get("uses", "")).startswith(
+            "actions/upload-artifact@"
+        ):
+            assert "steps.checkout_verification.outcome == 'success'" in step["if"]
 
 
 def test_the_pull_request_scan_uses_the_baseline_and_fails_the_job_on_its_exit_code(
