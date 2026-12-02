@@ -159,13 +159,18 @@ def test_installed_tui_launches_in_a_terminal() -> None:
         import importlib
 
         winpty = importlib.import_module("winpty")
-        terminal = winpty.PtyProcess.spawn([str(entrypoint), "tui"], env=env, dimensions=(24, 100))
+        console = winpty.PTY(100, 24, backend=winpty.Backend.ConPTY)
+        env_block = "\0".join(f"{key}={value}" for key, value in env.items()) + "\0"
+        # ConPTY joins the executable and arguments into a Windows command line.
+        executable = subprocess.list2cmdline([str(entrypoint)])
+        assert console.spawn(executable, cmdline="tui", env=env_block)
+        terminal = winpty.PtyProcess(console)
         try:
             # The pinned PtyProcess forwards console bytes through this local socket.
             output = terminal.fileobj
             _wait_for_terminal_frame(output, lambda: bytes(output.recv(8192)))
             terminal.write("\x11")  # Ctrl+Q
-            _wait_for_terminal_exit(output, lambda: bytes(output.recv(8192)), terminal.pty.isalive)
+            _wait_for_terminal_exit(output, lambda: bytes(output.recv(8192)), console.isalive)
             assert terminal.exitstatus == 0
         finally:
             terminal.close(force=True)
@@ -178,10 +183,16 @@ def test_installed_tui_launches_in_a_terminal() -> None:
 
     master, slave = pty.openpty()
     try:
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
-        with subprocess.Popen(
-            [str(entrypoint), "tui"], stdin=slave, stdout=slave, stderr=slave, env=env
-        ) as process:
+        with os.fdopen(slave, "r+b", buffering=0) as child_terminal:
+            fcntl.ioctl(child_terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+            child = subprocess.Popen(
+                [str(entrypoint), "tui"],
+                stdin=child_terminal,
+                stdout=child_terminal,
+                stderr=child_terminal,
+                env=env,
+            )
+        with child as process:
             try:
                 _wait_for_terminal_frame(master, lambda: os.read(master, 8192))
                 os.write(master, b"\x11")  # Ctrl+Q
@@ -193,7 +204,6 @@ def test_installed_tui_launches_in_a_terminal() -> None:
                 if process.poll() is None:
                     process.kill()
     finally:
-        os.close(slave)
         os.close(master)
 
 
