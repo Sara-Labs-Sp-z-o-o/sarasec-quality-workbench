@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +45,59 @@ def test_policy_and_waivers_come_from_the_base_revision(workflow: dict[Any, Any]
     assert {c["with"]["path"] for c in checkouts} == {"head", "base"}
     base = next(c for c in checkouts if c["with"]["path"] == "base")
     assert base["with"]["ref"] == "${{ github.event.pull_request.base.sha }}"
+
+
+@pytest.mark.parametrize("wrong_revision", (None, "BASE_SHA", "HEAD_SHA"))
+def test_checkout_validation_precedes_scans(
+    workflow: dict[Any, Any], tmp_path: Path, wrong_revision: str | None
+) -> None:
+    bash = shutil.which("bash")
+    if bash is None or shutil.which("git") is None:
+        pytest.skip("the example workflow uses Bash and Git")
+    all_steps = steps(workflow)
+    verify = next(
+        step for step in all_steps if step.get("name") == "Verify the base and head checkouts"
+    )
+    verify_at = all_steps.index(verify)
+    assert all(
+        index < verify_at
+        for index, step in enumerate(all_steps)
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    assert all("sarasec run" not in step.get("run", "") for step in all_steps[:verify_at])
+
+    env = dict(os.environ)
+    for name in ("base", "head"):
+        checkout = tmp_path / name
+        checkout.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=CI test",
+                "-c",
+                "user.email=ci@example.test",
+                "commit",
+                "-qm",
+                name,
+                "--allow-empty",
+            ],
+            cwd=checkout,
+            check=True,
+        )
+        env[f"{name.upper()}_SHA"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=checkout, text=True
+        ).strip()
+    if wrong_revision is not None:
+        env[wrong_revision] = "0" * 40
+
+    outcome = subprocess.run(
+        [bash, "-e", "-c", verify["run"]], cwd=tmp_path, env=env, capture_output=True, check=False
+    )
+    assert outcome.returncode == (0 if wrong_revision is None else 1), outcome.stderr
 
 
 def test_the_pull_request_scan_uses_the_baseline_and_fails_the_job_on_its_exit_code(

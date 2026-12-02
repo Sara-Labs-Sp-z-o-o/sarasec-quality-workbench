@@ -34,6 +34,10 @@ jobs:
           path: base
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+      - name: Verify the base and head checkouts
+        run: |
+          test "$(git -C base rev-parse --verify HEAD)" = "$BASE_SHA"
+          test "$(git -C head rev-parse --verify HEAD)" = "$HEAD_SHA"
       - uses: astral-sh/setup-uv@v5 # pin to a commit SHA
       - name: Install SaraSec and the tools your profile needs
         run: |
