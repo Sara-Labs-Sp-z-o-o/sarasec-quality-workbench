@@ -41,7 +41,7 @@ sarasec run --manifest base/sarasec.yaml --repo head \
 
 `--baseline` takes an exported JSON report or the id of a stored run. A baseline is accepted only if all of this holds:
 
-The TUI run screen can select a verified stored run for the current target and enter its recorded head revision as the base. It displays the policy verdict and baseline state with the stored results. Expand **Comparison files** in run setup to attach a Git diff and optional rename list for the selected base and head. These inputs match the CLI flags `--diff` and `--renames`. The CLI also accepts exported baseline files.
+The TUI run screen can select a verified stored run for the current target and enter its recorded head revision as the base. It displays the policy verdict and baseline state with the stored results. Expand **Comparison files** in run setup to attach a Git diff and optional rename list for the selected base and head. These inputs match the CLI flags `--diff` and `--renames`. The same section accepts an exported baseline JSON file instead of a stored run. The file supplies Base when that field is empty.
 
 | Check | Failure |
 |---|---|

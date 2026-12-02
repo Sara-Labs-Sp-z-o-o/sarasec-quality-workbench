@@ -256,8 +256,9 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         assert isinstance(app.screen, PlanScreen)
 
 
+@pytest.mark.parametrize("baseline_origin", ["stored", "exported"])
 async def test_tui_and_cli_apply_the_same_baseline_diff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline_origin: str
 ) -> None:
     import json
 
@@ -318,6 +319,8 @@ checks: {quality: {ruff: {mode: gate}}}
     baseline = run_local_plan(
         plan, loaded.manifest, registry, store, repo, threading.Event(), head_sha=base_sha
     )
+    baseline_file = tmp_path / "base.json"
+    baseline_file.write_text(baseline.model_dump_json(), encoding="utf-8")
     (repo / "tracked.txt").write_text("replacement\n", encoding="utf-8")
     subprocess.run(
         [
@@ -345,19 +348,36 @@ checks: {quality: {ruff: {mode: gate}}}
         screen = RunScreen(plan, loaded.manifest, registry, store, checkout=repo)
         await app.push_screen(screen)
         await _until(pilot, lambda: screen.ready, "run setup")
-        screen.query_one("#run-baseline", Select).value = baseline.run_id
+        stored = screen.query_one("#run-baseline", Select)
+        stored.value = baseline.run_id
         base_input = screen.query_one("#run-base", Input)
         await _until(pilot, lambda: base_input.value == base_sha, "selected baseline revision")
         comparison_files = screen.query_one("#run-comparison", Collapsible)
         screen.query_one("#run-head", Input).focus()
         await pilot.press("tab", "enter", "tab")
+        baseline_input = screen.query_one("#run-baseline-file", Input)
+        assert not comparison_files.collapsed and baseline_input.has_focus
+        run_status = screen.query_one("#run-status", Static)
+        if baseline_origin == "exported":
+            baseline_input.value = str(baseline_file)
+            await pilot.press("ctrl+enter")
+            await _until(
+                pilot,
+                lambda: "Choose a stored baseline" in str(run_status.render()),
+                "duplicate baseline validation",
+            )
+            stored.value = ""
+            base_input.value = ""
+            baseline_input.focus()
+            await _until(pilot, lambda: baseline_input.has_focus, "baseline file focus")
+        await pilot.press("tab")
         diff_input = screen.query_one("#run-diff", Input)
-        assert not comparison_files.collapsed and diff_input.has_focus
+        assert diff_input.has_focus
         diff_input.value = str(tmp_path / "absent.diff")
         await pilot.press("ctrl+enter")
-        run_status = screen.query_one("#run-status", Static)
-        await _until(pilot, lambda: "Cannot start" in str(run_status.render()), "diff validation")
-        assert "cannot read diff" in str(run_status.render())
+        await _until(
+            pilot, lambda: "cannot read diff" in str(run_status.render()), "diff validation"
+        )
         assert len(store.list_runs()) == 1
 
         diff_input.value = str(diff)
@@ -381,7 +401,7 @@ checks: {quality: {ruff: {mode: gate}}}
             "--base",
             base_sha,
             "--baseline",
-            baseline.run_id,
+            str(baseline_file) if baseline_origin == "exported" else baseline.run_id,
             "--diff",
             str(diff),
             "--json",

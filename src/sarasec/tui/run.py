@@ -30,6 +30,7 @@ from sarasec.baseline.load import (
     ComparisonFiles,
     check_target,
     checkout_unusable_reason,
+    load_baseline_file,
     load_comparison_files,
     verified,
 )
@@ -442,6 +443,10 @@ class RunScreen(Screen[None]):
                     yield Input(placeholder="Reading current checkout…", id="run-head")
                     yield Static("", id="run-head-info", markup=False)
                 with Collapsible(title="Comparison files (optional)", id="run-comparison"):
+                    yield Label("Exported baseline JSON instead of a stored run")
+                    yield Input(
+                        placeholder="Path to an exported run report", id="run-baseline-file"
+                    )
                     yield Label("Diff from git diff --no-color -U0 -M BASE HEAD")
                     yield Input(placeholder="Path to a diff file", id="run-diff")
                     yield Label("Rename list from git diff --name-status -M BASE HEAD")
@@ -626,7 +631,19 @@ class RunScreen(Screen[None]):
                 raise ValueError("Choose an existing repository directory")
             baseline_id = self.query_one("#run-baseline", Select).value
             run_id = str(baseline_id) if baseline_id else None
-            baseline = await asyncio.to_thread(self._validated_baseline, run_id) if run_id else None
+            exported = self.query_one("#run-baseline-file", Input).value.strip()
+            if run_id and exported:
+                raise BaselineError("Choose a stored baseline or enter a baseline file")
+            baseline, source = None, None
+            if run_id:
+                baseline = await asyncio.to_thread(self._validated_baseline, run_id)
+                source = f"run {run_id}"
+            elif exported:
+                path = Path(exported).expanduser()
+                baseline = self._validate_baseline(
+                    await asyncio.to_thread(load_baseline_file, path)
+                )
+                source = f"file {path.name}"
             head_sha = self.query_one("#run-head", Input).value.strip() or None
             if not self.head_manually_edited:
                 head_sha = await asyncio.to_thread(_current_revision, repo)
@@ -639,20 +656,20 @@ class RunScreen(Screen[None]):
                 )
             if not self.is_attached:
                 return
-            source: str | None = None
             base_sha = self.query_one("#run-base", Input).value.strip() or None
-            if baseline is not None and run_id is not None:
+            if baseline is not None:
                 if baseline.head_sha is None:
                     raise BaselineError(
                         "Selected baseline does not record a revision; choose another run"
                     )
+                if exported and not base_sha:
+                    base_sha = baseline.head_sha
                 if not base_sha:
                     raise BaselineError("Enter the base revision scanned by the selected baseline")
                 if baseline.head_sha != base_sha:
                     raise BaselineError(
                         f"Base revision must match selected baseline {baseline.head_sha[:12]}"
                     )
-                source = f"run {run_id}"
             diff_value = self.query_one("#run-diff", Input).value.strip()
             renames_value = self.query_one("#run-renames", Input).value.strip()
             self.comparison = await asyncio.to_thread(
@@ -734,7 +751,9 @@ class RunScreen(Screen[None]):
         stored = self.store.get_run(run_id)
         if stored is None:
             raise BaselineError("Selected baseline is no longer available")
-        baseline = verified(stored)
+        return self._validate_baseline(verified(stored))
+
+    def _validate_baseline(self, baseline: RunRecord) -> RunRecord:
         check_target(baseline, self.plan.target_id, self.manifest.target.repository)
         if reason := checkout_unusable_reason(baseline):
             raise BaselineError(reason)
