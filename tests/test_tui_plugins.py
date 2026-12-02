@@ -514,7 +514,7 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
     import yaml
     from policy_support import finding, module, record, sealed
     from rich.syntax import Syntax
-    from textual.widgets import Button, Checkbox, DataTable, Input, Static
+    from textual.widgets import Button, Checkbox, DataTable, Input, ListView, Static
     from typer.testing import CliRunner
 
     from sarasec.advisory import ollama
@@ -596,7 +596,11 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
                 while not condition():
                     await pilot.pause(0.02)
 
-        await pilot.press("down", "enter", "m")
+        targets = app.query_one("#targets", ListView)
+        await wait_for(lambda: targets.has_focus and bool(targets.children))
+        await pilot.press("down", "enter")
+        await wait_for(lambda: app.selected_target is not None)
+        await pilot.press("m")
         await wait_for(
             lambda: (
                 isinstance(app.screen, ModulesScreen)
@@ -608,6 +612,7 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
         table = modules.query_one(DataTable)
         table.move_cursor(row=modules.visible_keys.index("assist.llm_review"))
         table.focus()
+        await wait_for(lambda: table.has_focus)
         await pilot.press("enter")
         await wait_for(
             lambda: isinstance(app.screen, PluginSettingsScreen) and app.screen.is_mounted
