@@ -203,7 +203,7 @@ Implement stable PR comparison against the actual target branch, not yesterday's
 4. Evaluate only enabled, approved, **deterministic** gate rules. Newly introduced/regressed findings above per-module severity/confidence thresholds can block. A separately approved critical-risk rule may also block pre-existing critical exposure; record its owner and justification.
 5. Show existing debt in a separate backlog with accountable suppressions (scope, reason, approver, expiry), no silent permanent broad ignore rules.
 6. Publish a machine-readable verdict and human-readable explanation: violations, files, evidence, exact check versions, baseline/new distinction, unavailable checks and suggested verification commands.
-7. The same source revisions/config/artifacts yield the same deterministic verdict; nondeterministic model advice cannot alter it.
+7. The same source revisions, configuration, artifacts, and policy evaluation date yield the same deterministic verdict. Nondeterministic model advice cannot alter it.
 
 **Exit codes:** `0` = complete checks and policy passed (audit findings permitted); `1` = policy blocked; `2` = required checks incomplete or unavailable; `3` = invalid configuration/execution setup; `130` = user cancelled. A required CI gate must not consider `2` successful. In audit mode failures are still visible and may be nonblocking only under an explicitly documented policy.
 
@@ -306,7 +306,7 @@ TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.
 - [ ] Workbench checks **never alter target application source** or generate fixes.
 - [ ] Every check and optional integration is togglable and visible per target; `off`, error and not-applicable are distinct from pass.
 - [x] A synthetic separately packaged plugin can register, plan, run and report through the same CLI/TUI/CI engine without changing policy; required unavailable plugins and incomplete plugin checks cannot pass CI. [Plugin integration contract](../../tests/contract/test_plugin_integration.py)
-- [ ] Baseline-aware comparison handles renames, scanner-version drift, skipped suites and missing artifacts without false clean verdicts. [Policy tests](../../tests/unit/test_policy_engine.py) and [JUnit and coverage artifact tests](../../tests/unit/test_bundle_tests_coverage.py)
+- [x] Verified Git renames preserve existing debt. Scanner drift, all-skipped suites, and missing required artifacts remain incomplete. [Rename tests](../../tests/unit/test_baseline_diff.py), [policy tests](../../tests/unit/test_policy_engine.py), and [JUnit and coverage artifact tests](../../tests/unit/test_bundle_tests_coverage.py)
 - [x] Pull-request policy uses deterministic checks. Advisory AI and PostHog outcomes do not change gate decisions. Missing required evidence and checkout integrity errors still make runs incomplete. [Policy engine tests](../../tests/unit/test_policy_engine.py), [advisory tests](../../tests/unit/test_advice.py) and [PostHog tests](../../tests/unit/test_posthog.py)
 - [ ] A synthetic secret, known vulnerable dependency, unsafe code pattern, broken ownership fixture and bad test outcome are found by the appropriate adapters.
 - [ ] No production dynamic scan can be invoked via CLI, TUI, CI or remote API.
