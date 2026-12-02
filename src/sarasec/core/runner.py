@@ -141,6 +141,10 @@ def aggregate_status(modules: tuple[ModuleResult, ...]) -> RunStatus:
     return RunStatus.PASSED
 
 
+CHECKOUT_VERIFICATION_FAILED = "cannot verify read-only: "
+CHECKOUT_CHANGED = "target checkout was modified during the run"
+
+
 def _run_module(
     entry: PlanEntry,
     adapter: Adapter,
@@ -159,7 +163,7 @@ def _run_module(
         try:
             before = snapshot_tree(repo_path)
         except SnapshotError as exc:
-            why = f"cannot verify read-only: {redact(str(exc))}"
+            why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
             return _static_result(entry, ModuleStatus.ERROR, why), None
     ctx = AdapterContext(manifest, repo_path, entry, cancel, policy)
     try:
@@ -175,11 +179,10 @@ def _run_module(
     try:
         after = snapshot_tree(repo_path)
     except SnapshotError as exc:
-        why = f"cannot verify read-only: {redact(str(exc))}"
+        why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
         return _static_result(entry, ModuleStatus.ERROR, why), None
     if before != after:
-        why = "target checkout was modified during the run"
-        return _static_result(entry, ModuleStatus.ERROR, why), after
+        return _static_result(entry, ModuleStatus.ERROR, CHECKOUT_CHANGED), after
 
     tool_version = redact(result.tool_version, 64) if result.tool_version else None
     coverage = (

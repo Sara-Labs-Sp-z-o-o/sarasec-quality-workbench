@@ -248,10 +248,21 @@ def test_advisory_failure_does_not_change_a_verified_check(status: ModuleStatus)
     assert out.modules[1] == advisory
 
 
-def test_advisory_evidence_cannot_pass_a_pull_request_on_its_own() -> None:
-    advisory = module("signals.posthog", mode="advisory", status=ModuleStatus.PASSED)
-    assert run(sealed(record(advisory))).status is RunStatus.INCOMPLETE
-    local = sealed(record(advisory).model_copy(update={"context": "local"}))
+@pytest.mark.parametrize(
+    "reason", ["target checkout was modified during the run", "cannot verify read-only: I/O error"]
+)
+def test_checkout_integrity_failure_remains_incomplete_during_advisory(reason: str) -> None:
+    advisory = module("signals.posthog", mode="advisory", status=ModuleStatus.ERROR, reason=reason)
+    out = run(sealed(record(module(), advisory)))
+    assert out.status is RunStatus.INCOMPLETE and out.verdict
+    assert reason in out.verdict.incomplete[0]
+
+
+@pytest.mark.parametrize("mode", ["advisory", "on"])
+def test_optional_evidence_cannot_pass_a_pull_request_on_its_own(mode: str) -> None:
+    optional = module("org.example/signals", mode=mode, status=ModuleStatus.PASSED)
+    assert run(sealed(record(optional))).status is RunStatus.INCOMPLETE
+    local = sealed(record(optional).model_copy(update={"context": "local"}))
     assert run(local).status is RunStatus.PASSED
 
 

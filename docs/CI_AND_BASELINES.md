@@ -22,7 +22,7 @@ flowchart LR
 
 | Code | Run status | Meaning |
 |---|---|---|
-| `0` | `passed` | Every enabled module completed and no gate finding blocks. Audit findings are permitted and still listed. |
+| `0` | `passed` | Required results are complete and no gate finding blocks. Audit findings are still listed. |
 | `1` | `policy_failed` | At least one finding blocks under the policy. |
 | `2` | `incomplete` | A check errored, was unavailable or analyzed nothing, or a gate finding could not be compared with a baseline. A required CI gate must not treat `2` as success. |
 | `3` | | Invalid configuration or setup, including a corrupt, edited or foreign baseline. |
@@ -97,7 +97,7 @@ Only `gate` mode modules can block. For each gate finding, in this order:
 | `existing` otherwise | allowed, reported as debt |
 | `unclassified` | the run is `incomplete` |
 
-Audit findings are visible and nonblocking. An errored, unavailable or empty audit or gate check makes the run `incomplete`. Advisory outcomes remain visible on their modules and have no effect on a run with audit or gate checks. Pull-request runs require a verified audit or gate result. Outside pull requests, a standalone advisory run reports its own completeness.
+Audit findings are visible and nonblocking. An errored, unavailable or empty audit or gate check makes the run `incomplete`. Advisory module errors remain visible in the report and do not change completeness when audit or gate checks run. Pull-request runs require a verified audit or gate result. Outside pull requests, a standalone advisory run reports its own completeness. Cancellation still ends the entire run.
 
 Thresholds default to `low` severity and `medium` confidence. Policy reads no model output and no clock except the evaluation date, so the same report, manifest, baseline and date give the same verdict.
 
