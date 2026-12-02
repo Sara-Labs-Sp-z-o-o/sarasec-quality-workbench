@@ -71,7 +71,7 @@ The normalizer merges findings with the same engine, rule, path and message into
 | no diff, several occurrences | they must have shifted together by one offset; anything else is `regressed`, because a replacement cannot be ruled out |
 | a diff that cannot be read (a malformed path, or one outside the repository) | the run is rejected with exit `3`; a library caller gets every occurrence as `regressed`. A partly unreadable diff is no evidence about any file |
 
-The line diff also supplies renames, so a finding in a moved file stays attached to its debt; `--renames FILE` (`git diff --name-status -M`) still works on its own. A renamed file's findings are matched to the base findings of the old path with the same rule, symbol and message, each base finding at most once. Without any rename information a moved file's findings are `new`. Paths git quotes because of unusual characters (non-ASCII, quotes, control characters) are decoded. `--renames` still ignores quoted paths, which can only make a verdict stricter.
+The line diff also supplies renames. Use `--renames FILE` with `git diff --name-status -M` when you only need rename information. A renamed file's findings match the base findings of the old path with the same rule, symbol and message, each base finding at most once. The diff and rename list both decode Git's quoted paths. The rename list accepts printable repository-relative paths with unambiguous one-to-one mappings. Without rename evidence, a moved file's findings are `new`.
 
 Because only unchanged lines count as existing, an offending line you edit but leave violating counts as a regression: fix it or accept it with a waiver. This is the usual "no new violations on changed code" reading.
 

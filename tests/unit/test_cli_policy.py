@@ -290,15 +290,23 @@ def test_a_tool_upgrade_between_base_and_head_is_incomplete(  # type: ignore[no-
     assert "engine version changed" in result.output
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "rename"),
+    [
+        ("src/a.py", "src/moved.py", "R100\tsrc/a.py\tsrc/moved.py\n"),
+        ("src/café.py", "src/møved.py", 'R100\t"src/caf\\303\\251.py"\t"src/m\\303\\270ved.py"\n'),
+    ],
+)
 def test_a_rename_list_keeps_debt_attached_to_the_moved_file(  # type: ignore[no-untyped-def]
-    scan, manifest: Path, repo: Path, tmp_path: Path
+    scan, manifest: Path, repo: Path, tmp_path: Path, old: str, new: str, rename: str
 ) -> None:
     scan.findings = ("E1",)
+    scan.path = old
     base = export(tmp_path, invoke(manifest, repo, "--head", BASE).output)
-    scan.path = "src/moved.py"
+    scan.path = new
     args = ("--baseline", str(base), "--base", BASE, "--head", HEAD)
     assert invoke(manifest, repo, *args).exit_code == 1
-    names = export(tmp_path, "R100\tsrc/a.py\tsrc/moved.py\n", "renames.txt")
+    names = export(tmp_path, rename, "renames.txt")
     assert invoke(manifest, repo, *args, "--renames", str(names)).exit_code == 0
 
 

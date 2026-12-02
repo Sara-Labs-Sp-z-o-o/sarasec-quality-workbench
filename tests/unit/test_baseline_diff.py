@@ -186,6 +186,50 @@ def test_parse_renames_never_returns_unsafe_paths() -> None:
     assert mapping == {}
 
 
+def test_quoted_rename_paths_match_existing_debt() -> None:
+    mapping = parse_renames('R100\t"caf\\303\\251.py"\t"m\\303\\270ved.py"\n')
+    assert mapping == {"møved.py": "café.py"}
+    base = record(module(findings=(finding("old", path="café.py"),)))
+    head = record(module(findings=(finding("new", path="møved.py"),)))
+    assert relations(classify(head, base, renames=mapping)) == {"F-new": EXISTING}
+
+
+@pytest.mark.parametrize("altered", ["base", "head"])
+def test_lossy_paths_do_not_establish_a_rename(altered: str) -> None:
+    old = finding("old", path="café.py")
+    new = finding("new", path="møved.py")
+    item = old if altered == "base" else new
+    aliased = item.model_copy(
+        update={"provenance": ({**item.provenance[0], "path_preserved": False},)}
+    )
+    if altered == "base":
+        old = aliased
+    else:
+        new = aliased
+    result = classify(
+        record(module(findings=(new,))),
+        record(module(findings=(old,))),
+        renames={"møved.py": "café.py"},
+    )
+    assert relations(result) == {"F-new": NEW}
+
+
+def test_ambiguous_or_unrepresentable_renames_are_ignored() -> None:
+    text = "\n".join(
+        [
+            "R100\told.py\tfirst.py",
+            "R100\told.py\tsecond.py",
+            "R100\tother.py\tsecond.py",
+            "R103\tinvalid.py\tunsupported.py",
+            'R100\t"ambiguous\\\\name.py"\tvalid.py',
+            'R100\t"invalid\udce9.py"\tfallback.py',
+            'R100\t"./noncanonical.py"\tvalid.py',
+            "R100\tstandalone.py\tnew.py",
+        ]
+    )
+    assert parse_renames(text) == {"new.py": "standalone.py"}
+
+
 def test_an_added_occurrence_of_a_known_finding_is_a_regression() -> None:
     base = record(module(findings=(finding("x", occurrences=1),)))
     head = record(module(findings=(finding("x", occurrences=2),)))

@@ -19,17 +19,22 @@ def write(tmp_path: Path, text: str, name: str = "base.json") -> Path:
     return path
 
 
-def test_comparison_files_prioritize_explicit_renames(tmp_path: Path) -> None:
+@pytest.mark.parametrize("line", ["R100\tother.py\tmoved.py", "R100\told.py\tother.py"])
+def test_comparison_files_refuse_conflicting_renames(tmp_path: Path, line: str) -> None:
     diff = write(
         tmp_path,
         "diff --git a/old.py b/moved.py\nsimilarity index 100%\n"
         "rename from old.py\nrename to moved.py\n",
         "change.diff",
     )
-    renames = write(tmp_path, "R100\tother.py\tmoved.py\n", "renames.txt")
-    comparison = load_mod.load_comparison_files(diff, renames)
-    assert comparison.renames == {"moved.py": "other.py"}
-    assert comparison.lines is not None and comparison.lines.renames == {"moved.py": "old.py"}
+    renames = write(tmp_path, line + "\n", "renames.txt")
+    with pytest.raises(BaselineError, match="diff and rename list"):
+        load_mod.load_comparison_files(diff, renames)
+    renames.write_text("R100\told.py\tmoved.py\nR100\tfrom.py\tto.py\n", encoding="utf-8")
+    assert load_mod.load_comparison_files(diff, renames).renames == {
+        "moved.py": "old.py",
+        "to.py": "from.py",
+    }
 
 
 def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -37,6 +42,23 @@ def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     names = write(tmp_path, "x" * 17, "renames.txt")
     with pytest.raises(BaselineError, match="rename list is larger than 16 bytes"):
         load_mod.load_comparison_files(None, names)
+
+
+@pytest.mark.parametrize(
+    ("header", "source"),
+    [('"a/src\\\\old.py"', '"src\\\\old.py"'), ("a/unrelated.py", "old.py")],
+)
+def test_comparison_diff_requires_canonical_consistent_rename_paths(
+    tmp_path: Path, header: str, source: str
+) -> None:
+    diff = write(
+        tmp_path,
+        f"diff --git {header} b/moved.py\nsimilarity index 100%\n"
+        f"rename from {source}\nrename to moved.py\n",
+        "change.diff",
+    )
+    with pytest.raises(BaselineError, match="could not be read reliably"):
+        load_mod.load_comparison_files(diff, None)
 
 
 @pytest.mark.parametrize(

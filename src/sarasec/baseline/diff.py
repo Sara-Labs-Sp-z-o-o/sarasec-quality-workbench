@@ -147,6 +147,11 @@ def _relation(
     return BaselineRelation.EXISTING, None, False
 
 
+def _rename_path_preserved(finding: Finding) -> bool:
+    """A lossy path cannot establish a rename. Accept older evidence without this field."""
+    return all(item.get("path_preserved") is not False for item in finding.provenance)
+
+
 def _compare_findings(
     head: tuple[Finding, ...],
     base: tuple[Finding, ...],
@@ -168,12 +173,13 @@ def _compare_findings(
     for finding in sorted((f for f in head if f.fingerprint not in relations), key=_order):
         old_path = renames.get(finding.path)
         pair = None
-        if old_path is not None:
+        if old_path is not None and _rename_path_preserved(finding):
             pair = next(
                 (
                     b
                     for b in free_base
                     if b.path == old_path
+                    and _rename_path_preserved(b)
                     and b.rule_id == finding.rule_id
                     and (b.symbol or "") == (finding.symbol or "")
                     and b.message == finding.message
