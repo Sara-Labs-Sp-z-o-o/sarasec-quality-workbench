@@ -177,6 +177,7 @@ def parse_diff(text: str, *, strict: bool = False) -> LineMap:
         hunk = _HUNK.match(line)
         if strict and _INVALID_HEADER.search(line, endpos=hunk.end() if hunk else len(line)):
             reliable = False
+            continue
         if line.startswith("diff --git "):
             if strict and in_file and not saw_hunk:
                 reliable &= not has_old_path and _complete_non_text_section(metadata, hashes)
