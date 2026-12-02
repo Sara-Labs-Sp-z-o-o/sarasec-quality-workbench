@@ -60,6 +60,7 @@ class CoverageReport:
     checked_lines: Lines | None = None
     format_version: int | None = None
     branch_coverage: bool | None = None
+    statement_counts: dict[str, tuple[int, int]] | None = None
 
 
 def integer_value(value: object) -> int | None:
@@ -125,7 +126,7 @@ def _path(raw: str, root: str) -> str:
     return _bundle.locate(raw, root) or _bundle.clean(raw.replace("\\", "/"), _bundle.MAX_PATH)
 
 
-def _json_checked_lines(entry: dict[str, Any]) -> dict[int, bool] | None:
+def _json_included_lines(entry: dict[str, Any]) -> tuple[set[int], set[int]] | None:
     excluded = entry.get("excluded_lines", [])
     if not isinstance(excluded, list) or any(
         integer_value(line) is None or line < 1 for line in excluded
@@ -135,6 +136,14 @@ def _json_checked_lines(entry: dict[str, Any]) -> dict[int, bool] | None:
     missing = set(entry["missing_lines"]) - set(excluded)
     if covered & missing:
         return None
+    return covered, missing
+
+
+def _json_checked_lines(entry: dict[str, Any]) -> dict[int, bool] | None:
+    included = _json_included_lines(entry)
+    if included is None:
+        return None
+    covered, missing = included
     summary = entry.get("summary", {})
     if not isinstance(summary, dict) or any(
         name in summary and integer_value(summary[name]) != expected
@@ -148,8 +157,33 @@ def _json_checked_lines(entry: dict[str, Any]) -> dict[int, bool] | None:
     return dict.fromkeys(covered, True) | dict.fromkeys(missing, False)
 
 
+def _json_statement_counts(entry: dict[str, Any]) -> tuple[int, int] | None:
+    included = _json_included_lines(entry)
+    summary = entry.get("summary")
+    if included is None or not isinstance(summary, dict):
+        return None
+    executed, missing = included
+    covered = integer_value(summary.get("covered_lines"))
+    untested = integer_value(summary.get("missing_lines"))
+    total = integer_value(summary.get("num_statements"))
+    # Some coverage.py versions include executed non-statements in the raw line list.
+    if (
+        covered is None
+        or not 0 <= covered <= len(executed)
+        or untested != len(missing)
+        or total != covered + len(missing)
+    ):
+        return None
+    return covered, covered + len(missing)
+
+
 def parse_coverage_json(
-    artifact: Artifact, root: str, *, collect_branches: bool = False, verify_lines: bool = False
+    artifact: Artifact,
+    root: str,
+    *,
+    collect_branches: bool = False,
+    verify_lines: bool = False,
+    collect_statements: bool = False,
 ) -> CoverageReport:
     data = _bundle.parse_json(artifact)
     files = data.get("files") if isinstance(data, dict) else None
@@ -159,6 +193,7 @@ def parse_coverage_json(
     lines: Lines = {}
     branches: dict[str, FileBranches] = {}
     checked_lines: Lines | None = {} if verify_lines and files else None
+    statements: dict[str, tuple[int, int]] | None = {} if collect_statements and files else None
     read_branches = collect_branches and meta.get("branch_coverage") is True
     complete_branches = read_branches
     for name, entry in files.items():
@@ -180,6 +215,12 @@ def parse_coverage_json(
                 checked_lines = None
             else:
                 checked_lines[path] = measured
+        if statements is not None:
+            counts = _json_statement_counts(entry)
+            if counts is None or path in statements:
+                statements = None
+            else:
+                statements[path] = counts
         if read_branches:
             file_branches = _read_file_branches(entry, path, artifact.path)
             if file_branches is None or path in branches:
@@ -195,6 +236,7 @@ def parse_coverage_json(
         checked_lines,
         integer_value(meta.get("format")),
         branch_coverage if isinstance(branch_coverage, bool) else None,
+        statements,
     )
 
 

@@ -217,8 +217,18 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
         (repo / "reports" / f"{rev}.json").write_text(
             json.dumps(
                 {
-                    "meta": {"version": "7.6.1", "format": 2, "branch_coverage": False},
-                    "files": {"src/a.ts": {"executed_lines": hit, "missing_lines": miss}},
+                    "meta": {"version": "7.6.1", "format": 3, "branch_coverage": False},
+                    "files": {
+                        "src/a.py": {
+                            "executed_lines": hit,
+                            "missing_lines": miss,
+                            "summary": {
+                                "covered_lines": len(hit),
+                                "missing_lines": len(miss),
+                                "num_statements": len(hit) + len(miss),
+                            },
+                        }
+                    },
                 }
             ),
             encoding="utf-8",

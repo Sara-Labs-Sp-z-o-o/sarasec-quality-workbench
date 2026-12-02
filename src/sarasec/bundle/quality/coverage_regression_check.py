@@ -39,8 +39,11 @@ def run(config: dict[str, Any]) -> Result:
         "coverage-regression-head": head.fingerprint(),
     }
     root = os.getcwd()
-    before = parse_coverage_json(previous, root, verify_lines=True)
-    after = parse_coverage_json(current, root, verify_lines=True)
+    try:
+        before = parse_coverage_json(previous, root, collect_statements=True)
+        after = parse_coverage_json(current, root, collect_statements=True)
+    except CheckError as exc:
+        return Result(unit="lines", detail=str(exc), versions=versions)
     if (
         not before.version
         or before.version != after.version
@@ -55,23 +58,26 @@ def run(config: dict[str, Any]) -> Result:
             detail="coverage.py version, format or branch mode differs or is missing",
             versions=versions,
         )
-    old, new = before.checked_lines, after.checked_lines
+    old, new = before.statement_counts, after.statement_counts
     if old is None or new is None or old.keys() != new.keys():
         return Result(
             unit="lines",
             detail="coverage line evidence or file scope is not comparable",
             versions=versions,
         )
-    old_total = sum(len(file) for file in old.values())
-    new_total = sum(len(file) for file in new.values())
+    old_total = sum(total for _, total in old.values())
+    new_total = sum(total for _, total in new.values())
     if not old_total or not new_total:
         return Result(
             unit="lines", detail="both coverage reports must measure lines", versions=versions
         )
 
-    old_hit = sum(sum(file.values()) for file in old.values())
-    new_hit = sum(sum(file.values()) for file in new.values())
-    detail = f"line coverage {percent(old_hit, old_total)} → {percent(new_hit, new_total)}"
+    old_hit = sum(hit for hit, _ in old.values())
+    new_hit = sum(hit for hit, _ in new.values())
+    detail = (
+        f"line coverage {percent(old_hit, old_total)} → {percent(new_hit, new_total)} "
+        f"({old_hit}/{old_total} → {new_hit}/{new_total} lines)"
+    )
     drop = 100 * (old_hit * new_total - new_hit * old_total)
     findings = []
     if drop > maximum * old_total * new_total:

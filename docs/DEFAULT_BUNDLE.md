@@ -380,7 +380,7 @@ For a baseline-aware gate, generate the baseline's scope by comparing the base r
 
 Select `org.sarasec.quality/coverage_regression` to compare line coverage from two coverage.py JSON reports. Set `base_report` and `head_report` to their paths and `max_drop_points` to the allowed drop in percentage points. For example, a drop from 75% to 50% exceeds a limit of 24 and meets a limit of 25. The default allows zero percentage points. SaraSec emits `coverage.line-regression` for a drop outside the configured limit.
 
-Generate both reports with the same coverage.py version, coverage configuration and test selection. The check verifies the reported version, JSON format, branch measurement setting and measured file set. The CI job supplies the base and head artifacts and controls measurement settings. Missing or incomparable evidence makes the check incomplete. See the [coverage.py JSON report guide](https://coverage.readthedocs.io/en/latest/commands/cmd_json.html).
+Generate both reports with the same coverage.py version, coverage configuration and test selection. The check verifies the reported version, JSON format, branch measurement setting and measured file set. It compares validated statement counts and shows both counts alongside the percentages. The CI job supplies the base and head artifacts and controls measurement settings. Missing or incomparable evidence makes the check incomplete. See the [coverage.py JSON report guide](https://coverage.readthedocs.io/en/latest/commands/cmd_json.html).
 
 ## Known limitations
 

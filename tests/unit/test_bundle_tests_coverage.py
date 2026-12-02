@@ -858,7 +858,7 @@ def test_coverage_regression_uses_an_exact_percentage_point_threshold(
 ) -> None:
     base = "reports/base.json"
     head = "reports/head.json"
-    put(repo, base, _regression_report([1, 2, 3], [4]))
+    put(repo, base, _regression_report([1, 2, 3], [4], nonstatement=5))
     put(repo, head, _regression_report([1, 2], [3, 4]))
     record = run_key(
         tmp_path,
@@ -878,17 +878,51 @@ def test_coverage_regression_uses_an_exact_percentage_point_threshold(
     } <= record.scanner_versions.keys()
 
 
-def _regression_report(hit: list[int], miss: list[int], **changes: Any) -> str:
+def _regression_report(
+    hit: list[int], miss: list[int], *, nonstatement: int | None = None, **changes: Any
+) -> str:
     return json.dumps(
         {
-            "meta": {"version": "7.6.1", "format": 2, "branch_coverage": False, **changes},
-            "files": {"src/a.py": {"executed_lines": hit, "missing_lines": miss}},
+            "meta": {"version": "7.6.1", "format": 3, "branch_coverage": False, **changes},
+            "files": {
+                "src/a.py": {
+                    "executed_lines": hit if nonstatement is None else [*hit, nonstatement],
+                    "missing_lines": miss,
+                    "summary": {
+                        "covered_lines": len(hit),
+                        "missing_lines": len(miss),
+                        "num_statements": len(hit) + len(miss),
+                    },
+                }
+            },
         }
     )
 
 
+def test_coverage_regression_reports_counts_for_a_drop_below_display_precision(
+    tmp_path: Path, repo: Path
+) -> None:
+    base, head = "reports/base.json", "reports/head.json"
+    put(repo, base, _regression_report(list(range(1, 2000)), [2000]))
+    put(repo, head, _regression_report(list(range(1, 1999)), [1999, 2000]))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/coverage_regression",
+            {
+                "base_report": base,
+                "head_report": head,
+            },
+        )
+    )
+    assert result.status is ModuleStatus.FINDINGS
+    assert "1999/2000 → 1998/2000 lines" in result.findings[0].message
+
+
 @pytest.mark.parametrize(
-    "case", ["missing", "scope", "version", "format", "branch", "counts", "empty", "alias"]
+    "case",
+    ["missing", "scope", "version", "format", "branch", "counts", "empty", "alias", "partial"],
 )
 def test_coverage_regression_refuses_incomparable_evidence(
     tmp_path: Path, repo: Path, case: str
@@ -900,10 +934,11 @@ def test_coverage_regression_refuses_incomparable_evidence(
     report = {
         "scope": before.replace("src/a.py", "src/b.py"),
         "version": _regression_report([1], [], version="8.0.0"),
-        "format": _regression_report([1], [], format=3),
+        "format": _regression_report([1], [], format=2),
         "branch": _regression_report([1], [], branch_coverage=True),
         "counts": _regression_report([1], [1]),
         "empty": _regression_report([], []),
+        "partial": before.replace('"missing_lines": [], ', ""),
     }.get(case)
     if report is not None:
         put(repo, head, report)
