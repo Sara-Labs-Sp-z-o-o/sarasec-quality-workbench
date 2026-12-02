@@ -849,6 +849,37 @@ def test_module_results_align_columns_and_keep_long_names() -> None:
     assert all(len(line) <= 36 for line in narrow.splitlines())
 
 
+@pytest.mark.parametrize("width", (36, 100))
+def test_module_outcomes_stay_distinct_without_color(width: int) -> None:
+    from sarasec.tui.findings import render_modules
+
+    report = render_modules(
+        (
+            module(key="opt-out", status=ModuleStatus.DISABLED, analyzed=0),
+            module(key="missing", status=ModuleStatus.INCOMPLETE, analyzed=0, reason="no adapter"),
+            module(key="excluded", status=ModuleStatus.SKIPPED, analyzed=0),
+            module(key="empty", status=ModuleStatus.INCOMPLETE, analyzed=0, reason="no data"),
+            module(key="good", status=ModuleStatus.PASSED, analyzed=2),
+        )
+    )
+    output = render_text(report, width=width)
+    rows = ("opt-out", "missing", "excluded", "empty", "good")
+    starts = [output.index(key) for key in rows] + [len(output)]
+    assert starts == sorted(starts)
+    expected = (
+        ("disabled",),
+        ("incomplete", "no adapter"),
+        ("skipped",),
+        ("incomplete", "no data"),
+        ("passed", "analyzed 2"),
+    )
+    for start, stop, labels in zip(starts[:-1], starts[1:], expected, strict=True):
+        row = output[start:stop]
+        assert all(label in row for label in labels)
+        assert ("passed" in row) == ("passed" in labels)
+    assert all(len(line) <= width for line in output.splitlines())
+
+
 async def test_findings_search_and_pagination(tmp_path: Path) -> None:
     from sarasec.tui.footer import ShortcutKey
 
