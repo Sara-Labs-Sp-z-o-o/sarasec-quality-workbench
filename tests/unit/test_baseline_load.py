@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,34 @@ def write(tmp_path: Path, text: str, name: str = "base.json") -> Path:
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def test_comparison_files_prioritize_explicit_renames(tmp_path: Path) -> None:
+    diff = write(
+        tmp_path,
+        "diff --git a/old.py b/moved.py\nsimilarity index 100%\n"
+        "rename from old.py\nrename to moved.py\n",
+        "change.diff",
+    )
+    renames = write(tmp_path, "R100\tother.py\tmoved.py\n", "renames.txt")
+    comparison = load_mod.load_comparison_files(diff, renames)
+    assert comparison.renames == {"moved.py": "other.py"}
+    assert comparison.lines is not None and comparison.lines.renames == {"moved.py": "old.py"}
+
+
+def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(load_mod, "MAX_RENAME_BYTES", 16)
+    names = write(tmp_path, "x" * 17, "renames.txt")
+    with pytest.raises(BaselineError, match="rename list is larger than 16 bytes"):
+        load_mod.load_comparison_files(None, names)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX named pipes")
+def test_a_named_pipe_is_refused_as_comparison_input(tmp_path: Path) -> None:
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    with pytest.raises(BaselineError, match="regular file"):
+        load_mod.load_comparison_files(path, None)
 
 
 def test_an_exported_report_loads_back_unchanged(tmp_path: Path) -> None:

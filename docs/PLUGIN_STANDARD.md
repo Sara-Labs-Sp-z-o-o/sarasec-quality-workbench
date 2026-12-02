@@ -107,7 +107,7 @@ The decrypted request must use an origin-form path and one `Host` matching the C
 - offline behavior: under the OS sandbox the tool cannot reach the loopback, while the unsandboxed control can (skipped where no sandbox exists);
 - aliases: the built-in key and its `off` switch are preserved, and an `engine` override is refused.
 
-**Not implemented yet:** the suite lives in this repository's tests and drives three subjects; it is not yet packaged for third-party packs to run against their own plugin. The contract suite uses independent fixtures and is POSIX-only. Windows CI separately exercises supported bundled checks inside AppContainer. The TUI run screen applies the shared policy evaluator and can compare against a verified stored baseline for the selected target; exported baseline files, line diffs and rename maps remain CLI-only.
+**Not implemented yet:** the suite lives in this repository's tests and drives three subjects; it is not yet packaged for third-party packs to run against their own plugin. The contract suite uses independent fixtures and is POSIX-only. Windows CI separately exercises supported bundled checks inside AppContainer. The TUI run screen applies the shared policy evaluator and can compare against a verified stored baseline for the selected target; the run setup accepts the same line diff and rename list as the CLI. Exported baseline files are available through the CLI.
 
 
 ### Optional HTTP preview metadata
