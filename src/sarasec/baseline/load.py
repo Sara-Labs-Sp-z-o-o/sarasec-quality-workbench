@@ -60,7 +60,7 @@ def load_renames(path: Path | None) -> dict[str, str]:
     if path is None:
         return {}
     data = _read_comparison_file(path, "rename list", MAX_RENAME_BYTES)
-    return parse_renames(data.decode("utf-8", errors="replace"))
+    return parse_renames(data.decode("utf-8", errors="surrogateescape"))
 
 
 @dataclass(frozen=True)

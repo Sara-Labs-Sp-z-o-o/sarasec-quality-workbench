@@ -86,8 +86,10 @@ def _unquote(raw: str) -> str | None:
         return None
 
 
-def _name(raw: str) -> str | None:
+def decode_git_path(raw: str) -> str | None:
     """A path as git prints it: quoted when it has unusual characters, otherwise raw."""
+    if _INVALID_HEADER.search(raw):
+        return None
     return _unquote(raw) if raw.startswith('"') else raw
 
 
@@ -97,7 +99,7 @@ def _header_token(raw: str) -> str:
 
 def _path(raw: str, prefix: str, *, strict: bool = False) -> str | None:
     """A path from a ---/+++ line: drop the trailing tab git adds after names with spaces."""
-    name = _name(_header_token(raw))
+    name = decode_git_path(_header_token(raw))
     if name is None or not name.startswith(prefix) or (strict and "\\" in name):
         return None
     return normalize_path(name[len(prefix) :])
@@ -196,7 +198,7 @@ def parse_diff(text: str, *, strict: bool = False) -> LineMap:
         elif line.startswith("rename from "):
             if strict and not in_file:
                 reliable = False
-            raw_from = _name(line[len("rename from ") :])
+            raw_from = decode_git_path(line[len("rename from ") :])
             rename_from = normalize_path(raw_from) if raw_from is not None else None
             if rename_from is None:
                 reliable = False
@@ -204,7 +206,7 @@ def parse_diff(text: str, *, strict: bool = False) -> LineMap:
             if strict and not in_file:
                 reliable = False
             metadata.add("rename")
-            raw_to = _name(line[len("rename to ") :])
+            raw_to = decode_git_path(line[len("rename to ") :])
             new = normalize_path(raw_to) if raw_to is not None else None
             if new is None or rename_from is None:
                 reliable = False
