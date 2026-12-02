@@ -131,11 +131,24 @@ def render_plan(
 
 
 def _render_override(name: str, setting: object) -> str:
+    label = redact(name, None)
     empty = f'{name} = ""'
-    if redact(empty, None) == f"{name} = {REDACTED}":
-        return _safe(f"{redact(name, None)} = {REDACTED}")
-    display = f"{name} = {json.dumps(setting, ensure_ascii=False, default=str)}"
-    return _safe(redact(display, None))
+    if redact(empty, None) != empty:
+        return _safe(f"{label} = {REDACTED}")
+
+    value: object
+    if isinstance(setting, str):
+        value = setting if redact(setting, None) == setting else REDACTED
+    elif isinstance(setting, (list, tuple)):
+        value = [
+            item if isinstance(item, str) and redact(item, None) == item else REDACTED
+            for item in setting
+        ]
+    elif isinstance(setting, (bool, int)):
+        value = setting
+    else:
+        return _safe(f"{label} = {REDACTED}")
+    return _safe(f"{label} = {json.dumps(value, ensure_ascii=False)}")
 
 
 def render_plan_configuration(

@@ -337,4 +337,10 @@ async def test_plan_configuration_inspects_inputs_without_running(
 
 def test_override_redaction_hides_an_entire_sensitive_list() -> None:
     assert _render_override("api_tokens", ["first", "second"]) == "api_tokens = [REDACTED]"
+    sensitive_name = f"github_pat_{'a' * 24}_tokens"
+    assert _render_override(sensitive_name, ["first", "second"]) == "[REDACTED] = [REDACTED]"
     assert _render_override("min_line_percent", 85) == "min_line_percent = 85"
+    values = ["reports/a.json", 'credentials: ["first", "second"]', "reports/b.json"]
+    assert _render_override("reports", values) == (
+        'reports = ["reports/a.json", "[REDACTED]", "reports/b.json"]'
+    )
