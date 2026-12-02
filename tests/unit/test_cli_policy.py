@@ -6,6 +6,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+from datetime import date
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -24,6 +26,7 @@ from sarasec.findings.models import (
     Severity,
     Span,
 )
+from sarasec.policy import evaluate
 
 runner = CliRunner()
 BASE = "b" * 40
@@ -126,6 +129,57 @@ def test_new_findings_against_a_baseline_exit_1_and_existing_debt_exits_0(  # ty
     assert worse.exit_code == 1
     verdict = RunRecord.model_validate_json(worse.output).verdict
     assert verdict and [b.rule_id for b in verdict.blocking] == ["E2"]
+
+
+def test_repeated_pr_gates_export_the_same_agent_tasks(
+    scan: type[Scanner], manifest: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "evaluate", partial(evaluate, today=date(2026, 1, 1)))
+    scan.findings = ("E1",)
+    base_result = invoke(manifest, repo, "--head", BASE)
+    assert base_result.exit_code == 2, base_result.output
+    base = export(tmp_path, base_result.stdout)
+    arguments = (
+        "--context",
+        "pull_request",
+        "--baseline",
+        str(base),
+        "--base",
+        BASE,
+        "--head",
+        HEAD,
+    )
+
+    records = []
+    briefs = []
+    for order in (("E1", "E2", "E3"), ("E3", "E2", "E1")):
+        scan.findings = order
+        result = invoke(manifest, repo, *arguments)
+        assert result.exit_code == 1, result.output
+        report = RunRecord.model_validate_json(result.stdout)
+        records.append(report)
+        exported = runner.invoke(
+            app, ["export", "--run-id", report.run_id, "--format", "agent-json"]
+        )
+        assert exported.exit_code == 0, exported.output
+        brief = json.loads(exported.stdout)
+        assert brief["run"].pop("run_id") == report.run_id
+        briefs.append(brief)
+
+    assert records[0].run_id != records[1].run_id
+    assert records[0].report_digest == records[1].report_digest
+    assert records[0].verdict == records[1].verdict
+    assert briefs[0] == briefs[1]
+    assert briefs[0]["verdict"] == {"status": "policy_failed", "exit_code": 1}
+    tasks = briefs[0]["fix"]
+    assert {task["rule_id"] for task in tasks} == {"E2", "E3"}
+    assert all(
+        task["relation"] == "new"
+        and task["scope"] == {"path": "src/a.py", "line_start": 1}
+        and task["expected_invariant"]
+        == f"quality.ruff reports no {task['rule_id']} finding for this location"
+        for task in tasks
+    )
 
 
 def test_a_stored_run_id_can_be_the_baseline(scan, manifest: Path, repo: Path) -> None:  # type: ignore[no-untyped-def]
