@@ -194,6 +194,7 @@ def render_plan_configuration(
                     f"\nPlugin version: {_safe(entry.plugin.plugin_version)}"
                     f"\nConfiguration digest: {_safe(entry.plugin.config_digest)}"
                 )
+            plugin_key: str | None
             if entry.plugin is not None:
                 plugin_key = entry.plugin.check_id
             elif "/" in entry.key:
