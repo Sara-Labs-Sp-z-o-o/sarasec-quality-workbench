@@ -41,7 +41,7 @@ from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 def clean(value: object) -> str:
     """Stored fields and error messages are untrusted terminal input."""
-    return safe_text(redact(str(value), 1000))
+    return safe_text(redact(str(value), 1000, legacy_authorization=True))
 
 
 def status_style(status: str) -> str:

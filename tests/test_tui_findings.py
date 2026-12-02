@@ -400,6 +400,9 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert isinstance(advisories, ResultsScreen) and advisories.advisory
         assert [finding.rule_id for _, finding in advisories.findings] == ["SUGGESTION", "RUNTIME"]
         assert not advisories.query("#policy-context")
+        advisory_modules = render_text(advisories.query_one("#results-modules", Static).content)
+        assert "Authorization: [REDACTED]" in " ".join(advisory_modules.split())
+        assert "synthetic-archived-value" not in advisory_modules
         await pilot.press("up", "enter")
         await until(
             pilot,
