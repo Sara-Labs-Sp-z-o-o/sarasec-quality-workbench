@@ -660,7 +660,15 @@ class RunScreen(Screen[None]):
                 Path(diff_value).expanduser() if diff_value else None,
                 Path(renames_value).expanduser() if renames_value else None,
             )
-            if not self.is_attached or self.app.screen is not self:
+            if not self.is_attached:
+                return
+            if self.app.screen is not self:
+                self.preparing = False
+                self._set_setup_disabled(False)
+                self.refresh_bindings()
+                self.query_one("#run-status", Static).update(
+                    "Ready · Review the checkout, then start the run."
+                )
                 return
             scope = service_health_scope(self.plan, self.manifest, self.registry)
         except (OSError, RuntimeError, ValueError, StoreError, BaselineError, sqlite3.Error) as exc:

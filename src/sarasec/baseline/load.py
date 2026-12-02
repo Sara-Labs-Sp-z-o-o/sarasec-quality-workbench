@@ -46,11 +46,8 @@ def _read_comparison_file(path: Path, label: str, limit: int) -> bytes:
 def load_diff(path: Path | None) -> LineMap | None:
     if path is None:
         return None
-    try:
-        data = _read_comparison_file(path, "diff", MAX_DIFF_BYTES)
-        line_map = parse_diff(data.decode("utf-8"), strict=True)
-    except UnicodeDecodeError as exc:
-        raise BaselineError("diff is not UTF-8") from exc
+    data = _read_comparison_file(path, "diff", MAX_DIFF_BYTES)
+    line_map = parse_diff(data.decode("utf-8", errors="surrogateescape"), strict=True)
     if not line_map.reliable:
         raise BaselineError(
             "diff is invalid or could not be read reliably. "

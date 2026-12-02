@@ -38,7 +38,7 @@ def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         load_mod.load_comparison_files(None, names)
 
 
-@pytest.mark.parametrize("kind", ["truncated", "colored", "utf16"])
+@pytest.mark.parametrize("kind", ["truncated", "colored", "utf16", "undecodable_path"])
 def test_comparison_files_reject_unreliable_patches(tmp_path: Path, kind: str) -> None:
     diff = tmp_path / "change.diff"
     header = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n"
@@ -46,11 +46,24 @@ def test_comparison_files_reject_unreliable_patches(tmp_path: Path, kind: str) -
         patch = header.encode()
     elif kind == "colored":
         patch = ("\x1b[1m" + header + "-old\n+new\n\x1b[0m").encode()
-    else:
+    elif kind == "utf16":
         patch = (header + "-old\n+new\n").encode("utf-16")
+    else:
+        patch = header.replace("a.py", "aé.py").encode("latin-1") + b"-old\n+new\n"
     diff.write_bytes(patch)
-    with pytest.raises(BaselineError, match="could not be read reliably|is not UTF-8"):
+    with pytest.raises(BaselineError, match="could not be read reliably"):
         load_mod.load_comparison_files(diff, None)
+
+
+def test_comparison_files_map_a_git_hunk_with_non_utf8_source_bytes(tmp_path: Path) -> None:
+    diff = tmp_path / "change.diff"
+    diff.write_bytes(
+        b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n"
+        b"@@ -1 +1 @@ caf\xe9\n-old caf\xe9\n+new caf\xe8\n"
+    )
+    line_map = load_mod.load_comparison_files(diff, None).lines
+    assert line_map is not None and line_map.base_to_head("a.txt", 1) is None
+    assert line_map.base_to_head("a.txt", 2) == 2
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX named pipes")

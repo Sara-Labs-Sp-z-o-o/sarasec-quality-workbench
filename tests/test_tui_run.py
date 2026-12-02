@@ -391,10 +391,11 @@ checks: {quality: {ruff: {mode: gate}}}
     assert json.loads(result.output)["verdict"] == verdict.model_dump(mode="json")
 
 
-async def test_escape_can_close_setup_while_a_comparison_file_loads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("open_help", [False, True])
+async def test_leaving_run_setup_during_comparison_load_is_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_help: bool
 ) -> None:
-    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.app import HelpScreen, WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.run import RunScreen
 
@@ -417,10 +418,18 @@ async def test_escape_can_close_setup_while_a_comparison_file_loads(
         await pilot.press("ctrl+enter")
         try:
             await _until(pilot, started.is_set, "comparison file load")
-            await pilot.press("escape")
-            assert app.screen is not screen
+            if open_help:
+                await pilot.press("question_mark")
+                assert isinstance(app.screen, HelpScreen)
+            else:
+                await pilot.press("escape")
+                assert app.screen is not screen
         finally:
             release.set()
+        if open_help:
+            await _until(pilot, lambda: not screen.preparing, "reset covered setup")
+            await pilot.press("escape")
+            assert app.screen is screen and not screen.query_one("#run-start").disabled
         await pilot.pause()
         assert not screen.running and not store.list_runs()
 
