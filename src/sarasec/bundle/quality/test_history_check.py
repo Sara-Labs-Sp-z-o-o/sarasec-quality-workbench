@@ -100,7 +100,9 @@ def run(config: dict[str, Any]) -> Result:
         if missing:
             return Result(
                 unit="test cases",
-                detail=_bundle.unreadable(sorted(missing), "JUnit history"),
+                detail=_bundle.unreadable(
+                    (_bundle.clean(path, 80) for path in sorted(missing)), "JUnit history"
+                ),
                 versions=versions,
             )
     identities: set[tuple[int, int]] = set()
