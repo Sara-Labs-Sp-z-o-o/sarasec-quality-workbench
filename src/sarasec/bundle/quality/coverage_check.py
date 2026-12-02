@@ -8,7 +8,7 @@ covered when any report covers it. Branch thresholds additionally use per-branch
 from coverage.py JSON or LCOV.
 
 Coverage shows which lines ran, not that the tests are meaningful, so a threshold is only a
-declared floor. Changed-line coverage needs a baseline comparison and is not evaluated here.
+declared floor. The changed-line check also uses these artifact readers.
 Paths that cannot be mapped to this checkout still count toward the totals, as they were
 measured, but cannot match a critical-path pattern.
 """
@@ -57,9 +57,10 @@ class CoverageReport:
     lines: Lines
     version: str | None
     branches: dict[str, FileBranches] | None = None
+    checked_lines: Lines | None = None
 
 
-def _int(value: object) -> int | None:
+def integer_value(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
@@ -79,7 +80,7 @@ def _read_file_branches(entry: dict[str, Any], path: str, report_path: str) -> F
         for pair in pairs:
             if not isinstance(pair, list) or len(pair) != 2:
                 raise CheckError(f"{report_path}: invalid branch pair in {path}")
-            start, end = _int(pair[0]), _int(pair[1])
+            start, end = integer_value(pair[0]), integer_value(pair[1])
             if start is None or start < 1 or not end:
                 raise CheckError(f"{report_path}: invalid branch line number in {path}")
             if (start, end) in arcs:
@@ -88,7 +89,10 @@ def _read_file_branches(entry: dict[str, Any], path: str, report_path: str) -> F
     summary = entry.get("summary")
     if not isinstance(summary, dict):
         return None
-    total, missing = _int(summary.get("num_branches")), _int(summary.get("missing_branches"))
+    total, missing = (
+        integer_value(summary.get("num_branches")),
+        integer_value(summary.get("missing_branches")),
+    )
     if total is None or missing is None or not 0 <= missing <= total:
         return None
     if missing != len(arcs) - sum(arcs.values()):
@@ -119,8 +123,31 @@ def _path(raw: str, root: str) -> str:
     return _bundle.locate(raw, root) or _bundle.clean(raw.replace("\\", "/"), _bundle.MAX_PATH)
 
 
+def _json_checked_lines(entry: dict[str, Any]) -> dict[int, bool] | None:
+    excluded = entry.get("excluded_lines", [])
+    if not isinstance(excluded, list) or any(
+        integer_value(line) is None or line < 1 for line in excluded
+    ):
+        return None
+    covered = set(entry["executed_lines"]) - set(excluded)
+    missing = set(entry["missing_lines"]) - set(excluded)
+    if covered & missing:
+        return None
+    summary = entry.get("summary", {})
+    if not isinstance(summary, dict) or any(
+        name in summary and integer_value(summary[name]) != expected
+        for name, expected in (
+            ("num_statements", len(covered) + len(missing)),
+            ("covered_lines", len(covered)),
+            ("missing_lines", len(missing)),
+        )
+    ):
+        return None
+    return dict.fromkeys(covered, True) | dict.fromkeys(missing, False)
+
+
 def parse_coverage_json(
-    artifact: Artifact, root: str, *, collect_branches: bool = False
+    artifact: Artifact, root: str, *, collect_branches: bool = False, verify_lines: bool = False
 ) -> CoverageReport:
     data = _bundle.parse_json(artifact)
     files = data.get("files") if isinstance(data, dict) else None
@@ -129,6 +156,7 @@ def parse_coverage_json(
         raise CheckError(f"{artifact.path} is not a coverage.py JSON report")
     lines: Lines = {}
     branches: dict[str, FileBranches] = {}
+    checked_lines: Lines | None = {} if verify_lines and files else None
     read_branches = collect_branches and meta.get("branch_coverage") is True
     complete_branches = read_branches
     for name, entry in files.items():
@@ -141,9 +169,15 @@ def parse_coverage_json(
         lines.setdefault(path, {})
         for covered, numbers in ((True, executed), (False, missing)):
             for number in numbers:
-                if _int(number) is None or number < 1:
+                if integer_value(number) is None or number < 1:
                     raise CheckError(f"{artifact.path}: invalid line number in {path}")
                 _mark(lines, path, number, covered)
+        if checked_lines is not None:
+            measured = _json_checked_lines(entry)
+            if measured is None or path in checked_lines:
+                checked_lines = None
+            else:
+                checked_lines[path] = measured
         if read_branches:
             file_branches = _read_file_branches(entry, path, artifact.path)
             if file_branches is None or path in branches:
@@ -155,6 +189,7 @@ def parse_coverage_json(
         lines,
         version if isinstance(version, str) else None,
         branches if complete_branches else None,
+        checked_lines,
     )
 
 
@@ -240,12 +275,17 @@ def _lcov_file_branches(records: list[str], report: str, path: str) -> FileBranc
     return FileBranches(total, {}, lcov_missing=total - hit)
 
 
-def parse_lcov(artifact: Artifact, root: str, *, collect_branches: bool = False) -> CoverageReport:
+def parse_lcov(
+    artifact: Artifact, root: str, *, collect_branches: bool = False, verify_lines: bool = False
+) -> CoverageReport:
     lines: Lines = {}
     current: str | None = None
     branch_records: list[str] = []
     branches: dict[str, FileBranches] = {}
     complete_branches = collect_branches
+    complete_lines = verify_lines
+    section_lines: dict[int, bool] = {}
+    line_summary: dict[str, int] = {}
     try:
         text = artifact.data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -260,12 +300,26 @@ def parse_lcov(artifact: Artifact, root: str, *, collect_branches: bool = False)
                     complete_branches = False
                 else:
                     branches[current] = file_branches
+            if (
+                verify_lines
+                and current is not None
+                and any(
+                    tag in line_summary and line_summary[tag] != expected
+                    for tag, expected in (
+                        ("LF:", len(section_lines)),
+                        ("LH:", sum(section_lines.values())),
+                    )
+                )
+            ):
+                complete_lines = False
             branch_records.clear()
             current = None
         elif line.startswith("SF:"):
-            if collect_branches and (current is not None or not line[3:].strip()):
-                complete_branches = False
+            if current is not None or not line[3:].strip():
+                complete_branches = complete_lines = False
             branch_records.clear()
+            section_lines.clear()
+            line_summary.clear()
             current = _path(line[3:], root)
             lines.setdefault(current, {})
         elif line.startswith("DA:"):
@@ -274,6 +328,16 @@ def parse_lcov(artifact: Artifact, root: str, *, collect_branches: bool = False)
             if current is None or at is None or at < 1 or hits is None:
                 raise CheckError(f"{artifact.path}: line {number} is not a valid LCOV DA record")
             _mark(lines, current, at, hits > 0)
+            if verify_lines:
+                if at in section_lines:
+                    complete_lines = False
+                section_lines[at] = hits > 0
+        elif verify_lines and line.startswith(("LF:", "LH:")):
+            tag, count = line[:3], _int_attr(line[3:])
+            if current is None or count is None or tag in line_summary:
+                complete_lines = False
+            else:
+                line_summary[tag] = count
         elif collect_branches and line.startswith(("BRDA:", "BRF:", "BRH:")):
             if current is None:
                 raise CheckError(f"{artifact.path}: line {number} has no LCOV source record")
@@ -281,19 +345,26 @@ def parse_lcov(artifact: Artifact, root: str, *, collect_branches: bool = False)
         elif not line.startswith(_LCOV_TAGS):
             raise CheckError(f"{artifact.path}: line {number} is not LCOV")
     if current is not None:
-        complete_branches = False
-    return CoverageReport(lines, None, branches if complete_branches and branches else None)
+        complete_branches = complete_lines = False
+    return CoverageReport(
+        lines,
+        None,
+        branches if complete_branches and branches else None,
+        lines if complete_lines and lines else None,
+    )
 
 
 def parse_report(
-    artifact: Artifact, root: str, *, collect_branches: bool = False
+    artifact: Artifact, root: str, *, collect_branches: bool = False, verify_lines: bool = False
 ) -> CoverageReport:
     head = artifact.data.lstrip()[:1]
     if head == b"{":
-        return parse_coverage_json(artifact, root, collect_branches=collect_branches)
+        return parse_coverage_json(
+            artifact, root, collect_branches=collect_branches, verify_lines=verify_lines
+        )
     if head == b"<":
         return parse_cobertura(artifact, root)
-    return parse_lcov(artifact, root, collect_branches=collect_branches)
+    return parse_lcov(artifact, root, collect_branches=collect_branches, verify_lines=verify_lines)
 
 
 def percent(covered: int, total: int) -> str:
@@ -301,13 +372,20 @@ def percent(covered: int, total: int) -> str:
     return f"{tenths // 10}.{tenths % 10}%"
 
 
+def merge_lines(dest: Lines, source: Lines) -> None:
+    for path, lines in source.items():
+        dest.setdefault(path, {})
+        for number, covered in lines.items():
+            _mark(dest, path, number, covered)
+
+
 def run(config: dict[str, Any]) -> Result:
     patterns = _bundle.option_paths(config, "reports")
     if not patterns:
         return Result(unit="lines", detail=HINT)
-    minimum = _percent_setting(config, "min_line_percent")
-    branch_minimum = _percent_setting(config, "min_branch_percent")
-    critical_minimum = _percent_setting(config, "min_critical_percent")
+    minimum = percent_setting(config, "min_line_percent")
+    branch_minimum = percent_setting(config, "min_branch_percent")
+    critical_minimum = percent_setting(config, "min_critical_percent")
     critical = _bundle.option_paths(config, "critical_paths")
     root = os.getcwd()
     artifacts = _bundle.find_artifacts(patterns)
@@ -319,10 +397,7 @@ def run(config: dict[str, Any]) -> Result:
     for artifact in artifacts.found:
         report = parse_report(artifact, root, collect_branches=bool(branch_minimum))
         version = version or report.version
-        for path, lines in report.lines.items():
-            merged.setdefault(path, {})
-            for number, covered in lines.items():
-                _mark(merged, path, number, covered)
+        merge_lines(merged, report.lines)
         if branch_minimum:
             if report.branches is None:
                 missing_branch_reports.append(artifact.path)
@@ -424,9 +499,9 @@ def run(config: dict[str, Any]) -> Result:
     )
 
 
-def _percent_setting(config: dict[str, Any], name: str) -> int:
+def percent_setting(config: dict[str, Any], name: str) -> int:
     value = config.get(name, 0)
-    if _int(value) is None or not 0 <= value <= 100:
+    if integer_value(value) is None or not 0 <= value <= 100:
         raise CheckError(f"setting {name} must be an integer from 0 to 100")
     return int(value)
 

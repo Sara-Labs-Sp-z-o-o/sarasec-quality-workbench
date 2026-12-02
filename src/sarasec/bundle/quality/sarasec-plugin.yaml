@@ -198,6 +198,38 @@ checks:
     resources: {timeout_s: 60, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: coverage_check.py}
+  - id: changed_coverage
+    title: Changed-line coverage (CI reports)
+    description: Applies a floor to measured lines in a changed head-line scope.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative coverage.py JSON and LCOV reports.
+        changed_scope:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative JSON file produced by sarasec coverage scope.
+        min_changed_line_percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Minimum coverage for measured changed head lines.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: changed_coverage_check.py}
   - id: complexity
     title: Function complexity limits
     description: >-
