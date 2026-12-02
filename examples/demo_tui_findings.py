@@ -10,6 +10,8 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from textual.widgets import Collapsible, Input, ListView
+
 from sarasec.config.loader import load_manifest
 from sarasec.core.store import Store
 from sarasec.findings.models import (
@@ -26,13 +28,23 @@ from sarasec.findings.models import (
 )
 from sarasec.policy.engine import evaluate
 from sarasec.tui.app import WorkbenchApp
-from sarasec.tui.findings import FindingScreen, HistoryScreen, ResultsScreen
+from sarasec.tui.findings import (
+    ComparisonChangesScreen,
+    ComparisonScreen,
+    FindingCountsScreen,
+    FindingScreen,
+    HistoryScreen,
+    ResultsScreen,
+)
 from sarasec.tui.models import RegistryTargetSource
 from sarasec.tui.modules import ModulesScreen
-from sarasec.tui.plan import PlanScreen
+from sarasec.tui.plan import PlanConfigurationScreen, PlanScreen
+from sarasec.tui.run import RunScreen
 
 
-async def capture_screenshots(app: WorkbenchApp, output: Path, rasterizer: str) -> None:
+async def capture_screenshots(
+    app: WorkbenchApp, output: Path, rasterizer: str, *, review_set: bool = False
+) -> None:
     output.mkdir(parents=True, exist_ok=True)
 
     def capture(filename: str) -> None:
@@ -46,7 +58,17 @@ async def capture_screenshots(app: WorkbenchApp, output: Path, rasterizer: str) 
         )
 
     async with app.run_test(size=(128, 48)) as pilot:
-        await pilot.press("down", "enter", "m")
+        targets = app.query_one("#targets", ListView)
+        async with asyncio.timeout(10):
+            while not targets.children or not targets.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(10):
+            while app.selected_target is None:
+                await pilot.pause(0.02)
+        if review_set:
+            capture("01-targets.png")
+        await pilot.press("m")
         if not isinstance(app.screen, ModulesScreen):
             raise RuntimeError("Could not open Modules")
         capture("02-modules.png")
@@ -54,27 +76,80 @@ async def capture_screenshots(app: WorkbenchApp, output: Path, rasterizer: str) 
         if not isinstance(app.screen, PlanScreen):
             raise RuntimeError("Could not open the plan")
         capture("03-run.png")
-        await pilot.press("escape", "h")
-        if not isinstance(app.screen, HistoryScreen):
+        if review_set:
+            await pilot.press("d")
+            if not isinstance(app.screen_stack[-1], PlanConfigurationScreen):
+                raise RuntimeError("Could not open plan configuration")
+            capture("10-plan-configuration.png")
+            await pilot.press("escape", "escape", "r")
+            setup = app.screen_stack[-1]
+            if not isinstance(setup, RunScreen):
+                raise RuntimeError("Could not open run setup")
+            async with asyncio.timeout(10):
+                while not setup.ready:
+                    await pilot.pause(0.02)
+            setup.query_one("#run-comparison", Collapsible).collapsed = False
+            setup.query_one("#run-baseline-file", Input).focus()
+            await pilot.pause()
+            await pilot.wait_for_scheduled_animations()
+            capture("11-comparison-inputs.png")
+            await pilot.press("escape", "h")
+        else:
+            await pilot.press("escape", "h")
+        history = app.screen_stack[-1]
+        if not isinstance(history, HistoryScreen):
             raise RuntimeError("Could not open History")
+        listing = history.query_one("#history-list", ListView)
+        async with asyncio.timeout(10):
+            while not listing.has_focus or listing.highlighted_child is None:
+                await pilot.pause(0.02)
+        if review_set:
+            capture("12-history.png")
+        if review_set:
+            if "SYNTHETIC-COMPARISON" not in history.run_ids:
+                raise RuntimeError("The synthetic comparison report did not load")
+            await pilot.press("down", "b", "up", "c")
+            if not isinstance(app.screen_stack[-1], ComparisonScreen):
+                raise RuntimeError("Could not compare the synthetic reports")
+            capture("13-compare.png")
+            await pilot.press("d")
+            if not isinstance(app.screen_stack[-1], ComparisonChangesScreen):
+                raise RuntimeError("Could not open comparison details")
+            capture("14-compare-changes.png")
+            await pilot.press("escape", "f")
+            if not isinstance(app.screen_stack[-1], FindingCountsScreen):
+                raise RuntimeError("Could not open comparison counts")
+            capture("15-compare-counts.png")
+            await pilot.press("escape", "escape")
         await pilot.press("enter")
-        if not isinstance(app.screen, ResultsScreen):
+        results = app.screen_stack[-1]
+        if not isinstance(results, ResultsScreen):
             raise RuntimeError("Could not open the synthetic run")
+        findings = results.query_one("#findings-list", ListView)
+        async with asyncio.timeout(10):
+            while findings.highlighted_child is None or not findings.has_focus:
+                await pilot.pause(0.02)
         capture("04-findings.png")
         await pilot.press("enter")
-        if not isinstance(app.screen, FindingScreen):
+        if not isinstance(app.screen_stack[-1], FindingScreen):
             raise RuntimeError("Could not open a finding")
         capture("05-finding-detail.png")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    history_mode = parser.add_mutually_exclusive_group()
+    history_mode.add_argument(
         "--history-pages", action="store_true", help="seed additional synthetic history runs"
     )
     parser.add_argument("--compare", action="store_true", help="seed an earlier synthetic run")
     parser.add_argument("--screenshots", type=Path, metavar="DIR", help="export the demo gallery")
+    history_mode.add_argument(
+        "--review-set", action="store_true", help="include all visual review screens"
+    )
     args = parser.parse_args()
+    if args.review_set and args.screenshots is None:
+        parser.error("--review-set requires --screenshots")
     rasterizer = shutil.which("rsvg-convert")
     if args.screenshots is not None and rasterizer is None:
         parser.error("--screenshots requires rsvg-convert")
@@ -185,7 +260,7 @@ def main() -> None:
         store = Store(Path(directory))
         store.register_target(record.target_id, record.repository, manifest_path, loaded.digest)
         store.save_run(record)
-        if args.compare:
+        if args.compare or args.review_set:
             comparison_findings = tuple(
                 finding.model_copy(update={"engine_version": "0.9"}) for finding in first.findings
             )
@@ -218,7 +293,9 @@ def main() -> None:
         app = WorkbenchApp(RegistryTargetSource(store))
         if args.screenshots is not None:
             assert rasterizer is not None
-            asyncio.run(capture_screenshots(app, args.screenshots, rasterizer))
+            asyncio.run(
+                capture_screenshots(app, args.screenshots, rasterizer, review_set=args.review_set)
+            )
         else:
             app.run()
 

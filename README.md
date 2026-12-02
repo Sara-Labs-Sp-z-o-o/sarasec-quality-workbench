@@ -40,7 +40,17 @@ uv run sarasec tui
 
 For a complete CLI walkthrough with synthetic test and coverage reports, follow the [offline artifact demo](docs/DEFAULT_BUNDLE.md#try-the-offline-artifact-demo).
 
-In the TUI, select the target with the arrow keys and Enter. Press `R` or choose **Run selected target** to open run setup directly; `P` previews the effective plan. The checkout defaults to the directory where SaraSec was started, and the head revision defaults to that checkout's current Git commit. Change either value if needed. In run setup, Enter or Down advances through fields; Enter opens the baseline choices, and Enter on **Start run** begins the scan. Save module edits as a local revision to include them in a local plan or run. Press `?` in the TUI for the first-run walkthrough and equivalent CLI commands. For a baseline comparison, choose a verified stored run for the same target or provide its exported JSON under **Comparison files**. The baseline supplies the Base revision when the field is empty. During a run, the monitor shows the active check and recent outcomes. Its counter includes plan entries handled without execution. Press `L` for a scrollable activity view of check starts, outcomes, durations where available, and sanitized reasons. Press `Esc` to return to the monitor or results. Activity is available on the current run screen. Ctrl+X appears while a run can still be cancelled. Results show the policy verdict and baseline state after the report is saved. Expand **Comparison files** in run setup to provide an optional Git diff or rename list for changed-line matching. Press `H` on a selected target for run history; use `[` and `]` to move between pages; in results, select a finding with the arrow keys and press Enter to inspect it. After a local run, `F` opens its results. Press `/` to search findings by rule, path, message, module, severity or baseline relation. To filter exact values, start with fields such as `severity:high verification:verified` or `path:"src/example file.py"`, followed by optional search text; Enter applies the search; use `C` or the Clear search action to clear it. Use `[` and `]` to move between pages.
+### Plan and run from the TUI
+
+In the TUI, select the target with the arrow keys and Enter. Press `R` or choose **Run selected target** to open run setup directly; `P` previews the effective plan. From Plan, press `D` to see check configuration, mode sources and planner decisions. The checkout defaults to the directory where SaraSec was started, and the head revision defaults to that checkout's current Git commit. Change either value if needed. In run setup, Enter or Down advances through fields; Enter opens the baseline choices, and Enter on **Start run** begins the scan. Save module edits as a local revision to include them in a local plan or run. Press `?` in the TUI for the first-run walkthrough and equivalent CLI commands.
+
+### Compare and inspect runs
+
+For a baseline comparison, choose a verified stored run for the same target or provide its exported JSON under **Comparison files**. The baseline supplies the Base revision when the field is empty. Expand **Comparison files** to provide an optional Git diff or rename list for changed-line matching.
+
+During a run, the monitor shows the active check and recent outcomes. Its counter includes plan entries handled without execution. Press `L` for a scrollable activity view of check starts, outcomes, durations where available, and sanitized reasons. Press `Esc` to return to the monitor or results. Activity is available on the current run screen. Ctrl+X appears while a run can still be cancelled. Results show the policy verdict and baseline state after the report is saved.
+
+Press `H` on a selected target for run history; use `[` and `]` to move between pages; in results, select a finding with the arrow keys and press Enter to inspect it. After a local run, `F` opens its results. Press `/` to search findings by rule, path, message, module, severity or baseline relation. To filter exact values, start with fields such as `severity:high verification:verified` or `path:"src/example file.py"`, followed by optional search text; Enter applies the search; use `C` or the Clear search action to clear it. Use `[` and `]` to move between pages.
 
 After a completed run with an eligible offline check in error or incomplete, press `T` in the monitor to choose what to retry. Confirm the checkout and press Start to save a separate report. The retry uses the previous plan's check configuration. Other planned checks remain incomplete in the new report.
 
@@ -64,7 +74,15 @@ Select a profile on Targets, then open Modules and press `B` to edit its check m
 
 Press Enter on a plugin-backed module and use `Ctrl+F` to edit its declared fields. Turn on **Override default** for settings you want to set explicitly. Apply the fields to the module draft, then use `Ctrl+S` in Modules to save a local revision.
 
-For a visual walkthrough with an isolated, synthetic finding and no scanner execution, run `uv run python examples/demo_tui_findings.py`. Select the demo target, press `H`, then Enter to open the saved synthetic run. Press `E` on Results or Finding Detail to export the whole run as Markdown, an agent brief, a JSON record, SARIF or a CI summary. In Export, use Up/Down or Tab to move between controls. Enter opens the format menu, advances from the destination field, or activates the focused button. Choose **Preview** to read the selected format before saving. Escape returns to the export form with your selections intact. Choose a new file or an existing folder for the suggested filename. Export refuses a symbolic link or junction entered as the destination and uses normal filesystem resolution for parent folders. Ctrl+Q waits for an active export operation to finish before quitting. The brief contains blocking findings and incomplete checks from the stored verdict. Older runs without a verdict can export the full JSON record. Add `--history-pages` to seed enough synthetic runs to try history pagination.
+### Try the synthetic demo
+
+Use the isolated demo to explore stored findings and exports without running scanners.
+
+```bash
+uv run --locked python examples/demo_tui_findings.py
+```
+
+Select the demo target, press `H`, then Enter to open the saved synthetic run. Press `E` on Results or Finding Detail to export the whole run as Markdown, an agent brief, a JSON record, SARIF or a CI summary. In Export, use Up/Down or Tab to move between controls. Enter opens the format menu, advances from the destination field, or activates the focused button. Choose **Preview** to read the selected format before saving. Escape returns to the export form with your selections intact. Choose a new file or an existing folder for the suggested filename. Export refuses a symbolic link or junction entered as the destination and uses normal filesystem resolution for parent folders. Ctrl+Q waits for an active export operation to finish before quitting. The brief contains blocking findings and incomplete checks from the stored verdict. Older runs without a verdict can export the full JSON record. Add `--history-pages` to seed enough synthetic runs to try history pagination.
 
 In **Finding Detail**, press `L` for the recorded path, revision observations and scanner provenance. Press `C` to copy usable repository-relative coordinates. An advisory path may name an artifact.
 
@@ -116,6 +134,13 @@ Regenerate the four synthetic demo captures on macOS or Linux with `rsvg-convert
 ```bash
 env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
   --screenshots docs/assets/screenshots
+```
+
+To capture the expanded demo, including Plan Configuration and History comparison, run:
+
+```bash
+env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
+  --review-set --screenshots visual-review
 ```
 
 ## Development

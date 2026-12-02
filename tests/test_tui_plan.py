@@ -281,7 +281,12 @@ async def test_plan_configuration_inspects_inputs_without_running(
     payload = yaml.safe_load(path.read_text(encoding="utf-8"))
     artifact = f"reports/{'a' * 160}/{'b' * 150}/coverage.json"
     payload["target"]["artifacts"] = {"coverage": artifact}
-    payload["profiles"]["standard"] = ["quality.coverage", "security.sast", "example.plugin/check"]
+    payload["profiles"]["standard"] = [
+        "quality.coverage",
+        "security.sast",
+        "security.dast",
+        "example.plugin/check",
+    ]
     if disabled:
         payload["checks"]["quality"]["coverage"]["mode"] = "off"
     payload["plugin_checks"] = {
@@ -305,7 +310,10 @@ async def test_plan_configuration_inspects_inputs_without_running(
         screen = app.screen_stack[-1]
         assert isinstance(screen, PlanConfigurationScreen)
         output = screen.query_one("#plan-configuration-report", Static)
-        wide = render_text(output.content)
+        wide = render_text(output.content, width=128)
+        headings = next(line for line in wide.splitlines() if "Mode (source)" in line)
+        assert headings.split() == ["Check", "Mode", "(source)", "Planner", "Configuration"]
+        assert "low severity" in wide and "medium confidence" in wide
         assert artifact in "".join(wide.split()) and "Languages: python" in wide
         assert "Gate threshold:" in wide and "Source: ci_artifacts" not in wide
         assert ("Plugin version:" in wide) is not disabled
@@ -314,6 +322,11 @@ async def test_plan_configuration_inspects_inputs_without_running(
         if disabled:
             assert wide.count("Override values unavailable") == 2
 
+        breakpoint_wide = render_text(output.content, width=106)
+        breakpoint_compact = render_text(output.content, width=105)
+        assert "Mode (source)" in breakpoint_wide and "blocked_network" in breakpoint_wide
+        assert "Planner: blocked_network" in breakpoint_compact
+
         viewport = screen.query_one(VerticalScroll)
         async with asyncio.timeout(5):
             while not viewport.has_focus:
@@ -321,6 +334,7 @@ async def test_plan_configuration_inspects_inputs_without_running(
         await pilot.resize_terminal(36, 12)
         narrow = render_text(output.content, width=36)
         assert "Check configuration" in narrow
+        assert "Mode: gate (manifest)" in narrow and "Planner: planned" in narrow
         assert ("min_line_percent = 85" in narrow) is not disabled
         await pilot.press("end")
         async with asyncio.timeout(5):
