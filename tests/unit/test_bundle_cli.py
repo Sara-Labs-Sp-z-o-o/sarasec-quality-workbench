@@ -115,7 +115,12 @@ MANIFEST = """\
 schema_version: 1
 target: {id: demo, repository: example-org/demo, languages: [python, typescript]}
 profiles:
-  p: [quality.tests, quality.coverage, quality.eslint, quality.typescript]
+  p:
+    - quality.tests
+    - quality.coverage
+    - quality.eslint
+    - quality.typescript
+    - org.sarasec.quality/coverage_regression
 plugin_checks:
   org.sarasec.quality/tests:
     mode: audit
@@ -123,6 +128,9 @@ plugin_checks:
   org.sarasec.quality/coverage: {mode: gate, settings: {reports: [reports/lcov.info]}}
   org.sarasec.quality/eslint: {mode: audit, settings: {reports: [reports/eslint.json]}}
   org.sarasec.quality/typescript: {mode: audit, settings: {reports: [reports/tsc.txt]}}
+  org.sarasec.quality/coverage_regression:
+    mode: audit
+    settings: {base_report: reports/base.json, head_report: reports/head.json, max_drop_points: 10}
 """
 
 
@@ -205,6 +213,26 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
         '[{"filePath": "src/a.ts", "messages": [], "errorCount": 0, "warningCount": 0}]'
     )
     (repo / "reports" / "tsc.txt").write_text("/ci/work/src/a.ts\n")
+    for rev, hit, miss in (("base", [1, 2], []), ("head", [1], [2])):
+        (repo / "reports" / f"{rev}.json").write_text(
+            json.dumps(
+                {
+                    "meta": {"version": "7.6.1", "format": 3, "branch_coverage": False},
+                    "files": {
+                        "src/a.py": {
+                            "executed_lines": hit,
+                            "missing_lines": miss,
+                            "summary": {
+                                "covered_lines": len(hit),
+                                "missing_lines": len(miss),
+                                "num_statements": len(hit) + len(miss),
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
     manifest = tmp_path / "m.yaml"
     manifest.write_text(MANIFEST)
     assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
@@ -221,7 +249,11 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
         "quality.coverage": "passed",
         "quality.eslint": "passed",
         "quality.typescript": "passed",
+        f"{PLUGIN_ID}/coverage_regression": "findings",
     }
+    assert [f["rule_id"] for m in record["modules"] for f in m["findings"]] == [
+        "coverage.line-regression"
+    ]
     assert all(m["plugin"]["plugin_id"] == PLUGIN_ID for m in record["modules"])
     assert all(
         m["plugin"]["package_digest"] == bundle.load_lock()[0].digest for m in record["modules"]

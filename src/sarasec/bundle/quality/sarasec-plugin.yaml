@@ -257,6 +257,38 @@ checks:
     resources: {timeout_s: 60, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: changed_coverage_check.py}
+  - id: coverage_regression
+    title: Line coverage regression (CI reports)
+    description: Compares like-for-like coverage.py JSON and reports drops in line coverage.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    config:
+      version: 1
+      options:
+        base_report:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative coverage.py JSON report from the base revision.
+        head_report:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative coverage.py JSON report from the head revision.
+        max_drop_points:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Maximum allowed line coverage drop in percentage points.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: coverage_regression_check.py}
   - id: complexity
     title: Function complexity limits
     description: >-
