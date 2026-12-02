@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -21,6 +22,25 @@ TUI_PATHS = {
 DOC_PATHS = {"CONTRIBUTING.md", "specifications/external/frontend.md"}
 REGULAR_MODES = {"100644", "100755"}
 RAW_CHANGE = re.compile(r":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([ADMT])")
+GALLERY = Path("docs/assets/screenshots")
+CORE_SCREENSHOTS = {
+    "01-targets.png",
+    "02-modules.png",
+    "03-run.png",
+    "04-findings.png",
+    "05-finding-detail.png",
+}
+SCREENSHOT_LINK = re.compile(
+    r"!\[[^\]\n]*\]\(\s*(?:"
+    r"<((?:\./)?docs/assets/screenshots/[^>\n]+)>"
+    r"|((?:\./)?docs/assets/screenshots/[^>\s)]+))"
+    r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)"""
+)
+HTML_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.S)
+MARKDOWN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
 LANE_JOBS = {
     "full": {
         "checks-linux-312",
@@ -143,6 +163,89 @@ def check_docs(event: Path, commit: str) -> int:
     ).returncode
 
 
+def _readme_prose(text: str) -> str:
+    lines: list[str] = []
+    opened = ""
+    for line in HTML_COMMENT.sub("", text).splitlines():
+        fence = MARKDOWN_FENCE.match(line)
+        if opened:
+            if fence is not None and fence[1].startswith(opened) and not fence[2].strip():
+                opened = ""
+        elif fence is not None:
+            opened = fence[1]
+        elif not line.startswith(("    ", "\t")):
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _valid_png(path: Path) -> bool:
+    with path.open("rb") as source:
+        size = os.fstat(source.fileno()).st_size
+        if source.read(8) != PNG_SIGNATURE:
+            return False
+        has_header = has_data = False
+        while len(header := source.read(8)) == 8:
+            count = int.from_bytes(header[:4], "big")
+            kind = header[4:]
+            if count > size - source.tell() - 4:
+                return False
+            if not has_header:
+                if kind != b"IHDR" or count != 13:
+                    return False
+                has_header = True
+            checksum = zlib.crc32(kind)
+            remaining = count
+            while remaining:
+                block = source.read(min(remaining, 65536))
+                if not block:
+                    return False
+                checksum = zlib.crc32(block, checksum)
+                remaining -= len(block)
+            if source.read(4) != checksum.to_bytes(4, "big"):
+                return False
+            if kind == b"IDAT" and count:
+                has_data = True
+            if kind == b"IEND":
+                return count == 0 and has_data and source.read(1) == b""
+    return False
+
+
+def screenshot_errors(root: Path) -> list[str]:
+    readme = root / "README.md"
+    try:
+        if readme.is_symlink() or not readme.is_file():
+            raise ValueError("expected a regular README.md")
+        text = readme.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ["The screenshot gallery requires a readable README.md"]
+    linked = {
+        Path(angled or plain) for angled, plain in SCREENSHOT_LINK.findall(_readme_prose(text))
+    }
+    expected = {GALLERY / name for name in CORE_SCREENSHOTS}
+    errors = [
+        f"README is missing an image reference for {path.as_posix()}"
+        for path in sorted(expected - linked)
+    ]
+    if any((root / parent).is_symlink() for parent in (GALLERY, *GALLERY.parents)):
+        return [*errors, "Screenshot directory must be inside the checkout"]
+    for path in sorted(expected | linked):
+        file = root / path
+        if path.parent != GALLERY or path.suffix not in {".png", ".svg"}:
+            errors.append(f"Invalid screenshot reference: {path.as_posix()}")
+            continue
+        if file.is_symlink() or not file.is_file():
+            errors.append(f"Missing regular screenshot file: {path.as_posix()}")
+            continue
+        if path.suffix == ".png":
+            try:
+                valid = _valid_png(file)
+            except OSError:
+                valid = False
+            if not valid:
+                errors.append(f"Invalid PNG screenshot: {path.as_posix()}")
+    return errors
+
+
 def main() -> int:
     match sys.argv[1:]:
         case ["classify"]:
@@ -155,13 +258,18 @@ def main() -> int:
             return 0
         case ["docs"]:
             return check_docs(Path(os.environ["GITHUB_EVENT_PATH"]), os.environ["GITHUB_SHA"])
+        case ["screenshots"]:
+            errors = screenshot_errors(Path.cwd())
+            for error in errors:
+                print(error, file=sys.stderr)
+            return int(bool(errors))
         case ["required"]:
             errors = verify_required(json.loads(os.environ["CI_NEEDS"]), os.environ["CI_LANE"])
             for error in errors:
                 print(error, file=sys.stderr)
             return int(bool(errors))
         case _:
-            sys.exit("Usage: ci_lanes.py {classify|docs|required}")
+            sys.exit("Usage: ci_lanes.py {classify|docs|screenshots|required}")
 
 
 if __name__ == "__main__":
