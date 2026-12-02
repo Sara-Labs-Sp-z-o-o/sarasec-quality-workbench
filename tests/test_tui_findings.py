@@ -353,7 +353,10 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
                 ),
             ),
             mode="advisory",
-            reason="One PostHog window; no static code analysis\x1b[2J",
+            reason=(
+                "One PostHog window; no static code analysis\x1b[2J\n"
+                "Authorization: [REDACTED] synthetic-archived-value"
+            ),
         ),
         target="demo-app",
     )
@@ -441,6 +444,7 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert "One PostHog window; no static code analysis" in detail
         assert "https://posthog.example/issue/1/" in detail
         assert "Estimated maximum cost" not in detail and "\x1b" not in detail
+        assert "Authorization: [REDACTED]" in detail and "synthetic-archived-value" not in detail
         await pilot.press("escape")
         await until(pilot, lambda: app.screen is advisories, "return to advisory findings")
         await pilot.press("escape")

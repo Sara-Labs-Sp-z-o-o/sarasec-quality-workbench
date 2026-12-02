@@ -135,7 +135,8 @@ def clean_block(value: str | None) -> str:
     """Preserve line breaks in evidence without allowing terminal control sequences."""
     if not value:
         return "Not provided"
-    return "\n".join(safe_text(line) for line in redact(value, 4000).split("\n"))
+    scrubbed = redact(value, 4000, legacy_authorization=True)
+    return "\n".join(safe_text(line) for line in scrubbed.split("\n"))
 
 
 def render_finding(module: str, finding: Finding) -> Text:
