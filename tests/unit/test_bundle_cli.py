@@ -115,7 +115,9 @@ target: {id: demo, repository: example-org/demo, languages: [python, typescript]
 profiles:
   p: [quality.tests, quality.coverage, quality.eslint, quality.typescript]
 plugin_checks:
-  org.sarasec.quality/tests: {mode: audit, settings: {reports: [reports/junit.xml]}}
+  org.sarasec.quality/tests:
+    mode: audit
+    settings: {reports: [reports/junit.xml], required_suites: [s]}
   org.sarasec.quality/coverage: {mode: gate, settings: {reports: [reports/lcov.info]}}
   org.sarasec.quality/eslint: {mode: audit, settings: {reports: [reports/eslint.json]}}
   org.sarasec.quality/typescript: {mode: audit, settings: {reports: [reports/tsc.txt]}}

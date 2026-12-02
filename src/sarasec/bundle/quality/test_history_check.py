@@ -88,7 +88,7 @@ def run(config: dict[str, Any]) -> Result:
     incomplete: list[str] = []
     root = os.getcwd()
     for artifact in artifacts.found:
-        cases, suite_findings = parse_report(artifact, root, validate_aggregate_counts=True)
+        cases, suite_findings, _ = parse_report(artifact, root, validate_aggregate_counts=True)
         if suite_findings:
             incomplete.append(artifact.path)
             continue

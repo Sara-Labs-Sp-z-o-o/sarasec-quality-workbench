@@ -287,11 +287,13 @@ Each failing operation is one finding, rule `api_contract/<check name>` (for exa
 
 Settings go in the manifest under `plugin_checks`, keyed by `<plugin-id>/<check-id>`. They are validated against the descriptor when a plan is built (invalid values are exit code 3).
 
+For `quality.tests`, use `required_suites` to name JUnit suites that must run. Every matching `<testsuite>` must have at least one direct `<testcase>` with a pass or failure. A missing, empty, skipped or setup-error-only required suite makes the check incomplete even when another suite passes. Leave the list empty to use aggregate JUnit coverage.
+
 ```yaml
 plugin_checks:
   org.sarasec.quality/tests:
     mode: gate
-    settings: {reports: [reports/junit.xml]}
+    settings: {reports: [reports/junit.xml], required_suites: [unit, integration]}
   org.sarasec.quality/coverage:
     mode: audit
     settings:
