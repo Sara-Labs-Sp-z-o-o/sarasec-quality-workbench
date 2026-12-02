@@ -661,7 +661,8 @@ def test_offline_advisory_findings_and_empty_windows_through_host(
         assert found.path == "posthog.json"
     evaluated = evaluate(record, manifest("signals.posthog", settings, mode="advisory"))
     assert evaluated.verdict and not evaluated.verdict.blocking
-    assert evaluated.status is (RunStatus.INCOMPLETE if capped else RunStatus.PASSED)
+    assert evaluated.status is RunStatus.INCOMPLETE  # PR gates require deterministic evidence.
+    assert evaluated.modules[0].status is status
 
 
 @pytest.mark.parametrize("capped", [False, True])
@@ -696,7 +697,8 @@ def test_error_tracking_page_ingests_as_offline_advisory(tmp_path: Path, capped:
         assert module.note and "more error tracking issues" in module.note
     evaluated = evaluate(record, manifest("signals.posthog", settings, mode="advisory"))
     assert evaluated.verdict and not evaluated.verdict.blocking
-    assert evaluated.status is (RunStatus.INCOMPLETE if capped else RunStatus.PASSED)
+    assert evaluated.status is RunStatus.INCOMPLETE
+    assert evaluated.modules[0].status is module.status
 
 
 def test_snapshot_rejects_duplicate_json_members() -> None:

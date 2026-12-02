@@ -8,7 +8,8 @@ Rules, in order of precedence:
 * a pre-existing critical gate finding blocks while ``critical_legacy_policy`` is
   ``explicit_approval_required``, unless an active waiver records its approval
 * a gate-mode finding that could not be compared with a baseline makes the run incomplete
-* a module that errored, was incomplete or was not configured makes the run incomplete
+* a check that errored, was incomplete or was not configured makes the run incomplete
+* advisory modules affect completeness only in standalone advisory runs outside pull requests
 * audit-mode findings and findings that need review are reported and never block
 * a run in which nothing was verified is incomplete
 
@@ -28,6 +29,7 @@ from sarasec.baseline.load import unusable_reason
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest, Waiver
 from sarasec.core.modules import Mode
+from sarasec.core.planner import Context
 from sarasec.findings.models import (
     BaselineRelation,
     BaselineSummary,
@@ -203,7 +205,12 @@ def evaluate(
     review: list[FindingRef] = []
     incomplete: list[str] = []
 
-    for module in classified.modules:
+    checks = tuple(m for m in classified.modules if m.mode != Mode.ADVISORY.value)
+    use_checks = record.context == Context.PULL_REQUEST.value or any(
+        m.mode in {Mode.AUDIT.value, Mode.GATE.value} for m in checks
+    )
+    required_results = checks if use_checks else classified.modules
+    for module in required_results:
         if module.status in _INCOMPLETE:
             incomplete.append(
                 f"{module.key}: {module.status.value} ({module.reason or 'no reason'})"
@@ -225,11 +232,12 @@ def evaluate(
         review += r
         incomplete += why
 
-    statuses = {m.status for m in classified.modules}
-    if not statuses & {ModuleStatus.PASSED, ModuleStatus.FINDINGS}:
+    if not any(m.status in {ModuleStatus.PASSED, ModuleStatus.FINDINGS} for m in required_results):
         incomplete.append("no module produced a verified result")
 
-    if ModuleStatus.CANCELLED in statuses or record.status is RunStatus.CANCELLED:
+    if record.status is RunStatus.CANCELLED or any(
+        m.status is ModuleStatus.CANCELLED for m in classified.modules
+    ):
         status = RunStatus.CANCELLED
     elif blocking:
         status = RunStatus.POLICY_FAILED

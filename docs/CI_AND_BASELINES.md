@@ -97,7 +97,7 @@ Only `gate` mode modules can block. For each gate finding, in this order:
 | `existing` otherwise | allowed, reported as debt |
 | `unclassified` | the run is `incomplete` |
 
-Audit findings are shown but never block or make a run incomplete. Every enabled module still has to complete: an errored, unavailable or empty module makes the run `incomplete`, as it did before policy existed. A run in which nothing was verified is `incomplete`.
+Audit findings are visible and nonblocking. An errored, unavailable or empty audit or gate check makes the run `incomplete`. Advisory outcomes remain visible on their modules and have no effect on a run with audit or gate checks. Pull-request runs require a verified audit or gate result. Outside pull requests, a standalone advisory run reports its own completeness.
 
 Thresholds default to `low` severity and `medium` confidence. Policy reads no model output and no clock except the evaluation date, so the same report, manifest, baseline and date give the same verdict.
 
