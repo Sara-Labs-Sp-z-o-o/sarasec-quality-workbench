@@ -544,7 +544,7 @@ async def test_modules_search_in_short_terminal(tmp_path: Path) -> None:
         assert screen.draft.mode("signals.posthog")[0] == "off"
 
 
-async def test_keyboard_quick_start_exports_a_real_finding(
+async def test_keyboard_quick_start_inspects_a_real_finding_and_exports_a_brief(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sarasec.findings.export import ExportFormat, export
@@ -630,9 +630,21 @@ plugin_checks:
         await pilot.press("e")
         assert isinstance(app.screen, ExportScreen)
         form = app.screen
-        await pilot.press("tab", "home", *"../")
-        target = tmp_path / DEFAULT_FILENAMES[ExportFormat.MARKDOWN]
+        select = form.format_select
+        async with asyncio.timeout(5):
+            while not select.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not select.expanded:
+                await pilot.pause(0.02)
+        await pilot.press("down", "enter")
+        target = tmp_path / DEFAULT_FILENAMES[ExportFormat.AGENT_JSON]
         field = form.query_one("#export-path", Input)
+        async with asyncio.timeout(5):
+            while select.value is not ExportFormat.AGENT_JSON or field.value != target.name:
+                await pilot.pause(0.02)
+        await pilot.press("tab", "home", *"../")
         assert field.value == f"../{target.name}"
         await pilot.press("tab", "enter")
         status = form.query_one("#export-status", Static)
@@ -640,8 +652,12 @@ plugin_checks:
             while "Saved" not in str(status.render()):
                 await pilot.pause(0.03)
         exported = target.read_text(encoding="utf-8")
-        assert "`test.failed` | `junit.xml`" in exported
-        assert exported == export(record, ExportFormat.MARKDOWN)
+        brief = json.loads(exported)
+        assert brief["schema"] == "sarasec.agent-brief/1"
+        assert brief["run"]["report_digest"] == record.report_digest
+        assert brief["verdict"] == {"status": "passed", "exit_code": 0}
+        assert not brief["fix"]  # The observed audit finding does not block policy.
+        assert exported == export(record, ExportFormat.AGENT_JSON)
     assert {path.name: path.read_bytes() for path in repo.iterdir()} == before
 
 
