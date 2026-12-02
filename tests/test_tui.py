@@ -149,8 +149,12 @@ def test_installed_tui_launches_in_a_terminal() -> None:
     name = "sarasec.exe" if sys.platform == "win32" else "sarasec"
     entrypoint = Path(sysconfig.get_path("scripts")) / name
     assert entrypoint.is_file(), f"missing installed entry point: {entrypoint}"
-    env = {**os.environ, "TERM": "xterm-256color"}
-    env.pop("TEXTUAL", None)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not (key == "TEXTUAL" or key.startswith("TEXTUAL_"))
+    }
+    env["TERM"] = "xterm-256color"
     if sys.platform == "win32":
         import importlib
 
@@ -161,7 +165,7 @@ def test_installed_tui_launches_in_a_terminal() -> None:
             output = terminal.fileobj
             _wait_for_terminal_frame(output, lambda: bytes(output.recv(8192)))
             terminal.write("\x11")  # Ctrl+Q
-            _wait_for_terminal_exit(output, lambda: bytes(output.recv(8192)), terminal.isalive)
+            _wait_for_terminal_exit(output, lambda: bytes(output.recv(8192)), terminal.pty.isalive)
             assert terminal.exitstatus == 0
         finally:
             terminal.close(force=True)
