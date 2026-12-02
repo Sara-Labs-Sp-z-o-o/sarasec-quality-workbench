@@ -35,9 +35,10 @@ _WS = re.compile(r"\s+")
 _UNSAFE_PATH = "<unsafe-path>"
 _RECHECK_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _PR_RECHECK_HINT = (
-    "Use the protected base manifest and its baseline report. Substitute the current base and "
-    "head revisions for BASE_SHA and HEAD_SHA, regenerate the zero-context Git diff, and adjust "
-    "the example paths to match your workspace."
+    "Check out the current base and head in separate directories. Use the protected base manifest "
+    "and regenerate its baseline report if the base changed. Substitute the checked-out revisions "
+    "for BASE_SHA and HEAD_SHA. Generate the zero-context diff for those revisions and adjust the "
+    "example paths to match your workspace."
 )
 
 
