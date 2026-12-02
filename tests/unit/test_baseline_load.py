@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -70,8 +71,9 @@ def test_comparison_files_map_a_git_hunk_with_non_utf8_source_bytes(tmp_path: Pa
     assert line_map.base_to_head("a.txt", 2) == 2
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX named pipes")
 def test_a_named_pipe_is_refused_as_comparison_input(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("FIFOs are POSIX only")
     path = tmp_path / "pipe"
     os.mkfifo(path)
     with pytest.raises(BaselineError, match="regular file"):
