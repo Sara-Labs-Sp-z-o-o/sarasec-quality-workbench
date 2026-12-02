@@ -300,7 +300,7 @@ TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.
 
 ## 12. Global acceptance criteria
 
-- [ ] A fresh machine can install and run `plan`, `fast`, `standard`, export and TUI from documentation. Fresh Linux and Windows CI environments exercise the [installed CLI walkthrough](../../tests/unit/test_bundle_cli.py) and [headless TUI walkthrough](../../tests/test_tui.py). Interactive terminal launch remains to be verified on clean machines.
+- [x] Fresh Linux and Windows CI environments install the workbench, run `plan`, `fast`, `standard` and export with the documented offline fixture, and launch the installed TUI in a real terminal. The TUI test verifies that the first screen renders and Ctrl+Q exits. [Installed CLI walkthrough](../../tests/unit/test_bundle_cli.py) and [interactive terminal smoke test](../../tests/test_tui.py)
 - [ ] The public GitHub README has clear truthful positioning, tested Quick Start, linked docs and genuine screenshots for completed TUI screens; no fake demo results, broken links or private target data.
 - [ ] README, guides and screenshot gallery are updated in the same PR as relevant CLI/TUI workflow changes.
 - [ ] Workbench checks **never alter target application source** or generate fixes.
