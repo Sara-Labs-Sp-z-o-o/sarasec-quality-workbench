@@ -322,6 +322,8 @@ def test_test_history_does_not_pass_without_comparable_evidence(
         second = "./reports/first.xml"
     elif kind == "case_alias":
         second = "reports/FIRST.xml"
+        if not (repo / second).is_file():
+            pytest.skip("the filesystem distinguishes filename case")
     elif kind == "hard_link":
         os.link(repo / first, repo / second)
     put(repo, "reports/history.json", _history_index(first, second))
@@ -339,6 +341,25 @@ def test_test_history_does_not_pass_without_comparable_evidence(
         else ModuleStatus.INCOMPLETE
     )
     assert not result.findings
+
+
+def test_test_history_keeps_distinct_case_sensitive_paths(tmp_path: Path, repo: Path) -> None:
+    first, second = "reports/run.xml", "reports/RUN.xml"
+    put(repo, first, junit(case("a")))
+    if (repo / second).is_file():
+        pytest.skip("the filesystem aliases these filenames")
+    put(repo, second, junit(case("a", FAIL)))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+        )
+    )
+    assert result.status is ModuleStatus.FINDINGS
+    assert [item.rule_id for item in result.findings] == ["test.history.flaky"]
 
 
 # ---- coverage parsing ------------------------------------------------------------------

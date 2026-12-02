@@ -40,8 +40,7 @@ def _indexed_reports(index: Artifact) -> list[str]:
             "expected a version 1 JUnit history index with a revision, environment and runs"
         )
     ids: set[str] = set()
-    reports: list[str] = []
-    folded_paths: set[str] = set()
+    reports: set[str] = set()
     for run in runs:
         if (
             not isinstance(run, dict)
@@ -51,11 +50,10 @@ def _indexed_reports(index: Artifact) -> list[str]:
         ):
             raise CheckError("history entries require distinct valid run IDs")
         path = _literal_path(run.get("report"))
-        if path.casefold() in folded_paths:
+        if path in reports:
             raise CheckError("history entries require distinct report paths")
         ids.add(identifier)
-        reports.append(path)
-        folded_paths.add(path.casefold())
+        reports.add(path)
     return sorted(reports)
 
 
