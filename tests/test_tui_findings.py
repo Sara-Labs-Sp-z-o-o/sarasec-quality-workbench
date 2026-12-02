@@ -264,9 +264,16 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
         assert sensitive_path not in render_text(preview.content)
         field = app.screen.query_one("#coordinator-origin", Input)
         await until(pilot, lambda: field.has_focus, "coordinator origin focus")
-        await pilot.press("down", "up")
+        viewport = app.screen.query_one("#coordinator-content", VerticalScroll)
+        await pilot.press("down")
+        await until(pilot, lambda: viewport.has_focus, "coordinator preview focus")
+        await pilot.press("home")
+        await until(pilot, lambda: viewport.scroll_y == 0, "the top of the preview")
+        await pilot.press("up")
         await until(pilot, lambda: field.has_focus, "focus returns from the top of the preview")
-        await pilot.press("down", "v")
+        await pilot.press("down")
+        await until(pilot, lambda: viewport.has_focus, "coordinator preview focus")
+        await pilot.press("v")
         await until(pilot, lambda: isinstance(preview.content, Syntax), "the JSON preview")
         assert isinstance(preview.content, Syntax)
         assert sensitive_path not in preview.content.code
@@ -295,7 +302,7 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
             "normalized coordinator destination",
         )
         await pilot.resize_terminal(36, 12)
-        viewport = app.screen.query_one("#coordinator-content", VerticalScroll)
+        await until(pilot, lambda: viewport.has_focus, "validated origin moves focus to preview")
         await pilot.press("end")
         await until(pilot, lambda: viewport.scroll_y > 0, "scrolled JSON")
         await pilot.press("v")
@@ -370,7 +377,7 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         await pilot.press("slash")
         search = advisories.query_one("#findings-search", Input)
         await until(pilot, lambda: search.has_focus, "advisory search focus")
-        search.value = "module:signals.posthog runtime"
+        search.value = "module:signals.posthog rule:RUNTIME"
         await pilot.press("enter")
         listing = advisories.query_one("#findings-list", ListView)
         await until(
@@ -847,7 +854,10 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
 
     app, store = app_with_target(tmp_path)
     findings = tuple(
-        finding(fp=f"finding-{i}", rule=f"RULE-{i:03d}", message=f"example {i}") for i in range(52)
+        finding(
+            fp=f"finding-{i}", rule=f"RULE-{i:03d}", message=f"example {i}", path=f"src/item {i}.py"
+        )
+        for i in range(52)
     )
     store.save_run(record(module(findings=findings), target="demo-app"))
     async with app.run_test(size=(100, 24)) as pilot:
@@ -921,6 +931,11 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
         await pilot.press("enter")
         await expect_page(1, "1–1 of 1", "RULE-051")
         await open_finding("RULE-051")
+        await pilot.press("slash")
+        await until(pilot, lambda: search.has_focus, "the search filter")
+        search.value = 'rule:RULE-050 path:"src/item 50.py"'
+        await pilot.press("enter")
+        await expect_page(1, "1–1 of 1", "RULE-050")
         await pilot.press("slash")
         await until(
             pilot,
