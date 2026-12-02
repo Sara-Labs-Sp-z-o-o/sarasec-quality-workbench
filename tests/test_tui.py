@@ -966,6 +966,9 @@ async def test_profile_membership_is_drafted_and_saved_locally(tmp_path: Path) -
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 12)) as pilot:
         await pilot.press("down", "enter")
+        async with asyncio.timeout(5):
+            while app.selected_target is None:
+                await pilot.pause(0.02)
         app.query_one("#profile", Select).value = "pre-commit"
         await pilot.press("m")
         assert isinstance(app.screen, ModulesScreen)
@@ -1166,7 +1169,15 @@ async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> No
     app = WorkbenchApp(RegistryTargetSource(store))
 
     async with app.run_test(size=(80, 12)) as pilot:
-        await pilot.press("down", "enter", "m", "u")
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(5):
+            while app.selected_target is None:
+                await pilot.pause(0.02)
+        await pilot.press("m")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, ModulesScreen) or not app.screen.is_mounted:
+                await pilot.pause(0.02)
+        await pilot.press("u")
         definition = app.screen
         assert isinstance(definition, ProfileDefinitionScreen)
         options = definition.query_one(Select)
