@@ -20,7 +20,8 @@ from textual.widgets.option_list import Option
 
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Context, Plan, PlanError, PlanStatus
-from sarasec.findings.redaction import redact
+from sarasec.findings.redaction import REDACTED, redact
+from sarasec.plugins.registry import PluginRegistry
 from sarasec.tui.footer import ShortcutFooter
 from sarasec.tui.tables import ResponsiveTable, report_table
 
@@ -129,7 +130,17 @@ def render_plan(
     return Group(overview, table, details)
 
 
-def render_plan_configuration(plan: Plan, manifest: Manifest) -> Group:
+def _render_override(name: str, setting: object) -> str:
+    empty = f'{name} = ""'
+    if redact(empty, None) == f"{name} = {REDACTED}":
+        return _safe(f"{redact(name, None)} = {REDACTED}")
+    display = f"{name} = {json.dumps(setting, ensure_ascii=False, default=str)}"
+    return _safe(redact(display, None))
+
+
+def render_plan_configuration(
+    plan: Plan, manifest: Manifest, registry: PluginRegistry | None
+) -> Group:
     """Explain configured inputs and plan provenance without inspecting the checkout."""
     target = manifest.target
     network = manifest.network_tests
@@ -141,8 +152,8 @@ def render_plan_configuration(plan: Plan, manifest: Manifest) -> Group:
     inputs.append(f"Languages: {_safe(languages)}\n")
     for label, paths in (("Component", target.components), ("Artifact", target.artifacts)):
         for name, path in sorted(paths.items()):
-            inputs.append(f"{label} {_safe(redact(name))}: {_safe(redact(path))}\n")
-    inputs.append("Measured coverage is available after a run.\n", style="dim")
+            inputs.append(f"{label} {_safe(redact(name, None))}: {_safe(redact(path, None))}\n")
+    inputs.append("Results show any measured coverage a check reports.\n", style="dim")
     inputs.append(
         f"Network ceilings: {network.max_requests} requests · "
         f"{network.max_duration_seconds} s · {network.max_concurrency} concurrent\n"
@@ -170,18 +181,31 @@ def render_plan_configuration(plan: Plan, manifest: Manifest) -> Group:
                     f"\nPlugin version: {_safe(entry.plugin.plugin_version)}"
                     f"\nConfiguration digest: {_safe(entry.plugin.config_digest)}"
                 )
-            override = manifest.plugin_checks.get(entry.engine or entry.key)
-            if override is not None and override.settings:
-                data.append("\nConfigured overrides (redacted):", style="bold")
-                for name, setting in sorted(override.settings.items()):
-                    display = f"{name} = {json.dumps(setting, ensure_ascii=False, default=str)}"
-                    data.append(f"\n  {_safe(redact(display))}")
-            spec_group, _, spec_name = entry.key.partition(".")
-            builtin = manifest.checks.get(spec_group, {}).get(spec_name)
-            if builtin is not None:
-                for label, value in (("Source", builtin.source), ("Provider", builtin.provider)):
-                    if value is not None:
-                        data.append(f"\n{label}: {_safe(redact(value))}")
+            if entry.plugin is not None:
+                plugin_key = entry.plugin.check_id
+            elif "/" in entry.key:
+                plugin_key = entry.key
+            else:
+                plugin_key = registry.alias_owner(entry.key) if registry else None
+            if plugin_key is not None:
+                override = manifest.plugin_checks.get(plugin_key)
+                if override is not None and override.settings:
+                    if entry.plugin is None:
+                        data.append("\nOverride values unavailable without a validated check.")
+                    else:
+                        data.append("\nConfigured overrides (redacted):", style="bold")
+                        for name, setting in sorted(override.settings.items()):
+                            data.append(f"\n  {_render_override(name, setting)}")
+            else:
+                spec_group, _, spec_name = entry.key.partition(".")
+                builtin = manifest.checks.get(spec_group, {}).get(spec_name)
+                if builtin is not None:
+                    for label, value in (
+                        ("Source", builtin.source),
+                        ("Provider", builtin.provider),
+                    ):
+                        if value is not None:
+                            data.append(f"\n{label}: {_safe(redact(value, None))}")
             if compact:
                 key.append("\n")
                 key.append_text(data)
@@ -206,16 +230,19 @@ class PlanConfigurationScreen(Screen[None]):
     #plan-configuration Static { height: auto; }
     """
 
-    def __init__(self, plan: Plan, manifest: Manifest) -> None:
+    def __init__(
+        self, plan: Plan, manifest: Manifest, registry: PluginRegistry | None
+    ) -> None:
         super().__init__()
         self.plan = plan
         self.manifest = manifest
+        self.registry = registry
 
     def compose(self) -> ComposeResult:
         yield Header()
         with VerticalScroll(id="plan-configuration"):
             yield Static(
-                render_plan_configuration(self.plan, self.manifest),
+                render_plan_configuration(self.plan, self.manifest, self.registry),
                 id="plan-configuration-report",
                 markup=False,
             )
@@ -283,6 +310,7 @@ class PlanScreen(Screen[None]):
         build_context: Callable[[Context], tuple[Plan, Manifest, Collection[str]]] | None = None,
         *,
         notice: tuple[str, str] | None = None,
+        registry: PluginRegistry | None = None,
     ) -> None:
         super().__init__()
         self.plan = plan
@@ -290,6 +318,7 @@ class PlanScreen(Screen[None]):
         self.build_context = build_context
         self.loading_context = False
         self.notice = notice
+        self.registry = registry
         self.manifest = manifest
         self.available = available
         self.preview = render_plan(plan, manifest, available)
@@ -334,7 +363,7 @@ class PlanScreen(Screen[None]):
 
     def action_configuration(self) -> None:
         if not self.loading_context:
-            self.app.push_screen(PlanConfigurationScreen(self.plan, self.manifest))
+            self.app.push_screen(PlanConfigurationScreen(self.plan, self.manifest, self.registry))
 
     def action_choose_context(self) -> None:
         if self.build_context is not None and not self.loading_context:

@@ -715,6 +715,7 @@ class WorkbenchApp(App[None]):
                     available,
                     build_context=build_context,
                     notice=("Local plan unavailable.", safe_text(str(exc))),
+                    registry=registry,
                 )
             )
             return
@@ -727,7 +728,9 @@ class WorkbenchApp(App[None]):
                 return local, manifest, available
             return build_context(context)
 
-        self.push_screen(PlanScreen(local, manifest, available, launch, select_context))
+        self.push_screen(
+            PlanScreen(local, manifest, available, launch, select_context, registry=registry)
+        )
 
     def action_run(self) -> None:
         if self._targets_refreshing:
