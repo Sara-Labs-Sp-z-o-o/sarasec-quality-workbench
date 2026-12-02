@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import shutil
 import stat
 import sys
@@ -42,6 +43,7 @@ from sarasec.core.executor import (
     require_platform_sandbox,
     run_command,
 )
+from sarasec.core.modules import Mode
 from sarasec.core.netgrant import GRANT_VARIABLE, NetworkGrant, network_grant
 from sarasec.core.planner import Plan, PlanStatus
 from sarasec.core.text import safe_text
@@ -234,6 +236,15 @@ class PluginCheckAdapter:
             "SARASEC_CHECK_ID": check.id,
             "SARASEC_CHECK_CONFIG": self.config_json,
         }
+        if self.registered.check_id == "org.sarasec.quality/test_history" and (
+            ctx.head_sha is not None or ctx.entry.mode == Mode.GATE.value
+        ):
+            head = (ctx.head_sha or "").lower()
+            if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", head):
+                return AdapterResult(
+                    incomplete_reason="JUnit history requires a full head commit ID"
+                )
+            env["SARASEC_RUN_HEAD_SHA"] = head
         if self.grant is not None:
             env[GRANT_VARIABLE] = self.grant.to_json()
         spec = CommandSpec(

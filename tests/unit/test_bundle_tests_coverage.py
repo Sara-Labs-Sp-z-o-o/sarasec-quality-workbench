@@ -343,6 +343,44 @@ def test_test_history_does_not_pass_without_comparable_evidence(
     assert not result.findings
 
 
+@pytest.mark.parametrize(
+    ("mode", "head", "status", "reason"),
+    [
+        ("audit", None, ModuleStatus.PASSED, None),
+        ("audit", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
+        ("gate", "A" * 40, ModuleStatus.PASSED, None),
+        ("gate", None, ModuleStatus.INCOMPLETE, "requires a full head commit ID"),
+        ("gate", "aaaa", ModuleStatus.INCOMPLETE, "requires a full head commit ID"),
+        ("gate", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
+    ],
+)
+def test_test_history_matches_the_scan_head_when_required(
+    tmp_path: Path,
+    repo: Path,
+    mode: str,
+    head: str | None,
+    status: ModuleStatus,
+    reason: str | None,
+) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    put(repo, second, junit(case("a")))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+            mode=mode,
+            head_sha=head,
+        )
+    )
+    assert result.status is status
+    if reason is not None:
+        assert reason in (result.reason or "")
+
+
 def test_test_history_keeps_distinct_case_sensitive_paths(tmp_path: Path, repo: Path) -> None:
     first, second = "reports/run.xml", "reports/RUN.xml"
     put(repo, first, junit(case("a")))
