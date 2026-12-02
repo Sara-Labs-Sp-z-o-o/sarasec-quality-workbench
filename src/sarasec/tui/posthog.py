@@ -17,7 +17,11 @@ POSTHOG_CHECK_ID = "org.sarasec.security/posthog"
 
 class PostHogPreviewScreen(Screen[None]):
     AUTO_FOCUS = "#posthog-source"
-    BINDINGS = [Binding("escape", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("down", "next_field", show=False, priority=True),
+        Binding("up", "previous_field", show=False, priority=True),
+    ]
     CSS = """
     #posthog-form { height: 1fr; padding: 0 1; }
     #posthog-form Static, #posthog-status { height: auto; }
@@ -51,7 +55,19 @@ class PostHogPreviewScreen(Screen[None]):
             yield Label("Scout lookback in hours", id="posthog-lookback-label")
             yield Input("24", type="integer", max_length=8, id="posthog-lookback")
             yield Button("Preview request", id="posthog-preview")
-        yield ShortcutFooter()
+        yield ShortcutFooter(include_app_navigation=False, include_palette=True)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"back", "next_field", "previous_field"}:
+            source = next(iter(self.query("#posthog-source").results(Select)), None)
+            return source is not None and not source.expanded
+        return True
+
+    def action_next_field(self) -> None:
+        self.focus_next()
+
+    def action_previous_field(self) -> None:
+        self.focus_previous()
 
     def on_mount(self) -> None:
         self._set_lookback()
@@ -83,6 +99,7 @@ class PostHogPreviewScreen(Screen[None]):
                 if self.destination_region == "self_hosted"
                 else Region(self.destination_region)
             )
+            lookback = None
             if source == "scout" and region is not None:
                 lookback = int(self.query_one("#posthog-lookback", Input).value)
                 preview = fetch_posthog(self.project, region, lookback, limit, preview=True)
@@ -100,8 +117,22 @@ class PostHogPreviewScreen(Screen[None]):
             status.update(str(exc))
         else:
             status.update("")
+            facts: tuple[tuple[str, object], ...] = (
+                ("Project", self.project),
+                ("Signal", "Scout emissions" if lookback is not None else "Error tracking"),
+                ("Request", f"{preview['method']} {preview['url']}"),
+                ("Required credential scope", preview["required_scope"]),
+                ("Credential status", "Scope not verified by preview"),
+                ("Maximum results", limit),
+                ("Lookback", f"{lookback} h" if lookback is not None else "Not applicable"),
+                ("Response ceiling (bytes)", preview["max_response_bytes"]),
+            )
+            if preview.get("fetch_blocked_reason"):
+                facts = (*facts, ("Fetch restriction", preview["fetch_blocked_reason"]))
             self.app.push_screen(
-                RequestPreviewScreen("PostHog request preview", json.dumps(preview, indent=2))
+                RequestPreviewScreen(
+                    "PostHog request preview", json.dumps(preview, indent=2), facts
+                )
             )
 
     def action_back(self) -> None:

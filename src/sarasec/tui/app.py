@@ -23,6 +23,7 @@ from sarasec.core.planner import Context, Plan, PlanError, build_plan
 from sarasec.core.store import Store, StoreError
 from sarasec.plugins.adapter import merged_adapters
 from sarasec.plugins.registry import PluginRegistry, RegistryError, load_registry
+from sarasec.tui.advice import AdvicePreviewScreen
 from sarasec.tui.coordinator import CoordinatorPreviewScreen
 from sarasec.tui.diagnostics import DiagnosticsScreen
 from sarasec.tui.export import ExportScreen, ReportPreviewScreen
@@ -48,8 +49,10 @@ from sarasec.tui.modules import (
     RevisionScreen,
 )
 from sarasec.tui.overview import TargetOverviewScreen
-from sarasec.tui.plan import PlanContextScreen, PlanScreen
+from sarasec.tui.plan import PlanConfigurationScreen, PlanContextScreen, PlanScreen
 from sarasec.tui.plugin_fields import PluginFieldsScreen
+from sarasec.tui.posthog import PostHogPreviewScreen
+from sarasec.tui.request_preview import RequestPreviewScreen
 from sarasec.tui.run import RunScreen
 from sarasec.tui.settings import TargetSettingsScreen, render_settings
 from sarasec.tui.source_preview import SourcePreviewScreen
@@ -119,6 +122,7 @@ class HelpScreen(ModalScreen[None]):
                     ("M / P", "Open Modules / Plan from Settings"),
                     ("F5", "Refresh effective settings when Settings is open"),
                     ("C", "Choose preview context from Plan"),
+                    ("D", "Inspect configured inputs and check versions from Plan"),
                     ("R", "Open run setup from a Local plan"),
                 ),
             )
@@ -143,7 +147,7 @@ class HelpScreen(ModalScreen[None]):
             yield self._shortcuts(
                 "Results",
                 (
-                    ("/", "Search findings"),
+                    ("/", 'Search findings, for example path:"src/example file.py"'),
                     ("A", "Open advisory results"),
                     ("C", "Clear findings search"),
                     ("L", "Recorded source location and scanner details (Finding Detail)"),
@@ -167,7 +171,13 @@ class HelpScreen(ModalScreen[None]):
                 id="help-cli",
                 markup=False,
             )
-            yield Static(Text("Advisory integrations", style="bold cyan"), classes="help-section")
+            yield self._shortcuts(
+                "Advisory integrations",
+                (
+                    ("Ctrl+R", "Preview the request from its plugin settings"),
+                    ("V", "Switch between the request summary and JSON"),
+                ),
+            )
             yield Static(
                 "sarasec signals posthog --project-id <id> --region <us-or-eu> fetches a "
                 "sanitized snapshot for offline review.\n"
@@ -224,6 +234,7 @@ class WorkbenchApp(App[None]):
     @cached_property
     def footer_fit_widths(self) -> tuple[int, int]:
         screens = (
+            AdvicePreviewScreen,
             ComparisonChangesScreen,
             ComparisonScreen,
             CoordinatorPreviewScreen,
@@ -238,12 +249,15 @@ class WorkbenchApp(App[None]):
             HealthConfirmationScreen,
             HistoryScreen,
             ModulesScreen,
+            PlanConfigurationScreen,
             PlanContextScreen,
             PlanScreen,
             PluginFieldsScreen,
+            PostHogPreviewScreen,
             ProfileChecksScreen,
             ProfileDefinitionScreen,
             ReportPreviewScreen,
+            RequestPreviewScreen,
             ResultsScreen,
             RevisionScreen,
             RunScreen,
@@ -474,14 +488,19 @@ class WorkbenchApp(App[None]):
         if isinstance(
             self.screen,
             (
+                AdvicePreviewScreen,
+                CoordinatorPreviewScreen,
                 FindingLocationScreen,
+                PlanConfigurationScreen,
+                PostHogPreviewScreen,
                 ProfileChecksScreen,
                 ProfileDefinitionScreen,
+                RequestPreviewScreen,
                 SourcePreviewScreen,
                 TargetSettingsScreen,
             ),
         ):
-            return action in {"command_palette", "help", "quit"}
+            return action in {"command_palette", "focus_next", "focus_previous", "help", "quit"}
         if action == "overview":
             return self.selected_target is not None and not any(
                 isinstance(screen, TargetOverviewScreen) for screen in self.screen_stack
@@ -696,6 +715,7 @@ class WorkbenchApp(App[None]):
                     available,
                     build_context=build_context,
                     notice=("Local plan unavailable.", safe_text(str(exc))),
+                    registry=registry,
                 )
             )
             return
@@ -708,7 +728,9 @@ class WorkbenchApp(App[None]):
                 return local, manifest, available
             return build_context(context)
 
-        self.push_screen(PlanScreen(local, manifest, available, launch, select_context))
+        self.push_screen(
+            PlanScreen(local, manifest, available, launch, select_context, registry=registry)
+        )
 
     def action_run(self) -> None:
         if self._targets_refreshing:

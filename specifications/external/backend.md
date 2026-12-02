@@ -300,14 +300,14 @@ TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.
 
 ## 12. Global acceptance criteria
 
-- [ ] A fresh machine can install and run `plan`, `fast`, `standard`, export and TUI from documentation.
+- [ ] A fresh machine can install and run `plan`, `fast`, `standard`, export and TUI from documentation. Fresh Linux and Windows CI environments exercise the [installed CLI walkthrough](../../tests/unit/test_bundle_cli.py) and [headless TUI walkthrough](../../tests/test_tui.py). Interactive terminal launch remains to be verified on clean machines.
 - [ ] The public GitHub README has clear truthful positioning, tested Quick Start, linked docs and genuine screenshots for completed TUI screens; no fake demo results, broken links or private target data.
 - [ ] README, guides and screenshot gallery are updated in the same PR as relevant CLI/TUI workflow changes.
 - [ ] Workbench checks **never alter target application source** or generate fixes.
 - [ ] Every check and optional integration is togglable and visible per target; `off`, error and not-applicable are distinct from pass.
 - [x] A synthetic separately packaged plugin can register, plan, run and report through the same CLI/TUI/CI engine without changing policy; required unavailable plugins and incomplete plugin checks cannot pass CI. [Plugin integration contract](../../tests/contract/test_plugin_integration.py)
 - [ ] Baseline-aware comparison handles renames, scanner-version drift, skipped suites and missing artifacts without false clean verdicts. [Policy tests](../../tests/unit/test_policy_engine.py) and [JUnit and coverage artifact tests](../../tests/unit/test_bundle_tests_coverage.py)
-- [ ] Deterministic findings alone determine CI gates; AI and PostHog cannot silently affect merge status. [Policy engine tests](../../tests/unit/test_policy_engine.py), [advisory tests](../../tests/unit/test_advice.py) and [PostHog tests](../../tests/unit/test_posthog.py)
+- [x] Pull-request policy uses deterministic checks. Advisory AI and PostHog outcomes do not change gate decisions. Missing required evidence and checkout integrity errors still make runs incomplete. [Policy engine tests](../../tests/unit/test_policy_engine.py), [advisory tests](../../tests/unit/test_advice.py) and [PostHog tests](../../tests/unit/test_posthog.py)
 - [ ] A synthetic secret, known vulnerable dependency, unsafe code pattern, broken ownership fixture and bad test outcome are found by the appropriate adapters.
 - [ ] No production dynamic scan can be invoked via CLI, TUI, CI or remote API.
 - [ ] Secrets, real user content and private-source payloads are not uploaded to the workbench store or LLM providers by default.
