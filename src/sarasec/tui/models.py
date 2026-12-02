@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from sarasec.config.loader import ConfigError, load_manifest
+from sarasec.config.loader import ConfigError
+from sarasec.core.module_config import ModuleConfiguration
 from sarasec.core.store import Store
 
 
@@ -32,13 +33,13 @@ class RegistryTargetSource:
         targets = []
         for record in self.store.list_targets():
             try:
-                loaded = load_manifest(Path(record.manifest_path))
-                manifest = loaded.manifest
-                if (
-                    manifest.target.id != record.id
-                    or manifest.target.repository != record.repository
+                state = ModuleConfiguration(self.store, record.id).load(recover=True)
+                manifest = state.effective.manifest
+                if (manifest.target.repository, state.base.path) != (
+                    record.repository,
+                    Path(record.manifest_path).resolve(),
                 ):
-                    raise ConfigError("Target identity changed; register this manifest again.")
+                    raise ConfigError("Target registration changed. Press F5 on Targets.")
                 targets.append(
                     Target(
                         record.id,

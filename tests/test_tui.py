@@ -1137,3 +1137,107 @@ async def test_settings_inspects_effective_config_and_reaches_existing_editors(
         assert settings.is_active
     assert path.read_bytes() == original
     assert not store.list_runs(target_id="demo-app")
+
+
+async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> None:
+    from textual.widgets import SelectionList
+
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.core.planner import Context
+    from sarasec.tui.modules import ModulesScreen, ProfileChecksScreen, ProfileDefinitionScreen
+
+    store, path = register_demo(tmp_path)
+    original = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter", "m", "u")
+        definition = app.screen
+        assert isinstance(definition, ProfileDefinitionScreen)
+        options = definition.query_one(Select)
+        async with asyncio.timeout(5):
+            while not options.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("down")
+        field = definition.query_one("#new-profile", Input)
+        assert field.has_focus and not options.expanded
+        await pilot.press("r", "e", "v", "i", "e", "w", "enter")
+        apply = definition.query_one("#apply-profile-definition", Button)
+        async with asyncio.timeout(5):
+            while not apply.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen_stack[-1], ModulesScreen):
+                await pilot.pause(0.02)
+        modules = app.screen_stack[-1]
+        assert isinstance(modules, ModulesScreen)
+        assert "review" in modules.draft.manifest().effective_profiles()
+        config = ModuleConfiguration(store, "demo-app")
+        assert "review" not in config.load().effective.manifest.profiles
+        await pilot.press("b")
+        checks = app.screen
+        assert isinstance(checks, ProfileChecksScreen)
+        check_list = checks.query_one(SelectionList)
+        check_list.highlighted = checks.keys.index("quality.ruff")
+        await pilot.press("space", "ctrl+enter")
+        async with asyncio.timeout(5):
+            while modules.draft.manifest().profiles["review"] != ("quality.ruff",):
+                await pilot.pause(0.02)
+        await pilot.press("u")
+        default_form = app.screen_stack[-1]
+        assert isinstance(default_form, ProfileDefinitionScreen)
+        default_form.query_one(Select).value = "review"
+        default_form.query_one("#apply-profile-definition", Button).focus()
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not modules.is_active:
+                await pilot.pause(0.02)
+        assert modules.draft.manifest().execution.default_profile == "review"
+        assert "default_profile" in modules.draft.diff()
+        await pilot.press("ctrl+s")
+        assert "Saved local revision" in str(modules.query_one("#module-status", Static).content)
+        await pilot.press("escape")
+        assert app.query_one("#profile", Select).value == "review"
+        assert app.selected_target is not None
+        assert app.selected_target.default_profile == "review"
+
+    local = ModuleConfiguration(store, "demo-app").load().effective.manifest
+    assert local.execution.default_profile == "review"
+    assert local.profiles["review"] == ("quality.ruff",)
+    assert RegistryTargetSource(store).list_targets()[0].default_profile == "review"
+    ci = ModuleConfiguration(store, "demo-app", context=Context.PULL_REQUEST).load()
+    assert ci.effective == load_manifest(path)
+    assert path.read_bytes() == original
+    assert not store.list_runs(target_id="demo-app")
+
+
+def test_profile_overlay_refuses_network_membership_and_other_execution_fields(
+    tmp_path: Path,
+) -> None:
+    from sarasec.config.loader import ConfigError
+    from sarasec.config.schema import Manifest
+    from sarasec.core.module_config import ModuleConfiguration
+
+    store, _ = register_demo(tmp_path)
+    config = ModuleConfiguration(store, "demo-app")
+    state = config.load()
+    changes = state.effective.manifest.model_dump(mode="json")
+    changes["profiles"]["network-checks"] = ["security.dast"]
+    with pytest.raises(ConfigError, match="configure network check membership"):
+        config.save(state, Manifest.model_validate(changes))
+    changes["profiles"].pop("network-checks")
+    changes["execution"]["max_parallel_checks"] = 1
+    with pytest.raises(ConfigError, match="only set the default profile"):
+        config.save(state, Manifest.model_validate(changes))
+    record = store.get_target("demo-app")
+    assert record is not None
+    store.append_module_revision(
+        record,
+        state.base.digest,
+        None,
+        '{"execution":{"default_profile":"fast","network":"denied"}}',
+    )
+    with pytest.raises(ConfigError, match="cannot be applied"):
+        config.load()
