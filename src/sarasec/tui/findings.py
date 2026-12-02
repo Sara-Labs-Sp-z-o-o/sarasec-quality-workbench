@@ -41,7 +41,7 @@ from sarasec.tui.waivers import WaiverProposalScreen, can_propose_waiver
 
 def clean(value: object) -> str:
     """Stored fields and error messages are untrusted terminal input."""
-    return safe_text(redact(str(value), 1000))
+    return safe_text(redact(str(value), 1000, legacy_authorization=True))
 
 
 def status_style(status: str) -> str:
@@ -135,7 +135,8 @@ def clean_block(value: str | None) -> str:
     """Preserve line breaks in evidence without allowing terminal control sequences."""
     if not value:
         return "Not provided"
-    return "\n".join(safe_text(line) for line in redact(value, 4000).split("\n"))
+    scrubbed = redact(value, 4000, legacy_authorization=True)
+    return "\n".join(safe_text(line) for line in scrubbed.split("\n"))
 
 
 def render_finding(module: str, finding: Finding) -> Text:
@@ -1217,7 +1218,14 @@ class FindingScreen(Screen[None]):
         with VerticalScroll(id="finding-content"):
             detail = render_finding(self.module, self.finding)
             if self.advisory:
-                detail = Text("ADVISORY · HUMAN REVIEW\n\n", style="bold cyan").append_text(detail)
+                heading = Text().append("ADVISORY · HUMAN REVIEW\n\n", style="bold cyan")
+                result = next(
+                    (item for item in self.record.modules if item.key == self.module), None
+                )
+                if result and result.note:
+                    heading.append("MODULE CONTEXT\n", style="bold cyan")
+                    heading.append(clean_block(result.note) + "\n\n")
+                detail = heading.append_text(detail)
             yield Static(detail, id="finding-detail", markup=False)
         yield ShortcutFooter()
 

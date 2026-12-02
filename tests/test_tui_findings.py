@@ -23,6 +23,7 @@ from sarasec.findings.models import (
     BaselineRelation,
     CheckoutProvenance,
     Confidence,
+    Coverage,
     ModuleStatus,
     RawFinding,
     RunStatus,
@@ -324,13 +325,38 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         module(findings=(finding("lint", rule="LINT"),)),
         module(
             key="assist.llm_review",
-            findings=(finding("suggestion", rule="SUGGESTION"),),
+            findings=(
+                finding("suggestion", rule="SUGGESTION").model_copy(
+                    update={"evidence_excerpt": "model_suggestion; source run synthetic"}
+                ),
+            ),
             mode="advisory",
+        ).model_copy(
+            update={
+                "coverage": Coverage(
+                    analyzed=1,
+                    unit="advisory inputs",
+                    detail=(
+                        "Diagnostic metadata. openai/example. "
+                        "Estimated maximum cost: $0.010000 USD."
+                    ),
+                )
+            }
         ),
         module(
             key="signals.posthog",
-            findings=(finding("runtime", rule="RUNTIME"),),
+            findings=(
+                finding("runtime", rule="RUNTIME").model_copy(
+                    update={
+                        "remediation_guidance": "Review the issue in PostHog: https://posthog.example/issue/1/"
+                    }
+                ),
+            ),
             mode="advisory",
+            reason=(
+                "One PostHog window; no static code analysis\x1b[2J\n"
+                "Authorization: [REDACTED] synthetic-archived-value"
+            ),
         ),
         target="demo-app",
     )
@@ -374,6 +400,25 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         assert isinstance(advisories, ResultsScreen) and advisories.advisory
         assert [finding.rule_id for _, finding in advisories.findings] == ["SUGGESTION", "RUNTIME"]
         assert not advisories.query("#policy-context")
+        advisory_modules = render_text(advisories.query_one("#results-modules", Static).content)
+        assert "Authorization: [REDACTED]" in " ".join(advisory_modules.split())
+        assert "synthetic-archived-value" not in advisory_modules
+        await pilot.press("up", "enter")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, FindingScreen) and bool(app.screen.query("#finding-detail"))
+            ),
+            "model advisory detail",
+        )
+        suggestion = render_text(app.screen.query_one("#finding-detail", Static).content)
+        assert "ADVISORY · HUMAN REVIEW" in suggestion
+        assert "Diagnostic metadata. openai/example" in suggestion
+        assert "Estimated maximum cost: $0.010000 USD" in suggestion
+        assert "model_suggestion; source run synthetic" in suggestion
+        assert "PostHog window" not in suggestion
+        await pilot.press("escape")
+        await until(pilot, lambda: app.screen is advisories, "return from model advisory")
         await pilot.press("slash")
         search = advisories.query_one("#findings-search", Input)
         await until(pilot, lambda: search.has_focus, "advisory search focus")
@@ -399,6 +444,10 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         )
         detail = str(app.screen.query_one("#finding-detail", Static).render())
         assert "ADVISORY" in detail and "RUNTIME" in detail and "SUGGESTION" not in detail
+        assert "One PostHog window; no static code analysis" in detail
+        assert "https://posthog.example/issue/1/" in detail
+        assert "Estimated maximum cost" not in detail and "\x1b" not in detail
+        assert "Authorization: [REDACTED]" in detail and "synthetic-archived-value" not in detail
         await pilot.press("escape")
         await until(pilot, lambda: app.screen is advisories, "return to advisory findings")
         await pilot.press("escape")
