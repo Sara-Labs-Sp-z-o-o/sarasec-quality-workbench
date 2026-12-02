@@ -49,7 +49,8 @@ jobs:
         name: Verify the README screenshot gallery
         if: runner.os == 'Linux'
         run: python3 .github/scripts/ci_lanes.py screenshots
-      - name: Install bubblewrap (Linux sandbox)
+      - &install-bubblewrap
+        name: Install bubblewrap (Linux sandbox)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -241,6 +242,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
+      - *install-bubblewrap
       - name: Run TUI and CLI smoke tests
         run: >-
           uv run pytest -v --durations=10 -o faulthandler_timeout=90
