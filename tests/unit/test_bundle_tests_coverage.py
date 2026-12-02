@@ -81,7 +81,7 @@ def reports(*names: str, **more: Any) -> dict[str, Any]:
 
 
 def verdicts(text: str, tmp_path: Path) -> dict[str, str]:
-    cases, _ = tests_check.parse_report(art(text), str(tmp_path))
+    cases, _, _ = tests_check.parse_report(art(text), str(tmp_path))
     return {c.name: c.verdict() for c in cases}
 
 
@@ -105,13 +105,13 @@ def test_runner_retry_markers_make_a_passing_test_flaky(tmp_path: Path) -> None:
 
 
 def test_same_test_in_different_reports_is_not_a_retry(tmp_path: Path) -> None:
-    first, _ = tests_check.parse_report(art(junit(case("a", FAIL)), "r1.xml"), str(tmp_path))
-    second, _ = tests_check.parse_report(art(junit(case("a")), "r2.xml"), str(tmp_path))
+    first, _, _ = tests_check.parse_report(art(junit(case("a", FAIL)), "r1.xml"), str(tmp_path))
+    second, _, _ = tests_check.parse_report(art(junit(case("a")), "r2.xml"), str(tmp_path))
     assert [c.verdict() for c in (*first, *second)] == ["failed", "passed"]
 
 
 def test_suite_that_failed_without_test_cases_is_reported(tmp_path: Path) -> None:
-    _, findings = tests_check.parse_report(
+    _, findings, _ = tests_check.parse_report(
         art('<testsuite name="collect" errors="2" tests="0"/>'), str(tmp_path)
     )
     assert [f["rule_id"] for f in findings] == ["test.suite-error"]
@@ -126,7 +126,7 @@ def test_junit_refuses_other_documents(text: str, tmp_path: Path) -> None:
 
 
 def suite_findings(text: str, tmp_path: Path) -> list[str]:
-    _, findings = tests_check.parse_report(art(text), str(tmp_path))
+    _, findings, _ = tests_check.parse_report(art(text), str(tmp_path))
     return [f["message"] for f in findings]
 
 
@@ -212,6 +212,43 @@ def test_flaky_test_is_a_finding_not_a_pass(tmp_path: Path, repo: Path) -> None:
     module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
     assert module.status is ModuleStatus.FINDINGS
     assert [f.rule_id for f in module.findings] == ["test.flaky"]
+
+
+@pytest.mark.parametrize(
+    "outcome", ["missing", "skipped", "errored", "duplicate", "passed", "failed"]
+)
+def test_required_junit_suites_need_executed_cases(
+    tmp_path: Path, repo: Path, outcome: str
+) -> None:
+    put(repo, "reports/unit.xml", junit(case("a"), suite='name="unit"'))
+    if outcome != "missing":
+        bodies = {"skipped": SKIP, "errored": "<error/>", "failed": FAIL}
+        put(
+            repo,
+            "reports/integration.xml",
+            junit(case("b", bodies.get(outcome, "")), suite='name="integration"'),
+        )
+    if outcome == "duplicate":
+        put(repo, "reports/other.xml", junit(case("c", SKIP), suite='name="integration"'))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "quality.tests",
+            reports("reports/*.xml", required_suites=["unit", "integration"]),
+            mode="gate",
+        )
+    )
+    if outcome == "passed":
+        assert result.status is ModuleStatus.PASSED
+    elif outcome == "failed":
+        assert result.status is ModuleStatus.FINDINGS
+        assert [f.rule_id for f in result.findings] == ["test.failed"]
+    else:
+        assert result.status is ModuleStatus.INCOMPLETE
+        assert "without a pass/fail case: integration" in (result.reason or "")
+        if outcome == "errored":
+            assert [f.rule_id for f in result.findings] == ["test.error"]
 
 
 def test_a_failing_report_next_to_a_passing_one_still_fails(tmp_path: Path, repo: Path) -> None:
