@@ -43,7 +43,10 @@ def _git_checkout(tmp_path: Path) -> tuple[Path, str]:
     return repo, sha
 
 
-def test_observing_the_checkout_does_not_refresh_its_git_index(tmp_path: Path) -> None:
+def test_observing_the_checkout_does_not_refresh_its_git_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "1")
     repo, revision = _git_checkout(tmp_path)
     source = repo / "tracked.txt"
     stat = source.stat()
@@ -54,7 +57,7 @@ def test_observing_the_checkout_does_not_refresh_its_git_index(tmp_path: Path) -
     assert _checkout_state(repo) == (revision, "clean")
     assert (index.read_bytes(), index.stat().st_mtime_ns) == before
 
-    (repo / "untracked.txt").touch()
+    source.write_text("updated\n", encoding="utf-8")
     assert _checkout_state(repo) == (revision, "dirty")
     assert (index.read_bytes(), index.stat().st_mtime_ns) == before
 
