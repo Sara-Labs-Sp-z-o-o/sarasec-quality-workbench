@@ -1,6 +1,6 @@
 # CI, baselines and policy
 
-> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), changed-line coverage policy, and published GitHub check runs or annotations. Only the job summary is written.
+> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), changed-line coverage policy, and separate GitHub check runs.
 
 ## How a verdict is reached
 
@@ -220,7 +220,7 @@ Target manifests and plugin packages retain their recorded paths. Register them 
 
 ## GitHub Actions
 
-[`examples/ci/github-actions.yml`](../examples/ci/github-actions.yml) is a pull request workflow: it scans the base revision, scans the head against that baseline with the rename list, exports reports and uploads them. With `integrations.github_feedback: {mode: "on"}` the run also appends the summary to the job summary. That is best effort and never changes the exit code. The workflow is read-only, runs untrusted code without privileges, never uses `pull_request_target`, and takes policy and waivers from the base revision. It is an example you adapt, not a published action; pin every action to a commit SHA.
+[`examples/ci/github-actions.yml`](../examples/ci/github-actions.yml) is a pull request workflow: it scans the base revision, scans the head against that baseline with the rename list, exports reports and uploads them. With `integrations.github_feedback: {mode: "on"}` the run appends its verdict to the job summary. In GitHub Actions it also emits up to ten inline errors for policy blockers with a usable file and line in the matching repository checkout. Annotations contain the file, line range, and a fixed message. Both outputs are best effort and leave the verdict and JSON stdout intact. [GitHub Actions workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-error-message) The workflow is read-only, runs untrusted code without privileges, never uses `pull_request_target`, and takes policy and waivers from the base revision. It is an example you adapt, not a published action; pin every action to a commit SHA.
 
 ## Known limitations
 
@@ -230,7 +230,7 @@ Target manifests and plugin packages retain their recorded paths. Register them 
 - Rename mapping needs the git diff or rename list; without it a moved file's findings are `new`.
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
 - Policy does not yet consume changed-line coverage or flaky-test history.
-- No GitHub check runs or inline annotations are published.
+- Feedback uses the existing Actions job. It creates no separate GitHub check run.
 
 ## Shareable run summary
 

@@ -16,6 +16,7 @@ from sarasec import __version__
 from sarasec.baseline import MAX_DIFF_BYTES, MAX_RENAME_BYTES, LineMap, parse_diff, parse_renames
 from sarasec.baseline.load import BaselineError, check_target, load_baseline_file, verified
 from sarasec.cli.assist import assist_app
+from sarasec.cli.github_feedback import publish_annotations
 from sarasec.cli.plugins import plugins_app
 from sarasec.cli.signals import signals_app
 from sarasec.cli.state import state_app
@@ -310,6 +311,7 @@ def run(
         _print_run(record)
     if loaded.manifest.integrations.github_feedback.mode == "on":
         _publish_github_summary(record)
+        publish_annotations(record, repo)
     raise typer.Exit(exit_code(record.status))
 
 

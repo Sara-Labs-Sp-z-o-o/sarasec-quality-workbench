@@ -331,6 +331,31 @@ class TestGithubSummary:
         self.enable(manifest, "on")
         assert invoke(manifest, repo).exit_code == 0
 
+    @pytest.mark.parametrize(
+        ("mode", "repository", "annotations"),
+        [("on", "o/r", True), ("off", "o/r", False), ("on", "other/repo", False)],
+    )
+    def test_inline_annotations_keep_json_stdout_and_use_safe_properties(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path, monkeypatch, mode, repository, annotations
+    ) -> None:
+        self.enable(manifest, mode)
+        base = export(tmp_path, invoke(manifest, repo, "--head", BASE).stdout)
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+        monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+        scan.path = "src/a,%name.py"
+        (repo / scan.path).write_text("value = 1\n", encoding="utf-8")
+        scan.findings = ("E1",)
+        result = invoke(manifest, repo, "--baseline", str(base), "--base", BASE, "--head", HEAD)
+        assert result.exit_code == 1, result.output
+        record = RunRecord.model_validate_json(result.stdout)
+        assert record.verdict and len(record.verdict.blocking) == 1
+        if annotations:
+            assert result.stderr.startswith("::error file=src/a%2C%25name.py,repo=o/r,line=1,")
+            assert "problem E1" not in result.stderr
+        else:
+            assert "::error" not in result.stderr
+
     def test_a_failing_summary_never_changes_the_exit_code(  # type: ignore[no-untyped-def]
         self, scan, manifest, repo, tmp_path, monkeypatch
     ) -> None:
