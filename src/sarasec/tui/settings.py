@@ -37,7 +37,7 @@ def _settings_table(rows: Iterable[tuple[str, object]]) -> Table:
 
 
 def render_settings(
-    state: ModuleConfigurationState, registry: PluginRegistry, path: Path, profile: str
+    state: ModuleConfigurationState, registry: PluginRegistry, path: Path, profile: str | None
 ) -> Group:
     manifest = state.effective.manifest
     target = manifest.target
@@ -65,11 +65,14 @@ def render_settings(
             ("Parallel checks", execution.max_parallel_checks),
         )
     )
+    definitions = manifest.effective_profiles()
+    if profile is not None and profile not in definitions:
+        title.append("\nSelected profile no longer available. Press F5 on Targets.", style="yellow")
     profiles = report_table()
     profiles.add_column("Profile", ratio=4, overflow="fold")
     profiles.add_column("Selection", ratio=4, overflow="fold")
     profiles.add_column("Checks", width=6, justify="right")
-    for name, members in sorted(manifest.effective_profiles().items()):
+    for name, members in sorted(definitions.items()):
         indicators = []
         if name == profile:
             indicators.append("selected")
@@ -129,9 +132,10 @@ class TargetSettingsScreen(Screen[None]):
 
     def __init__(
         self,
-        load: Callable[[], Group],
+        load: Callable[[str | None], Group],
         edit: Callable[[], None],
         plan: Callable[[], None],
+        selected_profile: Callable[[], str | None],
     ) -> None:
         super().__init__()
         self.load = load
@@ -139,6 +143,7 @@ class TargetSettingsScreen(Screen[None]):
         self.loading = False
         self.edit = edit
         self.plan = plan
+        self.selected_profile = selected_profile
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -170,7 +175,7 @@ class TargetSettingsScreen(Screen[None]):
         report = self.query_one("#target-settings-report", Static)
         report.update("Loading settings…")
         try:
-            content = await asyncio.to_thread(self.load)
+            content = await asyncio.to_thread(self.load, self.selected_profile())
         except (ConfigError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
             report.update(Text(f"Cannot load settings: {clean(exc)}", style="red"))
         else:

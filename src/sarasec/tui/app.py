@@ -440,6 +440,15 @@ class WorkbenchApp(App[None]):
         if isinstance(self.screen, TargetRegistrationScreen) and self.screen.busy:
             if action in {"help", "command_palette"}:
                 return False
+        if self._targets_refreshing and action in {
+            "history",
+            "modules",
+            "overview",
+            "plan",
+            "run",
+            "settings",
+        }:
+            return False
         if action in {"add_target", "refresh_targets"}:
             return (
                 self.screen is self.screen_stack[0]
@@ -521,21 +530,18 @@ class WorkbenchApp(App[None]):
         if target is None or target.error:
             self._show_selection_error("Select a valid target first.")
             return
-        profile = self.screen_stack[0].query_one("#profile", Select).value
 
-        def report() -> Group:
+        def selected_profile() -> str | None:
+            value = self.screen_stack[0].query_one("#profile", Select).value
+            return value if isinstance(value, str) else None
+
+        def report(profile: str | None) -> Group:
             state, registry, _ = self._load_configuration(target, history=True)
-            effective = state.effective.manifest
-            selected_profile = (
-                profile
-                if isinstance(profile, str)
-                and profile in effective.effective_profiles()
-                and profile != target.default_profile
-                else effective.execution.default_profile
-            )
-            return render_settings(state, registry, self.store.path, selected_profile)
+            return render_settings(state, registry, self.store.path, profile)
 
-        self.push_screen(TargetSettingsScreen(report, self.action_modules, self.action_plan))
+        self.push_screen(
+            TargetSettingsScreen(report, self.action_modules, self.action_plan, selected_profile)
+        )
 
     def action_modules(self) -> None:
         selected = self._selected_configuration("modules")
@@ -566,7 +572,7 @@ class WorkbenchApp(App[None]):
         )
         if updated == target:
             return
-        self.targets[self.targets.index(target)] = updated
+        self.targets = [updated if entry.id == target.id else entry for entry in self.targets]
         self.selected_target = updated
         select = self.screen_stack[0].query_one("#profile", Select)
         previous = select.value
@@ -628,6 +634,9 @@ class WorkbenchApp(App[None]):
         if not isinstance(profile, str):
             self._show_selection_error("Select a profile first.")
             return None
+        if profile not in loaded.manifest.effective_profiles():
+            self._show_selection_error("Profile no longer available. Press F5 on Targets.")
+            return
         try:
             plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
         except PlanError as exc:
@@ -643,6 +652,13 @@ class WorkbenchApp(App[None]):
         profile = self.screen_stack[0].query_one("#profile", Select).value
         if not isinstance(profile, str):
             self._show_selection_error("Select a profile first.")
+            return
+
+        if (
+            not state.recovery_reason
+            and profile not in state.effective.manifest.effective_profiles()
+        ):
+            self._show_selection_error("Profile no longer available. Press F5 on Targets.")
             return
 
         def build_context(context: Context) -> tuple[Plan, Manifest, tuple[str, ...]]:
@@ -695,6 +711,9 @@ class WorkbenchApp(App[None]):
         self.push_screen(PlanScreen(local, manifest, available, launch, select_context))
 
     def action_run(self) -> None:
+        if self._targets_refreshing:
+            self._show_selection_error("Wait for Targets to finish refreshing.")
+            return
         selected = self._selected_plan("run")
         if selected is None:
             return

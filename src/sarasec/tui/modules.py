@@ -763,7 +763,12 @@ class ModulesScreen(Screen[None]):
         self.local = local
         self.repository_manifest = repository_manifest
         self.store = store
-        self.profile = profile if profile in manifest.effective_profiles() else None
+        self.profile = (
+            profile
+            if profile is not None and profile in manifest.effective_profiles()
+            else manifest.execution.default_profile
+        )
+        self.saved_profile = self.profile
         self.record: RunRecord | None = None
         self.visible_keys: list[str] = []
         self.invalid_plugins = [
@@ -806,10 +811,7 @@ class ModulesScreen(Screen[None]):
             revision = (
                 f"revision {state.revisions[0].id}" if state.revisions else "repository manifest"
             )
-            text = (
-                f"Local config · schema {state.base.manifest.schema_version} · {revision}"
-                " · CI uses repo manifest"
-            )
+            text = f"Local · {revision} · Profile: {safe_text(self.profile)} · CI: repo manifest"
             if state.recovery_reason:
                 text += "\n" + safe_text(state.recovery_reason)
         if self.invalid_plugins:
@@ -1008,6 +1010,7 @@ class ModulesScreen(Screen[None]):
                 message = f"Profile {name} added to draft. Press B to choose its checks."
             else:
                 message = "Press D to review the profile draft or Ctrl+S to save."
+            self.query_one("#modules-help", Static).update(self._help())
             self.query_one("#module-status", Static).update(message)
 
     def action_edit_profile(self) -> None:
@@ -1200,6 +1203,12 @@ class ModulesScreen(Screen[None]):
             ModuleConfigurationState(state.base, effective, [revision, *state.revisions]),
         )
         self.draft = ModuleDraft(effective.manifest, self.draft.registry)
+        if (
+            self.profile == state.effective.manifest.execution.default_profile
+            or self.profile not in effective.manifest.effective_profiles()
+        ):
+            self.profile = effective.manifest.execution.default_profile
+        self.saved_profile = self.profile
         self._set_keys(effective.manifest)
         self.refresh_rows()
         self.query_one("#modules-help", Static).update(self._help())
@@ -1211,6 +1220,8 @@ class ModulesScreen(Screen[None]):
         if not confirm:
             return
         self.draft.reset()
+        self.profile = self.saved_profile
+        self.query_one("#modules-help", Static).update(self._help())
         self.refresh_rows()
         self.query_one("#module-status", Static).update(
             "Session changes rolled back. No files changed."
