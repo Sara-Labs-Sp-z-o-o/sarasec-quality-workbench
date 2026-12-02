@@ -920,6 +920,7 @@ async def test_activity_shows_latest_error_and_copies_only_sanitized_events(tmp_
     async with app.run_test(size=(100, 24)) as pilot:
         screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store)
         await app.push_screen(screen)
+        await _until(pilot, lambda: screen.ready, "run setup")
         screen.running = True
         screen.run_started_at = monotonic()
         for index in range(200):
@@ -939,6 +940,7 @@ async def test_activity_shows_latest_error_and_copies_only_sanitized_events(tmp_
         screen.action_toggle_activity()
         await pilot.press("slash")
         search = screen.query_one("#run-activity-filter", Input)
+        await _until(pilot, lambda: search.has_focus, "activity filter focus")
         search.value = "no matches"
         activity = screen.query_one("#run-activity", Static)
         await _until(pilot, lambda: "0 matches" in str(activity.render()), "filtered activity")
@@ -946,7 +948,9 @@ async def test_activity_shows_latest_error_and_copies_only_sanitized_events(tmp_
         assert "LAST ERROR" in rendered and "latest error Authorization: [REDACTED]" in rendered
         assert "older error" not in rendered and "synthetic_header_value" not in rendered
 
-        await pilot.press("enter", "y")
+        await pilot.press("enter")
+        await _until(pilot, lambda: "y" in app.active_bindings, "activity copy shortcut")
+        await pilot.press("y")
         await _until(pilot, lambda: bool(app.clipboard), "copied activity")
         assert "2 earlier events omitted" in app.clipboard
         assert r'older error {"body":"{\"access_token\":[REDACTED]' in app.clipboard
