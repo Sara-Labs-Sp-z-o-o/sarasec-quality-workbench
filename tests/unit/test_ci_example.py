@@ -36,6 +36,7 @@ def test_the_workflow_runs_untrusted_code_unprivileged(workflow: dict[Any, Any])
 def test_policy_and_waivers_come_from_the_base_revision(workflow: dict[Any, Any]) -> None:
     commands = "\n".join(s.get("run", "") for s in steps(workflow))
     assert commands.count('--manifest "base/$MANIFEST"') == 2
+    assert commands.count("--context pull_request") == 2
     assert '--manifest "head/' not in commands
     checkouts = [s for s in steps(workflow) if "checkout" in str(s.get("uses", ""))]
     assert {c["with"]["path"] for c in checkouts} == {"head", "base"}

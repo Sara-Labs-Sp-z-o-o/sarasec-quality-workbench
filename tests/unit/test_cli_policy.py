@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -135,6 +136,44 @@ def test_a_stored_run_id_can_be_the_baseline(scan, manifest: Path, repo: Path) -
     assert RunRecord.model_validate_json(again.output).verdict.baseline.source == (  # type: ignore[union-attr]
         f"run {first.run_id}"
     )
+
+
+def test_agent_brief_rechecks_manifest_based_pr_without_registration(
+    scan: type[Scanner], manifest: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    protected = tmp_path / "base" / "sarasec.yaml"
+    protected.parent.mkdir()
+    protected.write_bytes(manifest.read_bytes())
+    head = tmp_path / "head"
+    repo.rename(head)
+    scan.findings = ("E1",)
+    baseline = invoke(protected, protected.parent, "--context", "pull_request", "--head", BASE)
+    assert baseline.exit_code == 2, baseline.output
+    export(tmp_path, baseline.stdout, "base-report.json")
+    export(tmp_path, "", "changes.diff")
+    flags = ("--context", "pull_request", "--baseline", "base-report.json", "--base", BASE)
+    scan.findings = ("E1", "E2")
+    blocked = invoke(protected, head, *flags, "--head", HEAD, "--diff", "changes.diff")
+    assert blocked.exit_code == 1, blocked.output
+    previous_run = RunRecord.model_validate_json(blocked.stdout)
+    result = runner.invoke(
+        app, ["export", "--run-id", previous_run.run_id, "--format", "agent-json"]
+    )
+    assert result.exit_code == 0, result.output
+    command = shlex.split(json.loads(result.stdout)["recheck_command"])
+    assert command[0] == "sarasec"
+    new_head = "c" * 40
+    replacements = {"BASE_SHA": BASE, "HEAD_SHA": new_head}
+    scan.findings = ("E1",)
+    rechecked = runner.invoke(app, [*(replacements.get(arg, arg) for arg in command[1:]), "--json"])
+    assert rechecked.exit_code == 0, rechecked.output
+    record = RunRecord.model_validate_json(rechecked.stdout)
+    assert record.context == "pull_request"
+    assert record.profile == previous_run.profile
+    assert record.manifest_digest == previous_run.manifest_digest
+    assert record.base_sha == BASE and record.head_sha == new_head
+    assert record.verdict and record.verdict.baseline.state == "used"
 
 
 def test_a_baseline_for_another_revision_is_not_used(  # type: ignore[no-untyped-def]

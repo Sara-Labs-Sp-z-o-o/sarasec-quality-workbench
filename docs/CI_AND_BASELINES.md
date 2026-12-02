@@ -33,8 +33,9 @@ A proven violation wins over incompleteness: when both exist the run is `policy_
 ## Baselines
 
 ```bash
-sarasec run --manifest base/sarasec.yaml --repo base --head "$BASE_SHA" --json > base-report.json
-sarasec run --manifest base/sarasec.yaml --repo head \
+sarasec run --manifest base/sarasec.yaml --repo base --context pull_request \
+  --head "$BASE_SHA" --json > base-report.json
+sarasec run --manifest base/sarasec.yaml --repo head --context pull_request \
   --baseline base-report.json --base "$BASE_SHA" --head "$HEAD_SHA" \
   --diff changes.diff          # git diff --no-color -U0 -M BASE HEAD
 ```
@@ -159,6 +160,8 @@ sarasec export --run-id RUN_ID --format summary                       # standard
 | `summary` | A screenful: verdict, blocking, incomplete, waivers not in force |
 
 Exports decide nothing; they read the stored verdict. Text that originates in findings is neutralised in Markdown output and the agent brief marks those fields as untrusted data. `proven` in the brief is true only when a finding's verification status is `verified`: a tool result is not a proven vulnerability. A run stored before policy evaluation has no verdict and cannot be exported except as JSON. Only the file named by `--out` is written; an existing file needs `--force`, a symbolic link or directory is refused.
+
+Pull-request reports include a re-check template for a manifest-based run. Use the protected base manifest and corresponding baseline report. Substitute the current base and head revisions and generate a fresh zero-context diff for those revisions. The template uses the same workspace paths as the GitHub Actions example.
 
 ## Local SQLite state
 
