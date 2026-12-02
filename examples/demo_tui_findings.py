@@ -134,12 +134,13 @@ async def capture_screenshots(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    history_mode = parser.add_mutually_exclusive_group()
+    history_mode.add_argument(
         "--history-pages", action="store_true", help="seed additional synthetic history runs"
     )
     parser.add_argument("--compare", action="store_true", help="seed an earlier synthetic run")
     parser.add_argument("--screenshots", type=Path, metavar="DIR", help="export the demo gallery")
-    parser.add_argument(
+    history_mode.add_argument(
         "--review-set", action="store_true", help="include all visual review screens"
     )
     args = parser.parse_args()
