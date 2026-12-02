@@ -243,9 +243,7 @@ class PlanConfigurationScreen(Screen[None]):
     #plan-configuration Static { height: auto; }
     """
 
-    def __init__(
-        self, plan: Plan, manifest: Manifest, registry: PluginRegistry | None
-    ) -> None:
+    def __init__(self, plan: Plan, manifest: Manifest, registry: PluginRegistry | None) -> None:
         super().__init__()
         self.plan = plan
         self.manifest = manifest
