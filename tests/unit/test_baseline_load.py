@@ -19,17 +19,22 @@ def write(tmp_path: Path, text: str, name: str = "base.json") -> Path:
     return path
 
 
-def test_comparison_files_prioritize_explicit_renames(tmp_path: Path) -> None:
+@pytest.mark.parametrize("line", ["R100\tother.py\tmoved.py", "R100\told.py\tother.py"])
+def test_comparison_files_refuse_conflicting_renames(tmp_path: Path, line: str) -> None:
     diff = write(
         tmp_path,
         "diff --git a/old.py b/moved.py\nsimilarity index 100%\n"
         "rename from old.py\nrename to moved.py\n",
         "change.diff",
     )
-    renames = write(tmp_path, "R100\tother.py\tmoved.py\n", "renames.txt")
-    comparison = load_mod.load_comparison_files(diff, renames)
-    assert comparison.renames == {"moved.py": "other.py"}
-    assert comparison.lines is not None and comparison.lines.renames == {"moved.py": "old.py"}
+    renames = write(tmp_path, line + "\n", "renames.txt")
+    with pytest.raises(BaselineError, match="diff and rename list"):
+        load_mod.load_comparison_files(diff, renames)
+    renames.write_text("R100\told.py\tmoved.py\nR100\tfrom.py\tto.py\n", encoding="utf-8")
+    assert load_mod.load_comparison_files(diff, renames).renames == {
+        "moved.py": "old.py",
+        "to.py": "from.py",
+    }
 
 
 def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

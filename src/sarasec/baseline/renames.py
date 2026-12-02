@@ -29,7 +29,7 @@ def parse_renames(text: str) -> dict[str, str]:
         ):
             continue
         old, new = normalize_path(raw_old), normalize_path(raw_new)
-        if old is None or new is None or old == new:
+        if old is None or new is None or (old, new) != (raw_old, raw_new) or old == new:
             continue
         pairs.add((new, old))
     destinations = Counter(new for new, _ in pairs)

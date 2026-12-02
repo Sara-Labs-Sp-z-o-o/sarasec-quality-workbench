@@ -70,10 +70,16 @@ class ComparisonFiles:
 
 
 def load_comparison_files(diff: Path | None, renames: Path | None) -> ComparisonFiles:
-    """Use explicit rename entries where both comparison inputs name a file."""
+    """Combine rename evidence only when the two inputs agree."""
     lines = load_diff(diff)
     names = load_renames(renames)
-    return ComparisonFiles(lines, {**lines.renames, **names} if lines is not None else names)
+    if lines is not None:
+        if any(new in lines.renames and lines.renames[new] != old for new, old in names.items()):
+            raise BaselineError("diff and rename list disagree about a moved path")
+        names = {**lines.renames, **names}
+        if len(set(names.values())) != len(names):
+            raise BaselineError("diff and rename list do not identify one-to-one moves")
+    return ComparisonFiles(lines, names)
 
 
 def load_baseline_file(path: Path) -> RunRecord:

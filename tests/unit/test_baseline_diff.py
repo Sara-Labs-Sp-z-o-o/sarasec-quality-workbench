@@ -194,6 +194,26 @@ def test_quoted_rename_paths_match_existing_debt() -> None:
     assert relations(classify(head, base, renames=mapping)) == {"F-new": EXISTING}
 
 
+@pytest.mark.parametrize("altered", ["base", "head"])
+def test_lossy_paths_do_not_establish_a_rename(altered: str) -> None:
+    old = finding("old", path="café.py")
+    new = finding("new", path="møved.py")
+    item = old if altered == "base" else new
+    aliased = item.model_copy(
+        update={"provenance": ({**item.provenance[0], "path_preserved": False},)}
+    )
+    if altered == "base":
+        old = aliased
+    else:
+        new = aliased
+    result = classify(
+        record(module(findings=(new,))),
+        record(module(findings=(old,))),
+        renames={"møved.py": "café.py"},
+    )
+    assert relations(result) == {"F-new": NEW}
+
+
 def test_ambiguous_or_unrepresentable_renames_are_ignored() -> None:
     text = "\n".join(
         [
@@ -203,6 +223,7 @@ def test_ambiguous_or_unrepresentable_renames_are_ignored() -> None:
             "R103\tinvalid.py\tunsupported.py",
             'R100\t"ambiguous\\\\name.py"\tvalid.py',
             'R100\t"invalid\udce9.py"\tfallback.py',
+            'R100\t"./noncanonical.py"\tvalid.py',
             "R100\tstandalone.py\tnew.py",
         ]
     )
