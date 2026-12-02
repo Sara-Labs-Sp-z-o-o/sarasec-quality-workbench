@@ -812,10 +812,15 @@ async def test_add_target_and_open_it_without_restarting(tmp_path: Path) -> None
             while "Registered demo-app" not in str(home.query_one("#status", Static).content):
                 await pilot.pause(0.02)
         assert app.screen_stack[-1] is home
-        assert home.focused is home.query_one(ListView)
-        assert "Registered demo-app" in str(home.query_one("#status", Static).content)
+        targets = home.query_one(ListView)
+        async with asyncio.timeout(5):
+            while not targets.has_focus or targets.index != 0:
+                await pilot.pause(0.02)
         await pilot.press("enter")
-        assert app.selected_target is not None and app.selected_target.id == "demo-app"
+        async with asyncio.timeout(5):
+            while app.selected_target is None:
+                await pilot.pause(0.02)
+        assert app.selected_target.id == "demo-app"
     stored = store.get_target("demo-app")
     assert stored is not None and Path(stored.manifest_path) == path.resolve()
     assert path.read_bytes() == original
@@ -975,12 +980,21 @@ async def test_profile_membership_is_drafted_and_saved_locally(tmp_path: Path) -
         assert isinstance(editor, ProfileChecksScreen)
         assert editor.profile == "pre-commit"
         checks = editor.query_one(SelectionList)
+        async with asyncio.timeout(5):
+            while not checks.has_focus:
+                await pilot.pause(0.02)
         assert set(checks.selected) == {"quality.ruff", "security.secrets"}
         direct = "org.sarasec.quality/mypy"
         checks.highlighted = editor.keys.index(direct)
         await pilot.press("space")
+        async with asyncio.timeout(5):
+            while direct not in checks.selected:
+                await pilot.pause(0.02)
         checks.highlighted = editor.keys.index("security.secrets")
         await pilot.press("space")
+        async with asyncio.timeout(5):
+            while "security.secrets" in checks.selected:
+                await pilot.pause(0.02)
         assert set(checks.selected) == {"quality.ruff", direct}
         await pilot.press("ctrl+enter")
         async with asyncio.timeout(5):
@@ -1183,8 +1197,15 @@ async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> No
         checks = app.screen
         assert isinstance(checks, ProfileChecksScreen)
         check_list = checks.query_one(SelectionList)
+        async with asyncio.timeout(5):
+            while not check_list.has_focus:
+                await pilot.pause(0.02)
         check_list.highlighted = checks.keys.index("quality.ruff")
-        await pilot.press("space", "ctrl+enter")
+        await pilot.press("space")
+        async with asyncio.timeout(5):
+            while "quality.ruff" not in check_list.selected:
+                await pilot.pause(0.02)
+        await pilot.press("ctrl+enter")
         async with asyncio.timeout(5):
             while modules.draft.manifest().profiles["review"] != ("quality.ruff",):
                 await pilot.pause(0.02)

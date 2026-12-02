@@ -492,7 +492,41 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
     monkeypatch.setattr(store, "add_finding_triage", blocked_write)
     monkeypatch.setenv("SARASEC_TRIAGE_OWNER", " Local Reviewer ")
     async with app.run_test(size=(100, 32)) as pilot:
-        await pilot.press("down", "enter", "h", "enter", "enter", "t")
+        await pilot.press("down", "enter", "h")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, HistoryScreen)
+                and app.screen.run_ids == [run.run_id]
+                and isinstance(app.focused, ListView)
+                and app.focused.id == "history-list"
+                and app.focused.index == 0
+            ),
+            "the stored run to be selected",
+        )
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, ResultsScreen)
+                and isinstance(app.focused, ListView)
+                and app.focused.id == "findings-list"
+                and app.focused.index == 0
+            ),
+            "the stored finding to be selected",
+        )
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, FindingScreen) and app.screen.is_mounted,
+            "the finding detail to mount",
+        )
+        await pilot.press("t")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, TriageScreen) and app.screen.is_mounted,
+            "triage to mount",
+        )
         screen = app.screen
         assert isinstance(screen, TriageScreen)
         save = screen.query_one("#triage-save", Button)
@@ -554,8 +588,16 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
         await until(pilot, lambda: "[Quality Team]" in str(history.render()), "saved decision")
         await until(pilot, lambda: not save.disabled, "triage write to finish")
         assert "assigned" in str(history.render())
-        await pilot.press("escape", "t")
-        assert isinstance(app.screen, TriageScreen)
+        await pilot.press("escape")
+        await until(
+            pilot, lambda: isinstance(app.screen, FindingScreen), "return to finding detail"
+        )
+        await pilot.press("t")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, TriageScreen) and app.screen.is_mounted,
+            "triage to reopen",
+        )
         reopened = app.screen.query_one("#triage-history", Static)
         await until(
             pilot,
