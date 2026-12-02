@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,67 @@ def write(tmp_path: Path, text: str, name: str = "base.json") -> Path:
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def test_comparison_files_prioritize_explicit_renames(tmp_path: Path) -> None:
+    diff = write(
+        tmp_path,
+        "diff --git a/old.py b/moved.py\nsimilarity index 100%\n"
+        "rename from old.py\nrename to moved.py\n",
+        "change.diff",
+    )
+    renames = write(tmp_path, "R100\tother.py\tmoved.py\n", "renames.txt")
+    comparison = load_mod.load_comparison_files(diff, renames)
+    assert comparison.renames == {"moved.py": "other.py"}
+    assert comparison.lines is not None and comparison.lines.renames == {"moved.py": "old.py"}
+
+
+def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(load_mod, "MAX_RENAME_BYTES", 16)
+    names = write(tmp_path, "x" * 17, "renames.txt")
+    with pytest.raises(BaselineError, match="rename list is larger than 16 bytes"):
+        load_mod.load_comparison_files(None, names)
+
+
+@pytest.mark.parametrize(
+    "kind", ["truncated", "colored", "utf16", "undecodable_path", "undecodable_quoted_path"]
+)
+def test_comparison_files_reject_unreliable_patches(tmp_path: Path, kind: str) -> None:
+    diff = tmp_path / "change.diff"
+    header = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n"
+    if kind == "truncated":
+        patch = header.encode()
+    elif kind == "colored":
+        patch = ("\x1b[1m" + header + "-old\n+new\n\x1b[0m").encode()
+    elif kind == "utf16":
+        patch = (header + "-old\n+new\n").encode("utf-16")
+    elif kind == "undecodable_path":
+        patch = header.replace("a.py", "aé.py").encode("latin-1") + b"-old\n+new\n"
+    else:
+        patch = header.replace("a/a.py", '"a/aé.py"').encode("latin-1") + b"-old\n+new\n"
+    diff.write_bytes(patch)
+    with pytest.raises(BaselineError, match="could not be read reliably"):
+        load_mod.load_comparison_files(diff, None)
+
+
+def test_comparison_files_map_a_git_hunk_with_non_utf8_source_bytes(tmp_path: Path) -> None:
+    diff = tmp_path / "change.diff"
+    diff.write_bytes(
+        b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n"
+        b"@@ -1 +1 @@ caf\xe9\n-old caf\xe9\n+new caf\xe8\n"
+    )
+    line_map = load_mod.load_comparison_files(diff, None).lines
+    assert line_map is not None and line_map.base_to_head("a.txt", 1) is None
+    assert line_map.base_to_head("a.txt", 2) == 2
+
+
+def test_a_named_pipe_is_refused_as_comparison_input(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("FIFOs are POSIX only")
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    with pytest.raises(BaselineError, match="regular file"):
+        load_mod.load_comparison_files(path, None)
 
 
 def test_an_exported_report_loads_back_unchanged(tmp_path: Path) -> None:

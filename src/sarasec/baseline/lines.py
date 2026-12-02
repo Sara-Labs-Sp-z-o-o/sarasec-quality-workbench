@@ -15,6 +15,7 @@ from sarasec.findings.normalizer import normalize_path
 
 MAX_DIFF_BYTES = 8 * 1024 * 1024
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_INVALID_HEADER = re.compile(r"[\x00\ud800-\udfff]")
 
 # (old_start, old_count, new_start, new_count)
 Hunk = tuple[int, int, int, int]
@@ -173,6 +174,10 @@ def parse_diff(text: str, *, strict: bool = False) -> LineMap:
         if strict and (old_remaining or new_remaining):
             reliable = False
         old_remaining = new_remaining = 0
+        hunk = _HUNK.match(line)
+        if strict and _INVALID_HEADER.search(line, endpos=hunk.end() if hunk else len(line)):
+            reliable = False
+            continue
         if line.startswith("diff --git "):
             if strict and in_file and not saw_hunk:
                 reliable &= not has_old_path and _complete_non_text_section(metadata, hashes)
@@ -229,10 +234,10 @@ def parse_diff(text: str, *, strict: bool = False) -> LineMap:
                 reliable = False
             elif from_dev_null:
                 added.add(current)
-        elif match := _HUNK.match(line):
+        elif hunk is not None:
             try:
                 old_start, old_count, new_start, new_count = (
-                    int(group) if group is not None else 1 for group in match.groups()
+                    int(group) if group is not None else 1 for group in hunk.groups()
                 )
             except ValueError:
                 reliable = False

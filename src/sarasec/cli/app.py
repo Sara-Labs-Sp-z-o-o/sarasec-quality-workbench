@@ -14,8 +14,14 @@ import typer
 from pydantic import ValidationError
 
 from sarasec import __version__
-from sarasec.baseline import MAX_DIFF_BYTES, MAX_RENAME_BYTES, LineMap, parse_diff, parse_renames
-from sarasec.baseline.load import BaselineError, check_target, load_baseline_file, verified
+from sarasec.baseline.load import (
+    BaselineError,
+    check_target,
+    load_baseline_file,
+    load_comparison_files,
+    load_diff,
+    verified,
+)
 from sarasec.cli.assist import assist_app
 from sarasec.cli.github_feedback import publish_annotations
 from sarasec.cli.plugins import plugins_app
@@ -254,7 +260,7 @@ def run(
     diff: Annotated[
         Path | None,
         typer.Option(
-            help="Output of `git diff -U0 -M BASE HEAD`: tells a moved occurrence from a new one."
+            help="Output of `git diff --no-color -U0 -M BASE HEAD` for changed-line matching."
         ),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON report.")] = False,
@@ -273,10 +279,7 @@ def run(
         base_report, base_source = _load_baseline(store, baseline)
         if base_report is not None:
             check_target(base_report, loaded.manifest.target.id, loaded.manifest.target.repository)
-        rename_map = _load_renames(renames)
-        line_map = _load_diff(diff)
-        if line_map is not None:
-            rename_map = {**line_map.renames, **rename_map}
+        comparison = load_comparison_files(diff, renames)
         plan_ = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
         store.recover_interrupted()
         with ExitStack() as leases:
@@ -300,8 +303,8 @@ def run(
                 loaded.manifest,
                 baseline=base_report,
                 baseline_source=base_source,
-                renames=rename_map,
-                lines=line_map,
+                renames=comparison.renames,
+                lines=comparison.lines,
             )
             store.save_run(record)
     except (PlanError, StoreError, BaselineError) as exc:
@@ -341,31 +344,6 @@ def _load_baseline(store: Store, value: str | None) -> tuple[RunRecord | None, s
     return verified(stored), f"run {value}"
 
 
-def _load_diff(path: Path | None, *, strict: bool = False) -> LineMap | None:
-    if path is None:
-        return None
-    try:
-        with path.open("rb") as source:
-            data = source.read(MAX_DIFF_BYTES + 1)
-        if len(data) > MAX_DIFF_BYTES:
-            raise BaselineError(f"diff is larger than {MAX_DIFF_BYTES} bytes")
-        line_map = parse_diff(
-            data.decode("utf-8", errors="strict" if strict else "replace"), strict=strict
-        )
-    except UnicodeDecodeError as exc:
-        raise BaselineError("diff is not UTF-8") from exc
-    except OSError as exc:
-        raise BaselineError(f"cannot read diff: {exc.strerror}: {path}") from exc
-    if not line_map.reliable:
-        if strict:
-            raise BaselineError("diff is invalid; regenerate it with git diff --no-color -U0 -M")
-        raise BaselineError(
-            f"diff {path} could not be read reliably (a path git quoted or one outside the "
-            "repository); regenerate it with `git diff -U0 -M BASE HEAD`"
-        )
-    return line_map
-
-
 @coverage_app.command("scope")
 def coverage_scope(
     diff: Annotated[Path, typer.Option("--diff", help="Complete zero-context Git diff.")],
@@ -375,7 +353,7 @@ def coverage_scope(
     if head is not None and not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", head):
         raise _fail("--head must be a full lowercase Git commit ID")
     try:
-        lines = _load_diff(diff, strict=True)
+        lines = load_diff(diff)
     except BaselineError as exc:
         raise _fail(safe_text(str(exc))) from exc
     assert lines is not None
@@ -388,17 +366,6 @@ def coverage_scope(
     if head is not None:
         scope["revision"] = head
     typer.echo(json.dumps(scope, sort_keys=True))
-
-
-def _load_renames(path: Path | None) -> dict[str, str]:
-    if path is None:
-        return {}
-    try:
-        if path.stat().st_size > MAX_RENAME_BYTES:
-            raise BaselineError(f"rename list is larger than {MAX_RENAME_BYTES} bytes")
-        return parse_renames(path.read_text(encoding="utf-8", errors="replace"))
-    except OSError as exc:
-        raise BaselineError(f"cannot read rename list: {exc.strerror}: {path}") from exc
 
 
 def _print_run(record: RunRecord) -> None:

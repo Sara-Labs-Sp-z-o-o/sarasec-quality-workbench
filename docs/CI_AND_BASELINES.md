@@ -36,12 +36,12 @@ A proven violation wins over incompleteness: when both exist the run is `policy_
 sarasec run --manifest base/sarasec.yaml --repo base --head "$BASE_SHA" --json > base-report.json
 sarasec run --manifest base/sarasec.yaml --repo head \
   --baseline base-report.json --base "$BASE_SHA" --head "$HEAD_SHA" \
-  --diff changes.diff          # git diff -U0 -M BASE HEAD
+  --diff changes.diff          # git diff --no-color -U0 -M BASE HEAD
 ```
 
 `--baseline` takes an exported JSON report or the id of a stored run. A baseline is accepted only if all of this holds:
 
-The TUI run screen can select a verified stored run for the current target and enter its recorded head revision as the base. It displays the policy verdict and baseline state with the stored results. Exported baseline files, line diffs and rename maps remain CLI inputs; use the CLI workflow above for those cases.
+The TUI run screen can select a verified stored run for the current target and enter its recorded head revision as the base. It displays the policy verdict and baseline state with the stored results. Expand **Comparison files** in run setup to attach a Git diff and optional rename list for the selected base and head. These inputs match the CLI flags `--diff` and `--renames`. The CLI also accepts exported baseline files.
 
 | Check | Failure |
 |---|---|
@@ -65,7 +65,7 @@ The normalizer merges findings with the same engine, rule, path and message into
 | Supplied | Rule |
 |---|---|
 | any | more occurrences than the baseline: `regressed` ("occurrences rose from 1 to 2") |
-| `--diff` from `git diff -U0 -M BASE HEAD` | every head occurrence must sit on an **unchanged** baseline line, mapped through the diff. An occurrence on an edited line, or one that replaced another, is `regressed`, even when the count is equal. |
+| `--diff` from `git diff --no-color -U0 -M BASE HEAD` | every head occurrence must sit on an **unchanged** baseline line, mapped through the diff. An occurrence on an edited line, or one that replaced another, is `regressed`, even when the count is equal. |
 | no diff, one occurrence | allowed to move: it is the same finding at another line |
 | no diff, several occurrences | they must have shifted together by one offset; anything else is `regressed`, because a replacement cannot be ruled out |
 | a diff that cannot be read (a malformed path, or one outside the repository) | the run is rejected with exit `3`; a library caller gets every occurrence as `regressed`. A partly unreadable diff is no evidence about any file |
