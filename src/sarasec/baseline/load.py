@@ -29,8 +29,8 @@ class BaselineError(Exception):
 
 def _read_comparison_file(path: Path, label: str, limit: int) -> bytes:
     try:
-        if not path.is_file():
-            raise BaselineError(f"{label} must be a readable regular file: {path}")
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise BaselineError(f"{label} must be a regular file: {path}")
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         with os.fdopen(os.open(path, flags), "rb") as source:
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
@@ -43,22 +43,18 @@ def _read_comparison_file(path: Path, label: str, limit: int) -> bytes:
     return data
 
 
-def load_diff(path: Path | None, *, strict: bool = False) -> LineMap | None:
+def load_diff(path: Path | None) -> LineMap | None:
     if path is None:
         return None
     try:
         data = _read_comparison_file(path, "diff", MAX_DIFF_BYTES)
-        line_map = parse_diff(
-            data.decode("utf-8", errors="strict" if strict else "replace"), strict=strict
-        )
+        line_map = parse_diff(data.decode("utf-8"), strict=True)
     except UnicodeDecodeError as exc:
         raise BaselineError("diff is not UTF-8") from exc
     if not line_map.reliable:
-        if strict:
-            raise BaselineError("diff is invalid; regenerate it with git diff --no-color -U0 -M")
         raise BaselineError(
-            f"diff {path} could not be read reliably (a path git quoted or one outside the "
-            "repository); regenerate it with `git diff -U0 -M BASE HEAD`"
+            "diff is invalid or could not be read reliably. "
+            "Regenerate it with git diff --no-color -U0 -M BASE HEAD"
         )
     return line_map
 

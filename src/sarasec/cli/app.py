@@ -259,7 +259,7 @@ def run(
     diff: Annotated[
         Path | None,
         typer.Option(
-            help="Output of `git diff -U0 -M BASE HEAD`: tells a moved occurrence from a new one."
+            help="Output of `git diff --no-color -U0 -M BASE HEAD` for changed-line matching."
         ),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON report.")] = False,
@@ -349,7 +349,7 @@ def coverage_scope(
 ) -> None:
     """Write changed head-line ranges as a versioned JSON artifact."""
     try:
-        lines = load_diff(diff, strict=True)
+        lines = load_diff(diff)
     except BaselineError as exc:
         raise _fail(safe_text(str(exc))) from exc
     assert lines is not None

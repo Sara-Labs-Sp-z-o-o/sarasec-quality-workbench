@@ -442,7 +442,7 @@ class RunScreen(Screen[None]):
                     yield Input(placeholder="Reading current checkout…", id="run-head")
                     yield Static("", id="run-head-info", markup=False)
                 with Collapsible(title="Comparison files (optional)", id="run-comparison"):
-                    yield Label("Diff from git diff -U0 -M BASE HEAD")
+                    yield Label("Diff from git diff --no-color -U0 -M BASE HEAD")
                     yield Input(placeholder="Path to a diff file", id="run-diff")
                     yield Label("Rename list from git diff --name-status -M BASE HEAD")
                     yield Input(placeholder="Path to a rename list", id="run-renames")
@@ -602,17 +602,21 @@ class RunScreen(Screen[None]):
             info += "This run has no recorded revision and cannot be used as a baseline."
         self.query_one("#run-baseline-info", Static).update(info + self.baseline_warning)
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
+    def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "run-start":
-            await self.action_start_run()
+            self.action_start_run()
 
-    async def action_start_run(self) -> None:
+    def action_start_run(self) -> None:
         if not self.ready or self.running or self.preparing or self.finished:
             return
         self.preparing = True
         self.refresh_bindings()
         self._set_setup_disabled(True)
         self.query_one("#run-status", Static).update("Preparing checkout and baseline details…")
+        self._prepare_run()
+
+    @work(group="run-prepare")
+    async def _prepare_run(self) -> None:
         try:
             repo_value = self.query_one("#run-repo", Input).value.strip()
             if not repo_value:
@@ -656,6 +660,8 @@ class RunScreen(Screen[None]):
                 Path(diff_value).expanduser() if diff_value else None,
                 Path(renames_value).expanduser() if renames_value else None,
             )
+            if not self.is_attached or self.app.screen is not self:
+                return
             scope = service_health_scope(self.plan, self.manifest, self.registry)
         except (OSError, RuntimeError, ValueError, StoreError, BaselineError, sqlite3.Error) as exc:
             self.preparing = False
@@ -1047,9 +1053,8 @@ class RunScreen(Screen[None]):
         if self.showing_activity:
             self.action_toggle_activity()
         elif self.preparing:
-            self.query_one("#run-status", Static).update(
-                "Preparing run settings; please wait a moment."
-            )
+            self.workers.cancel_group(self, "run-prepare")
+            self.app.pop_screen()
         elif self.running:
             self.query_one("#run-status", Static).update(
                 "Run is active. Press Ctrl+X to cancel, then wait for cleanup."

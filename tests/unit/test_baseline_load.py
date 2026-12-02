@@ -38,6 +38,21 @@ def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         load_mod.load_comparison_files(None, names)
 
 
+@pytest.mark.parametrize("kind", ["truncated", "colored", "utf16"])
+def test_comparison_files_reject_unreliable_patches(tmp_path: Path, kind: str) -> None:
+    diff = tmp_path / "change.diff"
+    header = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n"
+    if kind == "truncated":
+        patch = header.encode()
+    elif kind == "colored":
+        patch = ("\x1b[1m" + header + "-old\n+new\n\x1b[0m").encode()
+    else:
+        patch = (header + "-old\n+new\n").encode("utf-16")
+    diff.write_bytes(patch)
+    with pytest.raises(BaselineError, match="could not be read reliably|is not UTF-8"):
+        load_mod.load_comparison_files(diff, None)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX named pipes")
 def test_a_named_pipe_is_refused_as_comparison_input(tmp_path: Path) -> None:
     path = tmp_path / "pipe"

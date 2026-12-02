@@ -357,7 +357,7 @@ checks: {quality: {ruff: {mode: gate}}}
         await pilot.press("ctrl+enter")
         run_status = screen.query_one("#run-status", Static)
         await _until(pilot, lambda: "Cannot start" in str(run_status.render()), "diff validation")
-        assert "diff must be a readable regular file" in str(run_status.render())
+        assert "cannot read diff" in str(run_status.render())
         assert len(store.list_runs()) == 1
 
         diff_input.value = str(diff)
@@ -389,6 +389,40 @@ checks: {quality: {ruff: {mode: gate}}}
     )
     assert result.exit_code == 1, result.output
     assert json.loads(result.output)["verdict"] == verdict.model_dump(mode="json")
+
+
+async def test_escape_can_close_setup_while_a_comparison_file_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_load(diff: Path | None, renames: Path | None) -> ComparisonFiles:
+        started.set()
+        assert release.wait(10)
+        return ComparisonFiles(None, {})
+
+    monkeypatch.setattr("sarasec.tui.run.load_comparison_files", blocked_load)
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test() as pilot:
+        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store, checkout=tmp_path)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: screen.ready, "run setup")
+        await pilot.press("ctrl+enter")
+        try:
+            await _until(pilot, started.is_set, "comparison file load")
+            await pilot.press("escape")
+            assert app.screen is not screen
+        finally:
+            release.set()
+        await pilot.pause()
+        assert not screen.running and not store.list_runs()
 
 
 async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path: Path) -> None:
