@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "sarasec-quality-workbench"
 version = "0.1.0.dev0"
 description = "Deterministic quality and security verification for AI-assisted software development."
-license = "PolyForm-Noncommercial-1.0.0"
+license = "MIT"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
