@@ -247,7 +247,7 @@ Implement PRs in small, tested increments; E-FPR01/E-FPR02 should become usable 
 - [x] AI and PostHog results show the advisory label, source evidence and the module's recorded data scope. Offline previews show the destination, model advice approval requirements and PostHog request bounds. [Advisory results tests](../../tests/test_tui_findings.py) and [request preview tests](../../tests/test_tui_plugins.py)
 - [ ] Scanner output, filenames, PR messages and model text cannot execute terminal escape sequences or escape into a subprocess command.
 - [ ] Async run progress, cancellation, partial failure, invalid config and storage errors have test coverage.
-- [x] A keyboard-only fixture workflow selects a target, saves a check mode, previews the plan, runs the check, inspects a failing synthetic test and exports the run’s agent brief. Audit findings leave the brief’s fix list empty. [Keyboard walkthrough](../../tests/test_tui.py) and [blocking brief tests](../../tests/unit/test_cli_policy.py)
+- [x] A keyboard-only fixture workflow selects a target, saves a check mode, previews the plan, runs the check, uses a stored baseline to inspect a new failure reported in synthetic JUnit and exports the run’s agent brief. Audit findings leave the brief’s fix list empty. [Keyboard walkthrough](../../tests/test_tui.py) and [blocking brief tests](../../tests/unit/test_export.py)
 
 ## 13. Source and contract references
 

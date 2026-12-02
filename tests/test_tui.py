@@ -548,6 +548,7 @@ async def test_keyboard_quick_start_inspects_a_real_finding_and_exports_a_brief(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sarasec.findings.export import ExportFormat, export
+    from sarasec.findings.models import BaselineRelation, RunRecord
     from sarasec.tui.export import DEFAULT_FILENAMES, ExportScreen
     from sarasec.tui.findings import FindingScreen, ResultsScreen
     from sarasec.tui.modules import ModulesScreen
@@ -574,21 +575,65 @@ plugin_checks:
         encoding="utf-8",
     )
     report = repo / "junit.xml"
-    report.write_text(
-        '<testsuite><testcase classname="demo" name="test_sum"><failure/></testcase></testsuite>',
-        encoding="utf-8",
-    )
-    before = {path.name: path.read_bytes() for path in repo.iterdir()}
+    junit = '<testsuite><testcase classname="demo" name="test_sum">{}</testcase></testsuite>'
+    report.write_text(junit.format(""), encoding="utf-8")
     monkeypatch.chdir(repo)
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=CI test", "-c", "user.email=ci@example.test", *args],
+            cwd=repo,
+            encoding="utf-8",
+        )
+
+    def commit(message: str) -> str:
+        git("add", ".")
+        git("-c", "commit.gpgsign=false", "commit", "-qm", message)
+        return git("rev-parse", "HEAD").strip()
+
+    git("init", "-q")
+    base_sha = commit("passing test artifact")
     runner = CliRunner()
     for args in (["plugins", "bundle", "add"], ["targets", "add", str(manifest)]):
         result = runner.invoke(cli_app, args)
         assert result.exit_code == 0, result.output
+    baseline_manifest = tmp_path / "baseline.yaml"
+    baseline_manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace('mode: "off"', "mode: audit"),
+        encoding="utf-8",
+    )
+    base_result = runner.invoke(
+        cli_app,
+        [
+            "run",
+            "--manifest",
+            str(baseline_manifest),
+            "--repo",
+            str(repo),
+            "--head",
+            base_sha,
+            "--json",
+        ],
+    )
+    assert base_result.exit_code == 0, base_result.output
+    baseline = RunRecord.model_validate_json(base_result.stdout)
+    assert not baseline.findings
+    report.write_text(junit.format("<failure/>"), encoding="utf-8")
+    head_sha = commit("failing test artifact")
+    before = {path.name: path.read_bytes() for path in repo.iterdir() if path.is_file()}
+
     store = Store()
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 14)) as pilot:
-        await pilot.press("down", "enter", "m", "slash", *"quality.tests", "tab", "space")
-        assert isinstance(app.screen, ModulesScreen)
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(5):
+            while app.selected_target is None:
+                await pilot.pause(0.02)
+        await pilot.press("m")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen, ModulesScreen) or not app.screen.is_mounted:
+                await pilot.pause(0.02)
+        await pilot.press("slash", *"quality.tests", "tab", "space")
         assert app.screen.draft.mode("quality.tests")[0] == "audit"
         await pilot.press("ctrl+s")
         async with asyncio.timeout(10):
@@ -601,13 +646,29 @@ plugin_checks:
         assert [(entry.key, entry.mode) for entry in preview.entries] == [
             ("quality.tests", "audit")
         ]
-        assert not store.list_runs()
+        assert [row[0] for row in store.list_runs()] == [baseline.run_id]
         await pilot.press("r")
         assert isinstance(app.screen, RunScreen)
         run = app.screen
         async with asyncio.timeout(10):
-            while not run.ready:
+            while not run.ready or not run.query_one("#run-repo", Input).has_focus:
                 await pilot.pause(0.03)
+        choices = run.query_one("#run-baseline", Select)
+        await pilot.press("down")
+        async with asyncio.timeout(5):
+            while not choices.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not choices.expanded:
+                await pilot.pause(0.02)
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(5):
+            while (
+                choices.value != baseline.run_id
+                or run.query_one("#run-base", Input).value != base_sha
+            ):
+                await pilot.pause(0.02)
         await pilot.press("ctrl+enter")
         async with asyncio.timeout(30):
             while not run.finished:
@@ -615,18 +676,24 @@ plugin_checks:
         record = run.record
         assert record is not None, str(run.query_one("#run-status", Static).render())
         assert record.plan_digest == preview.digest
+        assert record.head_sha == head_sha and record.base_sha == base_sha
         assert record.status.value == "passed", record
+        assert record.verdict and record.verdict.baseline.state == "used"
         assert store.get_run(record.run_id) == record
 
         await pilot.press("f")
         assert isinstance(app.screen, ResultsScreen)
         results = app.screen
+        findings = results.query_one("#findings-list", ListView)
         async with asyncio.timeout(10):
-            while not results.findings:
+            while not results.findings or not findings.has_focus or findings.index != 0:
                 await pilot.pause(0.03)
-        await pilot.press("down", "enter")
+        await pilot.press("enter")
         assert isinstance(app.screen, FindingScreen)
-        assert app.screen.finding.rule_id == "test.failed"
+        finding = app.screen.finding
+        assert finding.rule_id == "test.failed"
+        assert finding.path == "junit.xml" and finding.symbol == "demo::test_sum"
+        assert finding.baseline_relation is BaselineRelation.NEW
         await pilot.press("e")
         assert isinstance(app.screen, ExportScreen)
         form = app.screen
@@ -658,7 +725,7 @@ plugin_checks:
         assert brief["verdict"] == {"status": "passed", "exit_code": 0}
         assert not brief["fix"]  # The observed audit finding does not block policy.
         assert exported == export(record, ExportFormat.AGENT_JSON)
-    assert {path.name: path.read_bytes() for path in repo.iterdir()} == before
+    assert {path.name: path.read_bytes() for path in repo.iterdir() if path.is_file()} == before
 
 
 async def test_modules_recovers_an_incompatible_saved_revision(
