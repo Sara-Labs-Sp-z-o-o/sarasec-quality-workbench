@@ -222,22 +222,31 @@ def evaluate(
         included = not use_checks or module.mode != Mode.ADVISORY.value
         if module.status in _INCOMPLETE and (included or checkout_failure):
             incomplete.append(f"{module.key}: {module.status.value} ({reason})")
-        if module.mode != Mode.GATE.value or module.status is not ModuleStatus.FINDINGS:
+        if module.mode != Mode.GATE.value or module.status not in {
+            ModuleStatus.PASSED,
+            ModuleStatus.FINDINGS,
+        }:
             continue
-        b, w, r, why = _evaluate_gate(
-            module,
-            manifest,
-            active,
-            uses,
-            exceeded,
-            uncompared,
-            comparison.regressions,
-            comparison.replaced,
-        )
-        blocking += b
-        waived += w
-        review += r
-        incomplete += why
+        gate_incomplete: list[str] = []
+        if module.status is ModuleStatus.FINDINGS:
+            b, w, r, gate_incomplete = _evaluate_gate(
+                module,
+                manifest,
+                active,
+                uses,
+                exceeded,
+                uncompared,
+                comparison.regressions,
+                comparison.replaced,
+            )
+            blocking += b
+            waived += w
+            review += r
+        if not gate_incomplete and baseline is not None and module.key in uncompared:
+            gate_incomplete.append(
+                f"{module.key}: cannot compare with baseline ({uncompared[module.key]})"
+            )
+        incomplete += gate_incomplete
 
     evidence = (m for m in required_results if not pull_request or m.mode in check_modes)
     if not any(m.status in {ModuleStatus.PASSED, ModuleStatus.FINDINGS} for m in evidence):

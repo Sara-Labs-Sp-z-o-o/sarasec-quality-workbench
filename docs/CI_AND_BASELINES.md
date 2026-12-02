@@ -24,7 +24,7 @@ flowchart LR
 |---|---|---|
 | `0` | `passed` | Required results are complete and no gate finding blocks. Audit findings are still listed. |
 | `1` | `policy_failed` | At least one finding blocks under the policy. |
-| `2` | `incomplete` | A check errored, was unavailable or analyzed nothing, or a gate finding could not be compared with a baseline. A required CI gate must not treat `2` as success. |
+| `2` | `incomplete` | A check errored, was unavailable or analyzed nothing, or a gate lacks comparable baseline evidence when required. A required CI gate must treat `2` as failure. |
 | `3` | | Invalid configuration or setup, including a corrupt, edited or foreign baseline. |
 | `130` | `cancelled` | The run was cancelled. |
 
@@ -48,13 +48,13 @@ The TUI run screen can select a verified stored run for the current target and e
 | The file is a run report whose content matches its own report digest | exit `3` (corrupt or edited) |
 | Its integrity seal (v1) is present and matches: target, repository, revisions, context, profile, plan and manifest digests | exit `3` (identity edited, or a report from before sealing, which must be regenerated) |
 | It is for the same target and repository | exit `3` |
-| It records the revision it scanned, and that revision equals `--base` | the baseline is *unusable*: nothing is classified, gate findings make the run `incomplete` |
+| It records the revision it scanned, and that revision equals `--base` | the baseline is *unusable*. The run is `incomplete` when a gate requires comparison. |
 
 The digest check detects corruption and careless edits. It does not authenticate who produced the report: keep the baseline artifact in a place the pull request cannot write, and produce it on the protected base revision.
 
 ### What can be compared
 
-Each module is compared on its own. Its base result must have completed with analyzed units and match the head on engine, engine version, plugin package digest and version, plugin configuration digest and coverage unit. If any of these differ, or the base module errored, was incomplete or is missing, the module's findings stay `unclassified` and the reason is listed. This is deliberate: a tool upgrade or a configuration change must not turn existing debt into new violations, and must not hide a regression behind a clean-looking diff. After a planned upgrade, produce a fresh baseline.
+Each module is compared on its own. Its base result must have completed with analyzed units and match the head on engine, engine version, plugin package digest and version, plugin configuration digest and coverage unit. If the supplied baseline is incompatible, the module's findings stay `unclassified` and the reason is listed. An incompatible gate check makes the run `incomplete` even when the head has no findings. A clean gate check can bootstrap a baseline when none is supplied. After a planned upgrade, produce a fresh baseline.
 
 ### Matching
 
