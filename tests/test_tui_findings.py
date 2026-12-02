@@ -370,7 +370,7 @@ async def test_advisory_findings_have_a_separate_results_view(tmp_path: Path) ->
         await pilot.press("slash")
         search = advisories.query_one("#findings-search", Input)
         await until(pilot, lambda: search.has_focus, "advisory search focus")
-        search.value = "module:signals.posthog runtime"
+        search.value = "module:signals.posthog rule:RUNTIME"
         await pilot.press("enter")
         listing = advisories.query_one("#findings-list", ListView)
         await until(

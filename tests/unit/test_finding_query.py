@@ -45,6 +45,8 @@ def test_rule_engine_category_and_quoted_path_filters() -> None:
         r'category:Security rule:RULE-001 path:"src/with spaces/\"entry\".py"'
     )
     assert query.matches("security.sast", item, str)
+    assert not query.matches("security.sast", item.model_copy(update={"path": "other.py"}), str)
+    assert FindingQuery.parse("security.sast RULE-001").matches("security.sast", item, str)
     assert FindingQuery.parse("engine:checker src/").matches("security.sast", item, str)
     assert not FindingQuery.parse("rule:RULE-002").matches("security.sast", item, str)
 

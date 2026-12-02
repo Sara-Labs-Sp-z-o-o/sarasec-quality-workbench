@@ -66,7 +66,6 @@ class FindingQuery:
             clean(value).casefold()
             for value in (
                 module,
-                finding.category,
                 finding.rule_id,
                 finding.path,
                 finding.message,
