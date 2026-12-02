@@ -444,7 +444,8 @@ class TestLineDiff:
         assert invoke(manifest, repo, *self.args(base)).exit_code == 0
         touched = export(
             tmp_path,
-            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n",
+            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n"
+            "@@ -1 +1 @@\n-old\n+new\n",
             "changes.diff",
         )
         result = invoke(manifest, repo, *self.args(base, "--diff", str(touched)))
@@ -458,7 +459,8 @@ class TestLineDiff:
         scan.line = 4
         shifted = export(
             tmp_path,
-            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -0,0 +1,3 @@\n",
+            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n"
+            "@@ -0,0 +1,3 @@\n+a\n+b\n+c\n",
             "changes.diff",
         )
         assert invoke(manifest, repo, *self.args(base, "--diff", str(shifted))).exit_code == 0
@@ -482,8 +484,9 @@ class TestLineDiff:
         scan.line = 40
         text = (
             'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n'
-            '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -1 +1 @@\n'
-            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n"
+            '--- "a/caf\\303\\251.py"\n+++ "b/caf\\303\\251.py"\n@@ -1 +1 @@\n-old\n+new\n'
+            "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n"
+            "@@ -1 +1 @@\n-old\n+new\n"
         )
         diff = export(tmp_path, text, "changes.diff")
         result = invoke(manifest, repo, *self.args(base, "--diff", str(diff)))

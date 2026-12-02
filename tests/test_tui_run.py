@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from tui_render_support import render_text
 
-from sarasec.baseline.load import BaselineError
+from sarasec.baseline.load import BaselineError, ComparisonFiles
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Context, Plan, build_plan
@@ -254,6 +254,184 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
         assert isinstance(app.screen, ResultsScreen)
         await pilot.press("escape", "escape")
         assert isinstance(app.screen, PlanScreen)
+
+
+async def test_tui_and_cli_apply_the_same_baseline_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from textual.widgets import Collapsible, Input, Select, Static
+    from typer.testing import CliRunner
+
+    from sarasec.cli.app import app as cli_app
+    from sarasec.core.adapter import AdapterContext, AdapterResult
+    from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity, Span
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    class Scanner:
+        key = "quality.ruff"
+        capability_version = "1"
+        advisory = False
+
+        def run(self, ctx: AdapterContext) -> AdapterResult:
+            return AdapterResult(
+                findings=(
+                    RawFinding(
+                        rule_id="E501",
+                        category="lint",
+                        severity=Severity.HIGH,
+                        confidence=Confidence.HIGH,
+                        path="tracked.txt",
+                        span=Span(line_start=1),
+                        message="synthetic finding",
+                        context="synthetic finding",
+                    ),
+                ),
+                coverage=Coverage(analyzed=1),
+                tool_version="1",
+            )
+
+    def adapters() -> dict[str, Scanner]:
+        return {Scanner.key: Scanner()}
+
+    monkeypatch.setattr("sarasec.tui.run.default_adapters", adapters)
+    monkeypatch.setattr("sarasec.cli.app.default_adapters", adapters)
+    repo, base_sha = _git_checkout(tmp_path)
+    path = tmp_path / "manifest.yaml"
+    path.write_text(
+        """\
+schema_version: 1
+target: {id: demo, repository: example-org/demo, languages: [python]}
+profiles: {standard: [quality.ruff]}
+checks: {quality: {ruff: {mode: gate}}}
+""",
+        encoding="utf-8",
+    )
+    loaded = load_manifest(path)
+    registry = PluginRegistry()
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL, registry)
+    store = Store(tmp_path / "state")
+    monkeypatch.setenv("SARASEC_HOME", str(store.home))
+    baseline = run_local_plan(
+        plan, loaded.manifest, registry, store, repo, threading.Event(), head_sha=base_sha
+    )
+    (repo / "tracked.txt").write_text("replacement\n", encoding="utf-8")
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qam",
+            "change",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    diff = tmp_path / "change.diff"
+    diff.write_bytes(
+        subprocess.check_output(
+            ["git", "diff", "--no-color", "-U0", "-M", base_sha, head], cwd=repo
+        )
+    )
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 14)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, registry, store, checkout=repo)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: screen.ready, "run setup")
+        screen.query_one("#run-baseline", Select).value = baseline.run_id
+        base_input = screen.query_one("#run-base", Input)
+        await _until(pilot, lambda: base_input.value == base_sha, "selected baseline revision")
+        comparison_files = screen.query_one("#run-comparison", Collapsible)
+        screen.query_one("#run-head", Input).focus()
+        await pilot.press("tab", "enter", "tab")
+        diff_input = screen.query_one("#run-diff", Input)
+        assert not comparison_files.collapsed and diff_input.has_focus
+        diff_input.value = str(tmp_path / "absent.diff")
+        await pilot.press("ctrl+enter")
+        run_status = screen.query_one("#run-status", Static)
+        await _until(pilot, lambda: "Cannot start" in str(run_status.render()), "diff validation")
+        assert "cannot read diff" in str(run_status.render())
+        assert len(store.list_runs()) == 1
+
+        diff_input.value = str(diff)
+        await pilot.press("ctrl+enter")
+        await _until(pilot, lambda: screen.finished, "comparison run")
+        assert screen.record is not None, str(run_status.render())
+        assert screen.record.status is RunStatus.POLICY_FAILED
+        verdict = screen.record.verdict
+        assert verdict is not None and verdict.blocking[0].occurrences_replaced
+
+    result = CliRunner().invoke(
+        cli_app,
+        [
+            "run",
+            "--manifest",
+            str(path),
+            "--repo",
+            str(repo),
+            "--head",
+            head,
+            "--base",
+            base_sha,
+            "--baseline",
+            baseline.run_id,
+            "--diff",
+            str(diff),
+            "--json",
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output)["verdict"] == verdict.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("open_help", [False, True])
+async def test_leaving_run_setup_during_comparison_load_is_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_help: bool
+) -> None:
+    from sarasec.tui.app import HelpScreen, WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_load(diff: Path | None, renames: Path | None) -> ComparisonFiles:
+        started.set()
+        assert release.wait(10)
+        return ComparisonFiles(None, {})
+
+    monkeypatch.setattr("sarasec.tui.run.load_comparison_files", blocked_load)
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test() as pilot:
+        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store, checkout=tmp_path)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: screen.ready, "run setup")
+        await pilot.press("ctrl+enter")
+        try:
+            await _until(pilot, started.is_set, "comparison file load")
+            if open_help:
+                await pilot.press("question_mark")
+                assert isinstance(app.screen, HelpScreen)
+            else:
+                await pilot.press("escape")
+                assert app.screen is not screen
+        finally:
+            release.set()
+        if open_help:
+            await _until(pilot, lambda: not screen.preparing, "reset covered setup")
+            await pilot.press("escape")
+            assert app.screen is screen and not screen.query_one("#run-start").disabled
+        await pilot.pause()
+        assert not screen.running and not store.list_runs()
 
 
 async def test_run_screen_selects_and_validates_target_scoped_baseline(tmp_path: Path) -> None:
@@ -723,6 +901,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         baseline_source: str | None = None,
         head_sha: str | None = None,
         base_sha: str | None = None,
+        comparison: ComparisonFiles | None = None,
         confirmed_health_plan: str | None = None,
         on_module: ModuleProgress | None = None,
     ) -> RunRecord:
@@ -741,6 +920,7 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
             baseline_source=baseline_source,
             head_sha=head_sha,
             base_sha=base_sha,
+            comparison=comparison,
             confirmed_health_plan=confirmed_health_plan,
             on_module=on_module,
         )
@@ -1054,24 +1234,46 @@ async def test_service_health_requires_a_destination_confirmation(
         await _until(pilot, lambda: screen.ready, "service health run setup")
         screen.query_one("#run-repo", Input).value = str(tmp_path)
         await pilot.press("ctrl+enter")
+        await _until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, HealthConfirmationScreen)
+                and bool(app.screen.query("#health-details"))
+            ),
+            "destination confirmation",
+        )
         confirmation = app.screen
         assert isinstance(confirmation, HealthConfirmationScreen)
         details = confirmation.query_one("#health-details", VerticalScroll)
+        await _until(
+            pilot,
+            lambda: confirmation.focused is details and details.max_scroll_y > 0,
+            "confirmation focus and layout",
+        )
         assert confirmation.focused is details and details.scroll_y == 0
         assert details.max_scroll_y > 0
         displayed = str(confirmation.query_one("#health-scope", Static).render())
         assert displayed.startswith(f"GET http://{host}:8080/health")
         assert "isolated_test" in displayed and "1 requests" in displayed
         await pilot.press("pagedown")
-        await pilot.pause(0.25)
-        assert details.scroll_y > 0
+        await _until(pilot, lambda: details.scroll_y > 0, "confirmation scrolling")
         assert not approved
         await pilot.press("escape")
-        assert app.screen_stack[-1] is screen and not approved
+        await _until(
+            pilot, lambda: not screen.preparing and app.screen is screen, "dismissed confirmation"
+        )
+        assert not approved
         await pilot.press("ctrl+enter")
-        assert isinstance(app.screen, HealthConfirmationScreen)
+        await _until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, HealthConfirmationScreen)
+                and bool(app.screen.query("#confirm-health"))
+            ),
+            "reopened destination confirmation",
+        )
         await pilot.click("#confirm-health")
-        assert approved == [plan.digest]
+        await _until(pilot, lambda: approved == [plan.digest], "confirmed plan launch")
 
 
 async def test_run_screen_shows_runner_failure_without_claiming_success(

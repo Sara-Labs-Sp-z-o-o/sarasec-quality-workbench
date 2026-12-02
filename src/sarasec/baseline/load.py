@@ -8,10 +8,15 @@ and gate findings make the run incomplete rather than guessing.
 
 from __future__ import annotations
 
+import os
+import stat
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from sarasec.baseline.lines import MAX_DIFF_BYTES, LineMap, parse_diff
+from sarasec.baseline.renames import MAX_RENAME_BYTES, parse_renames
 from sarasec.core.runner import SEAL_VERSION, compute_seal, recompute_report_digest
 from sarasec.findings.models import RunRecord
 
@@ -20,6 +25,55 @@ MAX_BASELINE_BYTES = 64 * 1024 * 1024
 
 class BaselineError(Exception):
     pass
+
+
+def _read_comparison_file(path: Path, label: str, limit: int) -> bytes:
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise BaselineError(f"{label} must be a regular file: {path}")
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise BaselineError(f"{label} must be a regular file: {path}")
+            data = source.read(limit + 1)
+    except OSError as exc:
+        raise BaselineError(f"cannot read {label}: {exc.strerror}: {path}") from exc
+    if len(data) > limit:
+        raise BaselineError(f"{label} is larger than {limit} bytes")
+    return data
+
+
+def load_diff(path: Path | None) -> LineMap | None:
+    if path is None:
+        return None
+    data = _read_comparison_file(path, "diff", MAX_DIFF_BYTES)
+    line_map = parse_diff(data.decode("utf-8", errors="surrogateescape"), strict=True)
+    if not line_map.reliable:
+        raise BaselineError(
+            "diff is invalid or could not be read reliably. "
+            "Regenerate it with git diff --no-color -U0 -M BASE HEAD"
+        )
+    return line_map
+
+
+def load_renames(path: Path | None) -> dict[str, str]:
+    if path is None:
+        return {}
+    data = _read_comparison_file(path, "rename list", MAX_RENAME_BYTES)
+    return parse_renames(data.decode("utf-8", errors="replace"))
+
+
+@dataclass(frozen=True)
+class ComparisonFiles:
+    lines: LineMap | None
+    renames: dict[str, str]
+
+
+def load_comparison_files(diff: Path | None, renames: Path | None) -> ComparisonFiles:
+    """Use explicit rename entries where both comparison inputs name a file."""
+    lines = load_diff(diff)
+    names = load_renames(renames)
+    return ComparisonFiles(lines, {**lines.renames, **names} if lines is not None else names)
 
 
 def load_baseline_file(path: Path) -> RunRecord:

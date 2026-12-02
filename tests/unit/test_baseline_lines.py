@@ -52,14 +52,14 @@ def test_header_like_deleted_line_does_not_make_the_map_unreliable() -> None:
 
 
 def test_cli_preserves_a_bare_carriage_return_inside_diff_content(tmp_path: Path) -> None:
-    from sarasec.cli.app import _load_diff
+    from sarasec.baseline.load import load_diff
 
     text = file_diff(
         "src/a.py", "@@ -5 +5 @@", "-old\rbreak", "+++ b/decoy.py", "@@ -9 +9 @@", "-old", "+new"
     )
     path = tmp_path / "source.diff"
     path.write_bytes(text.encode())
-    lines = _load_diff(path)
+    lines = load_diff(path)
     assert lines is not None
     assert lines.base_to_head("src/a.py", 9) is None
     assert lines.base_to_head("decoy.py", 9) == 9

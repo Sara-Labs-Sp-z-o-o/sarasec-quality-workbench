@@ -22,10 +22,17 @@ from textual.containers import Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Header, Input, Label, OptionList, Select, Static
+from textual.widgets import Button, Collapsible, Header, Input, Label, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
-from sarasec.baseline.load import BaselineError, check_target, checkout_unusable_reason, verified
+from sarasec.baseline.load import (
+    BaselineError,
+    ComparisonFiles,
+    check_target,
+    checkout_unusable_reason,
+    load_comparison_files,
+    verified,
+)
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
@@ -97,6 +104,7 @@ def run_local_plan(
     baseline_source: str | None = None,
     head_sha: str | None = None,
     base_sha: str | None = None,
+    comparison: ComparisonFiles | None = None,
     confirmed_health_plan: str | None = None,
     on_module: ModuleProgress | None = None,
 ) -> RunRecord:
@@ -150,7 +158,14 @@ def run_local_plan(
         )
         record = record.model_copy(update={"checkout": checkout})
         record = record.model_copy(update={"integrity": compute_seal(record)})
-        record = evaluate(record, manifest, baseline=baseline, baseline_source=baseline_source)
+        record = evaluate(
+            record,
+            manifest,
+            baseline=baseline,
+            baseline_source=baseline_source,
+            lines=comparison.lines if comparison is not None else None,
+            renames=comparison.renames if comparison is not None else None,
+        )
         store.save_run(record)
         return record
 
@@ -334,6 +349,7 @@ class RunScreen(Screen[None]):
         self.registry = registry
         self.store = store
         self.checkout = checkout if checkout is not None else Path.cwd().resolve()
+        self.comparison: ComparisonFiles | None = None
         self.retry_key = retry_key
         self.retry_options: tuple[str, ...] = ()
         self.cancel_event = threading.Event()
@@ -425,8 +441,13 @@ class RunScreen(Screen[None]):
                     yield Label("Head revision", id="run-head-label")
                     yield Input(placeholder="Reading current checkout…", id="run-head")
                     yield Static("", id="run-head-info", markup=False)
+                with Collapsible(title="Comparison files (optional)", id="run-comparison"):
+                    yield Label("Diff from git diff --no-color -U0 -M BASE HEAD")
+                    yield Input(placeholder="Path to a diff file", id="run-diff")
+                    yield Label("Rename list from git diff --name-status -M BASE HEAD")
+                    yield Input(placeholder="Path to a rename list", id="run-renames")
                 yield Static(
-                    "Diff and rename-map files are available from the CLI. Ctrl+X cancels a run.",
+                    "Tab to Comparison files for changed-line matching. Ctrl+X cancels a run.",
                     id="run-details",
                     classes="section-help",
                     markup=False,
@@ -581,17 +602,21 @@ class RunScreen(Screen[None]):
             info += "This run has no recorded revision and cannot be used as a baseline."
         self.query_one("#run-baseline-info", Static).update(info + self.baseline_warning)
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
+    def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "run-start":
-            await self.action_start_run()
+            self.action_start_run()
 
-    async def action_start_run(self) -> None:
+    def action_start_run(self) -> None:
         if not self.ready or self.running or self.preparing or self.finished:
             return
         self.preparing = True
         self.refresh_bindings()
         self._set_setup_disabled(True)
         self.query_one("#run-status", Static).update("Preparing checkout and baseline details…")
+        self._prepare_run()
+
+    @work(group="run-prepare")
+    async def _prepare_run(self) -> None:
         try:
             repo_value = self.query_one("#run-repo", Input).value.strip()
             if not repo_value:
@@ -628,6 +653,23 @@ class RunScreen(Screen[None]):
                         f"Base revision must match selected baseline {baseline.head_sha[:12]}"
                     )
                 source = f"run {run_id}"
+            diff_value = self.query_one("#run-diff", Input).value.strip()
+            renames_value = self.query_one("#run-renames", Input).value.strip()
+            self.comparison = await asyncio.to_thread(
+                load_comparison_files,
+                Path(diff_value).expanduser() if diff_value else None,
+                Path(renames_value).expanduser() if renames_value else None,
+            )
+            if not self.is_attached:
+                return
+            if self.app.screen is not self:
+                self.preparing = False
+                self._set_setup_disabled(False)
+                self.refresh_bindings()
+                self.query_one("#run-status", Static).update(
+                    "Ready · Review the checkout, then start the run."
+                )
+                return
             scope = service_health_scope(self.plan, self.manifest, self.registry)
         except (OSError, RuntimeError, ValueError, StoreError, BaselineError, sqlite3.Error) as exc:
             self.preparing = False
@@ -677,7 +719,7 @@ class RunScreen(Screen[None]):
         self.checkout = repo
         self.refresh_bindings()
         self.query_one("#run-status", Static).update("Running… Ctrl+X requests cancellation.")
-        for control in self.query(".run-section, #run-details, #run-start"):
+        for control in self.query(".run-section, #run-comparison, #run-details, #run-start"):
             control.display = False
         self.run_started_at = monotonic()
         self._log_activity("Run started")
@@ -699,7 +741,14 @@ class RunScreen(Screen[None]):
         return baseline
 
     def _set_setup_disabled(self, disabled: bool) -> None:
-        for selector in ("#run-repo", "#run-baseline", "#run-base", "#run-head", "#run-start"):
+        for selector in (
+            "#run-repo",
+            "#run-baseline",
+            "#run-base",
+            "#run-head",
+            "#run-start",
+            "#run-comparison",
+        ):
             widget = self.query_one(selector)
             widget.disabled = disabled
 
@@ -730,6 +779,7 @@ class RunScreen(Screen[None]):
                 baseline_source=baseline_source,
                 head_sha=head_sha,
                 base_sha=base_sha,
+                comparison=self.comparison,
                 confirmed_health_plan=confirmed_health_plan,
                 on_module=self._post_progress,
             )
@@ -1011,9 +1061,8 @@ class RunScreen(Screen[None]):
         if self.showing_activity:
             self.action_toggle_activity()
         elif self.preparing:
-            self.query_one("#run-status", Static).update(
-                "Preparing run settings; please wait a moment."
-            )
+            self.workers.cancel_group(self, "run-prepare")
+            self.app.pop_screen()
         elif self.running:
             self.query_one("#run-status", Static).update(
                 "Run is active. Press Ctrl+X to cancel, then wait for cleanup."
