@@ -166,14 +166,15 @@ def _run_module(
             why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
             return _static_result(entry, ModuleStatus.ERROR, why), None
     ctx = AdapterContext(manifest, repo_path, entry, cancel, policy)
+    failure = None
     try:
         result = adapter.run(ctx)
     except ExecError as exc:
-        why = f"command refused: {redact(str(exc))}"
-        return _static_result(entry, ModuleStatus.ERROR, why), None
+        failure = f"command refused: {redact(str(exc))}"
+        result = None
     except Exception as exc:  # adapter crash must not look like a clean scan
-        why = f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
-        return _static_result(entry, ModuleStatus.ERROR, why), None
+        failure = f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
+        result = None
     duration_ms = int((time.monotonic() - started) * 1000)
 
     try:
@@ -183,6 +184,10 @@ def _run_module(
         return _static_result(entry, ModuleStatus.ERROR, why), None
     if before != after:
         return _static_result(entry, ModuleStatus.ERROR, CHECKOUT_CHANGED), after
+    if result is None:
+        return _static_result(
+            entry, ModuleStatus.ERROR, failure or "adapter returned no result"
+        ), after
 
     tool_version = redact(result.tool_version, 64) if result.tool_version else None
     coverage = (
