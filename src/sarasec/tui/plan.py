@@ -178,7 +178,9 @@ def render_plan_configuration(
         table.add_column("Check configuration" if compact else "Check", ratio=3, overflow="fold")
         if not compact:
             table.add_column("Mode (source)", ratio=2, overflow="fold")
-            table.add_column("Planner", ratio=2, overflow="fold")
+            table.add_column(
+                "Planner", ratio=2, min_width=len(PlanStatus.BLOCKED_NETWORK), overflow="fold"
+            )
             table.add_column("Configuration", ratio=5, overflow="fold")
         for entry in plan.entries:
             key = Text(_safe(entry.key), style="bold")
@@ -244,7 +246,7 @@ def render_plan_configuration(
         return table
 
     checks = (
-        ResponsiveTable(build, compact_below=90)
+        ResponsiveTable(build, compact_below=106)
         if plan.entries
         else Text("This profile contains no checks.", style="dim")
     )

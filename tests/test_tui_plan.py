@@ -281,7 +281,12 @@ async def test_plan_configuration_inspects_inputs_without_running(
     payload = yaml.safe_load(path.read_text(encoding="utf-8"))
     artifact = f"reports/{'a' * 160}/{'b' * 150}/coverage.json"
     payload["target"]["artifacts"] = {"coverage": artifact}
-    payload["profiles"]["standard"] = ["quality.coverage", "security.sast", "example.plugin/check"]
+    payload["profiles"]["standard"] = [
+        "quality.coverage",
+        "security.sast",
+        "security.dast",
+        "example.plugin/check",
+    ]
     if disabled:
         payload["checks"]["quality"]["coverage"]["mode"] = "off"
     payload["plugin_checks"] = {
@@ -316,6 +321,11 @@ async def test_plan_configuration_inspects_inputs_without_running(
         assert "Override values unavailable" in wide and "synthetic-private" not in wide
         if disabled:
             assert wide.count("Override values unavailable") == 2
+
+        breakpoint_wide = render_text(output.content, width=106)
+        breakpoint_compact = render_text(output.content, width=105)
+        assert "Mode (source)" in breakpoint_wide and "blocked_network" in breakpoint_wide
+        assert "Planner: blocked_network" in breakpoint_compact
 
         viewport = screen.query_one(VerticalScroll)
         async with asyncio.timeout(5):
