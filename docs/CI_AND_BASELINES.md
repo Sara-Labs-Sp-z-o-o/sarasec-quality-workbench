@@ -125,10 +125,10 @@ Generate a UTF-8, zero-context Git diff and pass it to the coverage scope comman
 
 ```bash
 git diff --no-color -U0 -M BASE HEAD > change.diff
-sarasec coverage scope --diff change.diff > changed-lines.json
+sarasec coverage scope --diff change.diff --head HEAD_SHA > changed-lines.json
 ```
 
-Replace `BASE` and `HEAD` with the revisions used for the comparison. The JSON contains repository-relative head paths and inclusive line ranges. It contains no diff source text. Deletions, binary changes, and unchanged renames contribute no head lines. The command exits 3 for incomplete or unsupported diff syntax.
+Replace `BASE` and `HEAD` with the revisions used for the comparison. Use the full lowercase head commit ID as `HEAD_SHA` here and for `sarasec run --head` when gating on changed-line coverage. The JSON contains the optional revision, repository-relative head paths and inclusive line ranges. Deletions, binary changes, and unchanged renames contribute no head lines. The command exits 3 for incomplete or unsupported diff syntax.
 
 ## List stored findings
 

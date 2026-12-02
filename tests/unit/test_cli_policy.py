@@ -522,6 +522,11 @@ def test_coverage_scope_exports_changed_head_ranges(tmp_path: Path) -> None:
         "schema_version": 1,
         "files": {"a.py": [[2, 3]], "ä.py": [[1, 1]]},
     }
+    bound = runner.invoke(app, ["coverage", "scope", "--diff", str(diff), "--head", HEAD])
+    assert bound.exit_code == 0, bound.output
+    assert json.loads(bound.output) == {**json.loads(result.output), "revision": HEAD}
+    invalid = runner.invoke(app, ["coverage", "scope", "--diff", str(diff), "--head", "HEAD"])
+    assert invalid.exit_code == 3
 
 
 @pytest.mark.parametrize(

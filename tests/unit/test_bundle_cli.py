@@ -240,7 +240,7 @@ def test_cli_run_reads_scoped_coverage_and_junit_history(tmp_path: Path) -> None
         b"diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
         b"@@ -2 +2 @@\n-second = 1\n+second = 2\n"
     )
-    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff), "--head", "a" * 40])
     assert scope.exit_code == 0, scope.output
     (reports / "changed.json").write_text(scope.output, encoding="utf-8")
     (reports / "coverage.info").write_bytes(
@@ -288,21 +288,8 @@ plugin_checks:
     added = runner.invoke(app, ["plugins", "bundle", "add"])
     assert added.exit_code == 0, added.output
     before = {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
-    result = runner.invoke(
-        app,
-        [
-            "run",
-            "--manifest",
-            str(manifest),
-            "--repo",
-            str(repo),
-            "--profile",
-            "p",
-            "--head",
-            "a" * 40,
-            "--json",
-        ],
-    )
+    args = ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+    result = runner.invoke(app, [*args, "--head", "a" * 40])
     assert result.exit_code == 0, result.output
     record = json.loads(result.output)
     assert record["verdict"]["status"] == "passed"
@@ -319,6 +306,15 @@ plugin_checks:
         rule, detail = expected[module["key"]]
         assert detail in module["coverage"]["detail"]
         assert [item["rule_id"] for item in module["findings"]] == [rule]
+
+    stale = runner.invoke(app, [*args, "--head", "b" * 40])
+    assert stale.exit_code == 2, stale.output
+    stale_modules = {module["key"]: module for module in json.loads(stale.output)["modules"]}
+    assert stale_modules[f"{PLUGIN_ID}/changed_coverage"]["coverage"]["detail"] == (
+        "Changed-line scope revision does not match the run head"
+    )
+    assert all(module["status"] == "incomplete" for module in stale_modules.values())
+    assert all(module["coverage"]["analyzed"] == 0 for module in stale_modules.values())
     assert {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()} == before
 
 

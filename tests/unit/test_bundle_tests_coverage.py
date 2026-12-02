@@ -816,6 +816,42 @@ def test_changed_line_floor_uses_the_scope_intersection(tmp_path: Path, repo: Pa
     assert "coverage-reports" not in record.scanner_versions
 
 
+@pytest.mark.parametrize(
+    ("mode", "head", "revision", "status"),
+    [
+        ("audit", None, None, ModuleStatus.PASSED),
+        ("gate", "a" * 64, "a" * 64, ModuleStatus.PASSED),
+        ("gate", None, "a" * 40, ModuleStatus.INCOMPLETE),
+        ("gate", "a" * 40, None, ModuleStatus.INCOMPLETE),
+        ("gate", "b" * 40, "a" * 40, ModuleStatus.INCOMPLETE),
+        ("audit", "b" * 40, "a" * 40, ModuleStatus.INCOMPLETE),
+    ],
+)
+def test_changed_line_scope_needs_to_match_a_declared_head(
+    tmp_path: Path,
+    repo: Path,
+    mode: str,
+    head: str | None,
+    revision: str | None,
+    status: ModuleStatus,
+) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    scope: dict[str, Any] = {"schema_version": 1, "files": {"src/a.py": [[1, 2]]}}
+    if revision is not None:
+        scope["revision"] = revision
+    put(repo, "reports/changed.json", json.dumps(scope))
+    settings = reports(
+        "reports/coverage.json", changed_scope="reports/changed.json", min_changed_line_percent=100
+    )
+    record = run_key(
+        tmp_path, repo, "org.sarasec.quality/changed_coverage", settings, mode=mode, head_sha=head
+    )
+    result = module_of(record)
+    assert result.status is status
+    if status is ModuleStatus.PASSED and head is not None:
+        assert record.scanner_versions["changed-line-scope-revision"] == head
+
+
 def test_missing_changed_paths_make_the_check_incomplete(tmp_path: Path, repo: Path) -> None:
     put(repo, "reports/coverage.json", COVERAGE_JSON)
     put(
