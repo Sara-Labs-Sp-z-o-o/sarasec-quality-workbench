@@ -111,6 +111,25 @@ def _declared_mismatch(suite: Element, artifact: Artifact) -> list[dict[str, Any
     return found
 
 
+def _suite_activity(root: Element, required: frozenset[str]) -> dict[str, bool]:
+    observed: dict[str, bool] = {}
+    suites = [root] if required else []
+    while suites:
+        suite = suites.pop()
+        suites.extend(child for child in suite if local(child.tag) in {"testsuite", "testsuites"})
+        name = suite.get("name")
+        if local(suite.tag) != "testsuite" or name is None or name not in required:
+            continue
+        ran = any(
+            local(child.tag) == "testcase"
+            and bool(child.get("name", "").strip())
+            and _case_outcome(child)[0] in {"passed", "failed"}
+            for child in suite
+        )
+        observed[name] = observed.get(name, True) and ran
+    return observed
+
+
 def parse_report(
     artifact: Artifact,
     root: str,
@@ -124,16 +143,8 @@ def parse_report(
         raise CheckError(f"{artifact.path} is not a JUnit XML report")
     cases: dict[tuple[str, str, str | None], Case] = {}
     suite_findings: list[dict[str, Any]] = []
-    observed: dict[str, bool] = {}
     for element in tree.iter():
         tag = local(element.tag)
-        if tag == "testsuite" and (suite := element.get("name")) in required_suites:
-            assert suite is not None
-            ran = any(
-                local(child.tag) == "testcase" and _case_outcome(child)[0] in {"passed", "failed"}
-                for child in element
-            )
-            observed[suite] = observed.get(suite, True) and ran
         if tag == "testcase":
             name = element.get("name") or ""
             classname = element.get("classname") or ""
@@ -171,7 +182,7 @@ def parse_report(
         if case.file is not None:
             case.file = _bundle.locate(case.file, root)
             case.file_unmapped = case.file is None
-    return list(cases.values()), suite_findings, observed
+    return list(cases.values()), suite_findings, _suite_activity(tree, required_suites)
 
 
 def case_finding(case: Case, verdict: str) -> dict[str, Any]:

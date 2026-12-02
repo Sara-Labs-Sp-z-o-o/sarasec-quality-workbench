@@ -215,13 +215,22 @@ def test_flaky_test_is_a_finding_not_a_pass(tmp_path: Path, repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "outcome", ["missing", "skipped", "errored", "duplicate", "passed", "failed"]
+    "outcome",
+    ["missing", "skipped", "errored", "duplicate", "embedded", "nameless", "passed", "failed"],
 )
 def test_required_junit_suites_need_executed_cases(
     tmp_path: Path, repo: Path, outcome: str
 ) -> None:
     put(repo, "reports/unit.xml", junit(case("a"), suite='name="unit"'))
-    if outcome != "missing":
+    if outcome == "embedded":
+        nested = (
+            '<system-out><testsuite name="integration">'
+            '<testcase name="fake"/></testsuite></system-out>'
+        )
+        put(repo, "reports/unit.xml", junit(case("a", nested), suite='name="unit"'))
+    elif outcome == "nameless":
+        put(repo, "reports/integration.xml", junit("<testcase/>", suite='name="integration"'))
+    elif outcome != "missing":
         bodies = {"skipped": SKIP, "errored": "<error/>", "failed": FAIL}
         put(
             repo,
