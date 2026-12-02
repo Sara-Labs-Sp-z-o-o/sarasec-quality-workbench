@@ -18,7 +18,7 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Header, Input, Select, SelectionList, Static
+from textual.widgets import Button, DataTable, Header, Input, Label, Select, SelectionList, Static
 
 from sarasec.advisory.ollama import OWNER as ADVICE_CHECK_ID
 from sarasec.config.loader import ConfigError, LoadedManifest
@@ -37,8 +37,10 @@ from sarasec.findings.models import RunRecord
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 from sarasec.tui.advice import AdvicePreviewScreen
+from sarasec.tui.export import ExportFormScroll
 from sarasec.tui.findings import clean, status_style
 from sarasec.tui.footer import ShortcutFooter
+from sarasec.tui.inputs import PrintableInput
 from sarasec.tui.overview import read_latest_attempt
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.posthog import POSTHOG_CHECK_ID, PostHogPreviewScreen
@@ -90,9 +92,9 @@ class ModuleDraft:
         previous = self.manifest().effective_profiles()[profile]
         if set(selected) == set(previous):
             return
-        original = Manifest.model_validate(self.original).effective_profiles()[profile]
+        original = Manifest.model_validate(self.original).effective_profiles().get(profile)
         proposed = deepcopy(self.data)
-        if set(selected) == set(original):
+        if original is not None and set(selected) == set(original):
             if profile in self.original["profiles"]:
                 proposed["profiles"][profile] = list(original)
             else:
@@ -101,6 +103,16 @@ class ModuleDraft:
             ordered = [key for key in previous if key in selected]
             ordered.extend(key for key in selected if key not in previous)
             proposed["profiles"][profile] = ordered
+        Manifest.model_validate(proposed)
+        self.data = proposed
+
+    def set_profile_definition(self, name: str, default: str) -> None:
+        if name and name in self.manifest().effective_profiles():
+            raise ValueError(f"Profile {name!r} already exists.")
+        proposed = deepcopy(self.data)
+        if name:
+            proposed["profiles"][name] = []
+        proposed["execution"]["default_profile"] = default
         Manifest.model_validate(proposed)
         self.data = proposed
 
@@ -647,6 +659,69 @@ class ProfileChecksScreen(Screen[tuple[str, ...] | None]):
         self.dismiss(None)
 
 
+class ProfileDefinitionScreen(Screen[tuple[str, str] | None]):
+    AUTO_FOCUS = "#default-profile"
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("up", "previous_field", show=False, priority=True),
+        Binding("down", "next_field", show=False, priority=True),
+    ]
+    CSS = """
+    #profile-form { height: 1fr; padding: 0 1; }
+    #profile-form Static, #profile-form Label { height: auto; }
+    #default-profile, #new-profile { width: 100%; max-width: 46; }
+    #apply-profile-definition { margin-top: 1; }
+    """
+
+    def __init__(self, names: tuple[str, ...], default: str) -> None:
+        super().__init__()
+        self.names = names
+        self.default = default
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with ExportFormScroll(id="profile-form"):
+            yield Static(Text("PROFILE SETTINGS", style="bold cyan"), markup=False)
+            yield Label("Default local profile")
+            yield Select(
+                [(Text(safe_text(name)), name) for name in self.names],
+                value=self.default,
+                allow_blank=False,
+                type_to_search=False,
+                id="default-profile",
+            )
+            yield Label("New empty profile (optional)")
+            yield PrintableInput(placeholder="e.g. review-fast", max_length=64, id="new-profile")
+            yield Button("Apply to draft", id="apply-profile-definition")
+        yield ShortcutFooter(include_app_navigation=False, include_palette=True)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"back", "previous_field", "next_field"}:
+            return not self.query_one(Select).expanded
+        return True
+
+    def action_next_field(self) -> None:
+        self.focus_next()
+
+    def action_previous_field(self) -> None:
+        self.focus_previous()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.focus_next()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id != "apply-profile-definition":
+            return
+        default = self.query_one(Select).value
+        if isinstance(default, str):
+            name = self.query_one("#new-profile", Input).value.strip()
+            self.dismiss((name, default))
+
+    def action_back(self) -> None:
+        self.dismiss(None)
+
+
 class ModulesScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
@@ -658,7 +733,8 @@ class ModulesScreen(Screen[None]):
         Binding("ctrl+s", "save", "Save"),
         Binding("slash", "search", "Search"),
         Binding("f5", "reload_results", "Refresh"),
-        Binding("b", "edit_profile", "Profile"),
+        Binding("b", "edit_profile", "Profile checks"),
+        Binding("u", "profile_settings", "Profiles"),
         Binding("enter", "inspect_plugin", "Plugin details", priority=True),
     ]
     CSS = """
@@ -678,14 +754,21 @@ class ModulesScreen(Screen[None]):
         repository_manifest: LoadedManifest | None = None,
         store: Store | None = None,
         profile: str | None = None,
+        on_saved: Callable[[Manifest], None] | None = None,
     ) -> None:
         super().__init__()
+        self.on_saved = on_saved
         self.draft = ModuleDraft(manifest, registry)
         self._table_width: int | None = None
         self.local = local
         self.repository_manifest = repository_manifest
         self.store = store
-        self.profile = profile if profile in manifest.effective_profiles() else None
+        self.profile = (
+            profile
+            if profile is not None and profile in manifest.effective_profiles()
+            else manifest.execution.default_profile
+        )
+        self.saved_profile = self.profile
         self.record: RunRecord | None = None
         self.visible_keys: list[str] = []
         self.invalid_plugins = [
@@ -729,8 +812,8 @@ class ModulesScreen(Screen[None]):
                 f"revision {state.revisions[0].id}" if state.revisions else "repository manifest"
             )
             text = (
-                f"Local config · schema {state.base.manifest.schema_version} · {revision}"
-                " · CI uses repo manifest"
+                f"Schema {state.base.manifest.schema_version} · {revision}"
+                f" · Profile: {safe_text(self.profile)} · CI: repo"
             )
             if state.recovery_reason:
                 text += "\n" + safe_text(state.recovery_reason)
@@ -754,7 +837,7 @@ class ModulesScreen(Screen[None]):
         yield ShortcutFooter()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "edit_profile":
+        if action in {"edit_profile", "profile_settings"}:
             return self.local is not None
         if action == "reload_results":
             return self.store is not None
@@ -905,17 +988,46 @@ class ModulesScreen(Screen[None]):
     def on_input_changed(self, event: Input.Changed) -> None:
         self.refresh_rows()
 
+    def action_profile_settings(self) -> None:
+        if self.local is None:
+            return
+        manifest = self.draft.manifest()
+        self.app.push_screen(
+            ProfileDefinitionScreen(
+                tuple(sorted(manifest.effective_profiles())), manifest.execution.default_profile
+            ),
+            self._after_profile_definition,
+        )
+
+    def _after_profile_definition(self, change: tuple[str, str] | None) -> None:
+        if change is None:
+            return
+        name, default = change
+        try:
+            self.draft.set_profile_definition(name, default)
+        except (ValidationError, ValueError) as exc:
+            self._show_error("Profile rejected", exc)
+        else:
+            if name:
+                self.profile = name
+                message = f"Profile {name} added to draft. Press B to choose its checks."
+            else:
+                message = "Press D to review the profile draft or Ctrl+S to save."
+            self.query_one("#modules-help", Static).update(self._help())
+            self.query_one("#module-status", Static).update(message)
+
     def action_edit_profile(self) -> None:
         if self.local is None:
             return
         manifest = self.draft.manifest()
-        profile = self.profile or manifest.execution.default_profile
-        members = manifest.effective_profiles()[profile]
+        profiles = manifest.effective_profiles()
+        profile = self.profile if self.profile in profiles else manifest.execution.default_profile
+        members = profiles[profile]
         _, state = self.local
         keys = [spec.key for spec in MODULES]
         plugin_keys = {check.check_id for check in self.draft.registry.checks()}
         for definition in (state.base.manifest, state.effective.manifest, manifest):
-            defined_members = definition.effective_profiles()[profile]
+            defined_members = definition.effective_profiles().get(profile, ())
             plugin_keys.update(key for key in defined_members if "/" in key)
         keys.extend(sorted(plugin_keys))
         self.app.push_screen(
@@ -1094,15 +1206,25 @@ class ModulesScreen(Screen[None]):
             ModuleConfigurationState(state.base, effective, [revision, *state.revisions]),
         )
         self.draft = ModuleDraft(effective.manifest, self.draft.registry)
+        if (
+            self.profile == state.effective.manifest.execution.default_profile
+            or self.profile not in effective.manifest.effective_profiles()
+        ):
+            self.profile = effective.manifest.execution.default_profile
+        self.saved_profile = self.profile
         self._set_keys(effective.manifest)
         self.refresh_rows()
         self.query_one("#modules-help", Static).update(self._help())
         self.query_one("#module-status", Static).update(f"Saved local revision {revision.id}.")
+        if self.on_saved is not None:
+            self.on_saved(effective.manifest)
 
     def _after_reset(self, confirm: bool | None) -> None:
         if not confirm:
             return
         self.draft.reset()
+        self.profile = self.saved_profile
+        self.query_one("#modules-help", Static).update(self._help())
         self.refresh_rows()
         self.query_one("#module-status", Static).update(
             "Session changes rolled back. No files changed."

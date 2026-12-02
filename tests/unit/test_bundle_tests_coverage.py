@@ -12,10 +12,20 @@ import coverage_check
 import pytest
 import tests_check
 from _bundle import Artifact, CheckError
-from bundle_support import PLUGIN_ID, manifest, module_of, registry_with_bundle, run_key
+from bundle_support import (
+    PLUGIN_ID,
+    QUALITY_DIR,
+    manifest,
+    module_of,
+    registry_with_bundle,
+    run_key,
+)
 
 from sarasec.core.planner import Context, PlanError, build_plan
+from sarasec.core.store import Store
 from sarasec.findings.models import ModuleStatus, RunStatus
+from sarasec.plugins.package import copy_package, package_digest
+from sarasec.plugins.registry import load_registry, register_package
 
 JUNIT = """\
 <?xml version="1.0" encoding="utf-8"?>
@@ -71,7 +81,7 @@ def reports(*names: str, **more: Any) -> dict[str, Any]:
 
 
 def verdicts(text: str, tmp_path: Path) -> dict[str, str]:
-    cases, _ = tests_check.parse_report(art(text), str(tmp_path))
+    cases, _, _ = tests_check.parse_report(art(text), str(tmp_path))
     return {c.name: c.verdict() for c in cases}
 
 
@@ -95,13 +105,13 @@ def test_runner_retry_markers_make_a_passing_test_flaky(tmp_path: Path) -> None:
 
 
 def test_same_test_in_different_reports_is_not_a_retry(tmp_path: Path) -> None:
-    first, _ = tests_check.parse_report(art(junit(case("a", FAIL)), "r1.xml"), str(tmp_path))
-    second, _ = tests_check.parse_report(art(junit(case("a")), "r2.xml"), str(tmp_path))
+    first, _, _ = tests_check.parse_report(art(junit(case("a", FAIL)), "r1.xml"), str(tmp_path))
+    second, _, _ = tests_check.parse_report(art(junit(case("a")), "r2.xml"), str(tmp_path))
     assert [c.verdict() for c in (*first, *second)] == ["failed", "passed"]
 
 
 def test_suite_that_failed_without_test_cases_is_reported(tmp_path: Path) -> None:
-    _, findings = tests_check.parse_report(
+    _, findings, _ = tests_check.parse_report(
         art('<testsuite name="collect" errors="2" tests="0"/>'), str(tmp_path)
     )
     assert [f["rule_id"] for f in findings] == ["test.suite-error"]
@@ -116,7 +126,7 @@ def test_junit_refuses_other_documents(text: str, tmp_path: Path) -> None:
 
 
 def suite_findings(text: str, tmp_path: Path) -> list[str]:
-    _, findings = tests_check.parse_report(art(text), str(tmp_path))
+    _, findings, _ = tests_check.parse_report(art(text), str(tmp_path))
     return [f["message"] for f in findings]
 
 
@@ -202,6 +212,52 @@ def test_flaky_test_is_a_finding_not_a_pass(tmp_path: Path, repo: Path) -> None:
     module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
     assert module.status is ModuleStatus.FINDINGS
     assert [f.rule_id for f in module.findings] == ["test.flaky"]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["missing", "skipped", "errored", "duplicate", "embedded", "nameless", "passed", "failed"],
+)
+def test_required_junit_suites_need_executed_cases(
+    tmp_path: Path, repo: Path, outcome: str
+) -> None:
+    put(repo, "reports/unit.xml", junit(case("a"), suite='name="unit"'))
+    if outcome == "embedded":
+        nested = (
+            '<system-out><testsuite name="integration">'
+            '<testcase name="fake"/></testsuite></system-out>'
+        )
+        put(repo, "reports/unit.xml", junit(case("a", nested), suite='name="unit"'))
+    elif outcome == "nameless":
+        put(repo, "reports/integration.xml", junit("<testcase/>", suite='name="integration"'))
+    elif outcome != "missing":
+        bodies = {"skipped": SKIP, "errored": "<error/>", "failed": FAIL}
+        put(
+            repo,
+            "reports/integration.xml",
+            junit(case("b", bodies.get(outcome, "")), suite='name="integration"'),
+        )
+    if outcome == "duplicate":
+        put(repo, "reports/other.xml", junit(case("c", SKIP), suite='name="integration"'))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "quality.tests",
+            reports("reports/*.xml", required_suites=["unit", "integration"]),
+            mode="gate",
+        )
+    )
+    if outcome == "passed":
+        assert result.status is ModuleStatus.PASSED
+    elif outcome == "failed":
+        assert result.status is ModuleStatus.FINDINGS
+        assert [f.rule_id for f in result.findings] == ["test.failed"]
+    else:
+        assert result.status is ModuleStatus.INCOMPLETE
+        assert "without a pass/fail case: integration" in (result.reason or "")
+        if outcome == "errored":
+            assert [f.rule_id for f in result.findings] == ["test.error"]
 
 
 def test_a_failing_report_next_to_a_passing_one_still_fails(tmp_path: Path, repo: Path) -> None:
@@ -341,6 +397,76 @@ def test_test_history_does_not_pass_without_comparable_evidence(
         else ModuleStatus.INCOMPLETE
     )
     assert not result.findings
+
+
+@pytest.mark.parametrize(
+    ("mode", "head", "status", "reason"),
+    [
+        ("audit", None, ModuleStatus.PASSED, None),
+        ("audit", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
+        ("gate", "a" * 40, ModuleStatus.PASSED, None),
+        ("gate", "A" * 40, ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", None, ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", "aaaa", ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
+    ],
+)
+def test_test_history_matches_the_scan_head_when_required(
+    tmp_path: Path,
+    repo: Path,
+    mode: str,
+    head: str | None,
+    status: ModuleStatus,
+    reason: str | None,
+) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    put(repo, second, junit(case("a")))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+            mode=mode,
+            head_sha=head,
+        )
+    )
+    assert result.status is status
+    if reason is not None:
+        assert reason in (result.reason or "")
+
+
+def test_test_history_old_package_cannot_pass_a_head_gate(tmp_path: Path, repo: Path) -> None:
+    package = tmp_path / "old-quality"
+    copy_package(QUALITY_DIR, package)
+    script = package / "test_history_check.py"
+    old_script = (
+        script.read_text(encoding="utf-8")
+        .replace('head = os.environ.get("SARASEC_RUN_HEAD_SHA")', "head = None")
+        .replace(', "junit-history-revision": revision', "")
+    )
+    script.write_text(old_script, encoding="utf-8")
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    put(repo, second, junit(case("a")))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+            mode="gate",
+            head_sha="b" * 40,
+            registry=load_registry(store),
+        )
+    )
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "Upgrade the quality bundle" in (result.reason or "")
 
 
 def test_test_history_keeps_distinct_case_sensitive_paths(tmp_path: Path, repo: Path) -> None:

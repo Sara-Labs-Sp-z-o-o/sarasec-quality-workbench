@@ -144,6 +144,12 @@ checks:
           max_length: 256
           default: []
           description: Repository-relative paths or globs of JUnit XML reports.
+        required_suites:
+          type: string_list
+          max_items: 16
+          max_length: 128
+          default: []
+          description: Exact suite names that must report a passed or failed test case.
     inputs: [ci_artifacts]
     outputs: [findings]
     resources: {timeout_s: 60, max_output_bytes: 4194304}

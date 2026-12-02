@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
@@ -20,7 +21,7 @@ from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.screen import Screen
 from textual.widgets import Button, Input, ListItem, ListView, Select, Static
-from tui_render_support import quit_with_ctrl_q
+from tui_render_support import quit_with_ctrl_q, render_text
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
@@ -554,7 +555,7 @@ async def test_modules_recovers_an_incompatible_saved_revision(
     bad_revision = store.append_module_revision(record, base.digest, None, '{"target": {}}')
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press("down", "enter", "p")
+        await pilot.press("down", "enter", "r")
         assert "cannot be applied" in str(app.query_one("#selection", Static).render())
         await pilot.press("m")
         async with asyncio.timeout(5):
@@ -685,10 +686,10 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
         await check_footer(2, ["Navigation", "Actions", "More"])
 
         await pilot.press("escape", "p")
-        plan = await check_footer(2, ["Navigation", "More"])
+        plan = await check_footer(2, ["Navigation", "Actions", "More"])
         assert plan is not targets
         await pilot.resize_terminal(one_row, 24)
-        await check_footer(1, ["Navigation", "More"])
+        await check_footer(1, ["Navigation", "Actions", "More"])
         await pilot.press("escape")
         assert await check_footer(1, ["Navigation", "Actions", "More"]) is targets
 
@@ -918,10 +919,18 @@ async def test_target_registration_survives_a_failed_list_refresh(
         await pilot.press("a")
         screen = app.screen
         assert isinstance(screen, TargetRegistrationScreen)
-        screen.query_one(Input).value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        field = screen.query_one(Input)
+        field.value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        button = screen.query_one("#register-target", Button)
+        async with asyncio.timeout(5):
+            while not field.has_focus:
+                await pilot.pause(0.02)
         broken = True
-        await pilot.press("enter", "enter")
-        await app.workers.wait_for_complete()
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not button.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
         status = app.query_one("#status", Static)
         async with asyncio.timeout(5):
             while "Press F5 to retry" not in str(status.content):
@@ -1056,3 +1065,321 @@ def test_profile_added_gate_requires_owner_and_remains_local(tmp_path: Path) -> 
     assert "security.sast" in config.load().effective.manifest.effective_profiles()["pre-commit"]
     ci = ModuleConfiguration(store, "demo-app", PluginRegistry(), context=Context.PULL_REQUEST)
     assert ci.load().effective == load_manifest(path)
+
+
+async def test_settings_inspects_effective_config_and_reaches_existing_editors(
+    tmp_path: Path,
+) -> None:
+    from sarasec.tui.modules import ModulesScreen
+    from sarasec.tui.plan import PlanScreen
+    from sarasec.tui.settings import TargetSettingsScreen
+
+    store, path = register_demo(tmp_path)
+    original = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(36, 12)) as pilot:
+        await pilot.press("down", "enter")
+        target_footer = app.screen.query_one(ShortcutFooter)
+        async with asyncio.timeout(5):
+            while True:
+                keys = target_footer.query(ShortcutKey)
+                navigation = {
+                    key.active.binding.action: key
+                    for key in keys
+                    if key.active.binding.action in {"overview", "settings"}
+                }
+                if len(navigation) == 2 and all(key.region.area for key in navigation.values()):
+                    break
+                await pilot.pause(0.02)
+        for key in navigation.values():
+            assert target_footer.region.contains_region(key.region)
+        await pilot.press("s")
+        async with asyncio.timeout(5):
+            while True:
+                settings = app.screen
+                if isinstance(settings, TargetSettingsScreen):
+                    report = settings.query_one("#target-settings-report", Static)
+                    if isinstance(report.content, Group):
+                        break
+                await pilot.pause(0.02)
+        report = settings.query_one("#target-settings-report", Static)
+        text = render_text(report.content)
+        assert "TARGET SETTINGS" in text and "demo-app" in text
+        assert "Repository manifest" in text and "Local store" in text
+        assert "NETWORK CONFIGURATION" in text and "denied" in text
+        assert "CI artifact ingestion" in text and "PostHog signals" in text
+        await pilot.resize_terminal(80, 12)
+        await pilot.resize_terminal(36, 12)
+        await pilot.press("end")
+        viewport = settings.query_one(VerticalScroll)
+        footer = settings.query_one(ShortcutFooter)
+        async with asyncio.timeout(5):
+            while viewport.scroll_y <= 0 or footer.region.width != 36:
+                await pilot.pause(0.02)
+            while True:
+                shortcuts = list(footer.query(ShortcutKey))
+                if len(shortcuts) >= 6 and all(key.region.area for key in shortcuts):
+                    break
+                await pilot.pause(0.02)
+        for key in shortcuts:
+            assert footer.region.contains_region(key.region)
+        await pilot.press("m")
+        assert isinstance(app.screen, ModulesScreen)
+        await pilot.press("escape")
+        async with asyncio.timeout(5):
+            while not settings.is_active:
+                await pilot.pause(0.02)
+        assert settings.focused is viewport
+        await app.workers.wait_for_complete()
+        await pilot.press("p")
+        assert isinstance(app.screen_stack[-1], PlanScreen)
+        await pilot.press("escape")
+        assert settings.is_active
+    assert path.read_bytes() == original
+    assert not store.list_runs(target_id="demo-app")
+
+
+async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> None:
+    from textual.widgets import OptionList, SelectionList
+
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.core.planner import Context
+    from sarasec.tui.modules import ModulesScreen, ProfileChecksScreen, ProfileDefinitionScreen
+    from sarasec.tui.plan import PlanContextScreen, PlanScreen
+
+    store, path = register_demo(tmp_path)
+    original = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter", "m", "u")
+        definition = app.screen
+        assert isinstance(definition, ProfileDefinitionScreen)
+        options = definition.query_one(Select)
+        async with asyncio.timeout(5):
+            while not options.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("down")
+        field = definition.query_one("#new-profile", Input)
+        assert field.has_focus and not options.expanded
+        await pilot.press("r", "e", "v", "i", "e", "w", "enter")
+        apply = definition.query_one("#apply-profile-definition", Button)
+        async with asyncio.timeout(5):
+            while not apply.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen_stack[-1], ModulesScreen):
+                await pilot.pause(0.02)
+        modules = app.screen_stack[-1]
+        assert isinstance(modules, ModulesScreen)
+        assert "review" in modules.draft.manifest().effective_profiles()
+        help_text = modules.query_one("#modules-help", Static)
+        assert "Schema 1" in str(help_text.content)
+        config = ModuleConfiguration(store, "demo-app")
+        assert "review" not in config.load().effective.manifest.profiles
+        await pilot.press("b")
+        checks = app.screen
+        assert isinstance(checks, ProfileChecksScreen)
+        check_list = checks.query_one(SelectionList)
+        check_list.highlighted = checks.keys.index("quality.ruff")
+        await pilot.press("space", "ctrl+enter")
+        async with asyncio.timeout(5):
+            while modules.draft.manifest().profiles["review"] != ("quality.ruff",):
+                await pilot.pause(0.02)
+        await pilot.press("u")
+        default_form = app.screen_stack[-1]
+        assert isinstance(default_form, ProfileDefinitionScreen)
+        default_select = default_form.query_one(Select)
+        async with asyncio.timeout(5):
+            while not default_select.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not default_select.expanded:
+                await pilot.pause(0.02)
+        await pilot.press("up", "enter")
+        assert default_select.value == "review"
+        await pilot.press("down", "down")
+        apply_default = default_form.query_one("#apply-profile-definition", Button)
+        async with asyncio.timeout(5):
+            while not apply_default.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not modules.is_active:
+                await pilot.pause(0.02)
+        assert modules.draft.manifest().execution.default_profile == "review"
+        assert "default_profile" in modules.draft.diff()
+        await pilot.press("ctrl+s")
+        assert "Saved local revision" in str(modules.query_one("#module-status", Static).content)
+        await pilot.press("escape")
+        assert app.query_one("#profile", Select).value == "review"
+        assert app.selected_target is not None
+        assert app.selected_target.default_profile == "review"
+        await pilot.press("p", "c")
+        async with asyncio.timeout(5):
+            while not (
+                isinstance(app.screen_stack[-1], PlanContextScreen)
+                and isinstance(app.focused, OptionList)
+            ):
+                await pilot.pause(0.02)
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen_stack[-1], PlanScreen):
+                await pilot.pause(0.02)
+        local_plan = app.screen_stack[-1]
+        assert isinstance(local_plan, PlanScreen)
+        status = local_plan.query_one("#plan-context-status", Static)
+        async with asyncio.timeout(5):
+            while "Cannot preview pull_request" not in str(status.content):
+                await pilot.pause(0.02)
+        detail = local_plan.query_one("#plan-context-error", Static)
+        assert "Choose a repository profile on Targets" in str(detail.content)
+        assert local_plan.plan.profile == "review" and local_plan.plan.context is Context.LOCAL
+
+    local = ModuleConfiguration(store, "demo-app").load().effective.manifest
+    assert local.execution.default_profile == "review"
+    assert local.profiles["review"] == ("quality.ruff",)
+    assert RegistryTargetSource(store).list_targets()[0].default_profile == "review"
+    ci = ModuleConfiguration(store, "demo-app", context=Context.PULL_REQUEST).load()
+    assert ci.effective == load_manifest(path)
+    env = {"SARASEC_HOME": str(store.home)}
+    for args, expected in (
+        (["--target", "demo-app"], "review"),
+        (["--manifest", str(path)], "standard"),
+        (["--target", "demo-app", "--context", "pull_request"], "standard"),
+    ):
+        result = CliRunner().invoke(cli_app, ["plan", "--json", *args], env=env)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["profile"] == expected
+    assert path.read_bytes() == original
+    assert not store.list_runs(target_id="demo-app")
+
+
+def test_profile_overlay_refuses_network_membership_and_other_execution_fields(
+    tmp_path: Path,
+) -> None:
+    from sarasec.config.loader import ConfigError
+    from sarasec.config.schema import Manifest
+    from sarasec.core.module_config import ModuleConfiguration
+
+    store, _ = register_demo(tmp_path)
+    config = ModuleConfiguration(store, "demo-app")
+    state = config.load()
+    changes = state.effective.manifest.model_dump(mode="json")
+    changes["profiles"]["network-checks"] = ["security.dast"]
+    with pytest.raises(ConfigError, match="configure network check membership"):
+        config.save(state, Manifest.model_validate(changes))
+    changes["profiles"].pop("network-checks")
+    changes["execution"]["max_parallel_checks"] = 1
+    with pytest.raises(ConfigError, match="only set the default profile"):
+        config.save(state, Manifest.model_validate(changes))
+    record = store.get_target("demo-app")
+    assert record is not None
+    store.append_module_revision(
+        record,
+        state.base.digest,
+        None,
+        '{"execution":{"default_profile":"fast","network":"denied"}}',
+    )
+    with pytest.raises(ConfigError, match="cannot be applied"):
+        config.load()
+
+
+async def test_discarding_new_profile_restores_explicit_target_profile(tmp_path: Path) -> None:
+    from sarasec.tui.modules import ModulesScreen, ProfileChecksScreen, ProfileDefinitionScreen
+
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter")
+        app.query_one("#profile", Select).value = "pre-commit"
+        await pilot.press("m", "u")
+        form = app.screen
+        assert isinstance(form, ProfileDefinitionScreen)
+        form.query_one("#new-profile", Input).value = "temporary"
+        apply = form.query_one("#apply-profile-definition", Button)
+        apply.focus()
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen_stack[-1], ModulesScreen):
+                await pilot.pause(0.02)
+        modules = app.screen_stack[-1]
+        assert isinstance(modules, ModulesScreen)
+        await pilot.press("r", "y")
+        async with asyncio.timeout(5):
+            while not modules.is_active or modules.draft.diff():
+                await pilot.pause(0.02)
+        await pilot.press("b")
+        checks = app.screen_stack[-1]
+        assert isinstance(checks, ProfileChecksScreen)
+        assert checks.profile == "pre-commit"
+
+
+async def test_settings_keeps_profile_selection_when_another_session_changes_default(
+    tmp_path: Path,
+) -> None:
+    from sarasec.core.module_config import ModuleConfiguration
+    from sarasec.tui.plan import PlanScreen
+    from sarasec.tui.settings import TargetSettingsScreen
+
+    store, _ = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 28)) as pilot:
+        await pilot.press("down", "enter")
+        assert app.query_one("#profile", Select).value == "standard"
+        config = ModuleConfiguration(store, "demo-app")
+        state = config.load()
+        manifest = state.effective.manifest
+        execution = manifest.execution.model_copy(update={"default_profile": "fast"})
+        config.save(state, manifest.model_copy(update={"execution": execution}))
+        await pilot.press("s")
+        settings = app.screen
+        assert isinstance(settings, TargetSettingsScreen)
+        report = settings.query_one("#target-settings-report", Static)
+        async with asyncio.timeout(5):
+            while not isinstance(report.content, Group):
+                await pilot.pause(0.02)
+        rows = [line.split() for line in render_text(report.content).splitlines()]
+        assert any("standard" in row and "selected" in row and "default" not in row for row in rows)
+        assert any("fast" in row and "default" in row and "selected" not in row for row in rows)
+        await pilot.press("p")
+        plan = app.screen_stack[-1]
+        assert isinstance(plan, PlanScreen)
+        assert plan.plan.profile == "standard"
+
+
+async def test_target_actions_wait_for_an_inflight_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = register_demo(tmp_path)
+    source = RegistryTargetSource(store)
+    app = WorkbenchApp(source)
+    read = source.list_targets
+    started, release = threading.Event(), threading.Event()
+
+    def paused_read() -> list[Target]:
+        snapshot = read()
+        started.set()
+        assert release.wait(timeout=10)
+        return snapshot
+
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter")
+        assert app.selected_target is not None
+        home = app.screen
+        monkeypatch.setattr(source, "list_targets", paused_read)
+        try:
+            await pilot.press("f5")
+            async with asyncio.timeout(5):
+                while not started.is_set():
+                    await pilot.pause(0.02)
+            await pilot.press("m", "p", "s", "r")
+            assert home.is_active
+        finally:
+            release.set()
+        await app.workers.wait_for_complete()
+        assert app.selected_target is not None
+        assert app.query_one("#profile", Select).value == "standard"

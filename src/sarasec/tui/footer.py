@@ -1,6 +1,6 @@
 """Clickable shortcut footers with a shared layout across screens."""
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from enum import IntEnum
 from itertools import combinations, groupby
 
@@ -26,6 +26,7 @@ _NAVIGATION_ACTIONS = {
     "back",
     "cancel",
     "dismiss",
+    "edit_modules",
     "edit_profile",
     "finding_counts",
     "finding_location",
@@ -43,12 +44,15 @@ _NAVIGATION_ACTIONS = {
     "overview",
     "page_details",
     "plan",
+    "preview_plan",
+    "profile_settings",
     "previous_history",
     "previous_page",
     "preview_source",
     "results",
     "retry_check",
     "run",
+    "settings",
     "show_advisories",
     "toggle_activity",
 }
@@ -157,7 +161,10 @@ class ShortcutKey(Static, can_focus=False):
 
 
 class ShortcutFooter(Footer):
-    """Allow up to three rows at the same breakpoints across screens."""
+    """Allow up to three rows at the same breakpoints across screens.
+
+    Screens with a compact shortcut list retain their full keyboard bindings.
+    """
 
     DEFAULT_CSS = """
     ShortcutFooter { layout: vertical; }
@@ -176,10 +183,12 @@ class ShortcutFooter(Footer):
         id: str | None = None,
         include_app_navigation: bool = True,
         include_palette: bool | None = None,
+        compact_actions: Collection[str] | None = None,
     ) -> None:
         palette = include_app_navigation if include_palette is None else include_palette
         super().__init__(id=id, show_command_palette=palette)
         self.include_app_navigation = include_app_navigation
+        self.compact_actions = compact_actions
 
     def _set_rows(self, available: int, local: tuple[int, int] = (0, 0)) -> int:
         app_single, app_double = getattr(self.app, "footer_fit_widths", (0, 0))
@@ -211,15 +220,17 @@ class ShortcutFooter(Footer):
             or item.binding.action in {"help", "quit"}
         }
         palette_key = app.COMMAND_PALETTE_BINDING if self.show_command_palette else ""
+        available = self.size.width or screen.size.width
+        compact = self.compact_actions if available < 64 else None
         entries = [
             (_group(binding), active[binding.key], _shortcut_text(app, binding))
             for binding in _visible_bindings(
                 (item.binding for item in active.values()), palette_key
             )
+            if compact is None or binding.action in compact
         ]
         entries.sort(key=lambda entry: entry[0])
         widths = [(group, label.cell_len + 2) for group, _, label in entries]
-        available = self.size.width or self.screen.size.width
         rows = self._set_rows(available, _fit_widths(widths))
         ends = _row_breaks(widths, rows, available)
         start = 0

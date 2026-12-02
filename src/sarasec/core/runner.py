@@ -155,6 +155,8 @@ def _run_module(
     clock: Clock,
     versions: dict[str, str],
     before: str | None = None,
+    *,
+    head_sha: str | None = None,
 ) -> tuple[ModuleResult, str | None]:
     """Run one module. Also returns the post-run tree digest (None when it is unknown), which
     the next module reuses as its pre-run digest since nothing runs in between."""
@@ -165,7 +167,7 @@ def _run_module(
         except SnapshotError as exc:
             why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
             return _static_result(entry, ModuleStatus.ERROR, why), None
-    ctx = AdapterContext(manifest, repo_path, entry, cancel, policy)
+    ctx = AdapterContext(manifest, repo_path, entry, cancel, policy, head_sha=head_sha)
     failure = None
     try:
         result = adapter.run(ctx)
@@ -321,6 +323,7 @@ def execute_plan(
                     clock,
                     versions,
                     before=tree_digest,
+                    head_sha=head_sha,
                 )
                 modules.append(module)
             if on_module is not None:
