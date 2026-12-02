@@ -38,6 +38,8 @@ from sarasec.findings.models import (
 )
 from sarasec.findings.normalizer import normalize_findings
 from sarasec.findings.redaction import redact
+from sarasec.plugins.adapter import PluginCheckAdapter
+from sarasec.plugins.descriptor import CheckKind
 
 Clock = Callable[[], str]
 ModuleProgress = Callable[[str, ModuleResult | None], None]
@@ -183,6 +185,7 @@ def _entry_batches(
 
     def eligible(entry: PlanEntry) -> bool:
         plugin = entry.plugin
+        adapter = adapters.get(entry.key)
         return (
             quality_digest is not None
             and plugin is not None
@@ -191,7 +194,13 @@ def _entry_batches(
             and entry.mode in {Mode.AUDIT.value, Mode.GATE.value}
             and entry.status is PlanStatus.PLANNED
             and not entry.network_active
-            and entry.key in adapters
+            and type(adapter) is PluginCheckAdapter
+            and adapter.registered.available
+            and adapter.registered.plugin.digest == quality_digest
+            and adapter.registered.check_id == plugin.check_id
+            and adapter.registered.check.kind is CheckKind.DETERMINISTIC
+            and not adapter.registered.check.permissions.network
+            and adapter.grant is None
         )
 
     for parallel, entries in groupby(plan.entries, key=eligible):
@@ -363,6 +372,7 @@ def execute_plan(
     if on_start:
         on_start(run_id, started_at)
     repo_path = repo_path.resolve()
+    adapters = dict(adapters)
     modules: list[ModuleResult] = []
     versions: dict[str, str] = {}
     modules_run = 0
@@ -373,6 +383,11 @@ def execute_plan(
             plan, adapters, manifest.execution.max_parallel_checks, sandbox=policy.sandbox
         ):
             if len(batch) > 1:
+                if on_module is not None:
+                    for entry in batch:
+                        if cancel.is_set():
+                            break
+                        on_module(entry.key, None)
                 if cancel.is_set():
                     completed = tuple(
                         _static_result(entry, ModuleStatus.CANCELLED, "cancelled before start")
@@ -380,9 +395,6 @@ def execute_plan(
                     )
                 else:
                     jobs = tuple((entry, adapters[entry.key]) for entry in batch)
-                    if on_module is not None:
-                        for entry in batch:
-                            on_module(entry.key, None)
                     modules_run += len(jobs)
                     completed, tree_digest = _run_checked(
                         jobs,
@@ -398,7 +410,11 @@ def execute_plan(
                 modules.extend(completed)
                 if on_module is not None:
                     for result in completed:
-                        on_module(result.key, result)
+                        try:
+                            on_module(result.key, result)
+                        except KeyboardInterrupt:
+                            # The batch has finished. Publish its remaining outcomes.
+                            cancel.set()
                 continue
             (entry,) = batch
             if entry.status is PlanStatus.DISABLED:
