@@ -19,7 +19,11 @@ TUI_PATHS = {
     "tests/test_tui_plugins.py",
     "tests/test_tui_run.py",
 }
-DOC_PATHS = {"CONTRIBUTING.md", "specifications/external/frontend.md"}
+DOC_PATHS = {
+    "CONTRIBUTING.md",
+    "specifications/external/backend.md",
+    "specifications/external/frontend.md",
+}
 REGULAR_MODES = {"100644", "100755"}
 RAW_CHANGE = re.compile(r":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([ADMT])")
 GALLERY = Path("docs/assets/screenshots")
@@ -69,7 +73,7 @@ class ChangedFile(NamedTuple):
         return (
             self.status not in {"A", "M"}
             or self.new_mode not in REGULAR_MODES
-            or self.old_mode not in ({"000000"} if self.status == "A" else REGULAR_MODES)
+            or self.old_mode != ("000000" if self.status == "A" else self.new_mode)
         )
 
 

@@ -240,7 +240,7 @@ Implement PRs in small, tested increments; E-FPR01/E-FPR02 should become usable 
 - [ ] A developer can discover, enable, disable, configure and schedule **every registered check** without manually editing YAML.
 - [ ] Published real screenshots show core operator journeys, are readable at GitHub README width, and are reproducible from a safe synthetic fixture; help and docs reflect keyboard shortcuts.
 - [ ] Disabled, missing, skipped, incomplete and passed states look visibly different in narrow and wide terminals.
-- [ ] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export.
+- [x] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export. [Keyboard and onboarding tests](../../tests/test_tui.py) and [run cancellation tests](../../tests/test_tui_run.py)
 - [ ] No UI action can launch uncontrolled production DAST/fuzzing or automatically apply code fixes.
 - [x] Changing local settings cannot silently change protected CI gate policy; publishing results and passing policy remain separate. [Local configuration tests](../../tests/test_tui.py) and [CI behavior](../../docs/CI_AND_BASELINES.md)
 - [ ] TUI and CLI produce identical plans/verdicts for the same config and source revisions. [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)
