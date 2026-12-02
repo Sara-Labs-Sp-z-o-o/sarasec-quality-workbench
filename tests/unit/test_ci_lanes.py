@@ -21,6 +21,8 @@ LANES = runpy.run_path(str(REPO / ".github/scripts/ci_lanes.py"))
         (["src/sarasec/tui/app.py", "tests/test_tui_run.py", "docs/TUI_DESIGN.md"], "tui"),
         (["examples/demo_tui_findings.py"], "tui"),
         (["specifications/external/frontend.md"], "docs"),
+        (["specifications/external/backend.md"], "docs"),
+        (["specifications/external/backend.md", "src/sarasec/core/runner.py"], "full"),
         (["src/sarasec/tui/app.py", "src/sarasec/core/executor.py"], "full"),
         (["src/sarasec/bundle/security/_bundle.py"], "full"),
         (["tests/conftest.py", "README.md"], "full"),
