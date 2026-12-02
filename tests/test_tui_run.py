@@ -892,7 +892,7 @@ async def test_progress_burst_preserves_every_activity_event_before_finish(tmp_p
             await pilot.pause(0.1)
         assert screen.finished and screen.record == record
         assert screen.processed == len(record.modules)
-        assert screen.current_check is None
+        assert not screen.active_checks
         assert tuple(screen.recent_results) == record.modules[-5:]
 
         activity = [line.plain.split("  ", 1)[1] for line in screen.activity]

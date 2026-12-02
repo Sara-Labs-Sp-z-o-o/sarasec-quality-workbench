@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from policy_support import plugin
 
+from sarasec.bundle import load_lock
 from sarasec.config.loader import load_manifest
+from sarasec.config.schema import Manifest
 from sarasec.core.adapter import AdapterContext, AdapterResult
 from sarasec.core.executor import CommandPolicy, ExecError
-from sarasec.core.planner import Context, build_plan
+from sarasec.core.planner import Context, Plan, PlanEntry, PlanStatus, build_plan
 from sarasec.core.runner import aggregate_status, execute_plan
 from sarasec.findings.models import (
     Confidence,
@@ -231,6 +235,110 @@ def test_tree_is_hashed_once_between_modules(
     rec = run(demo_manifest, repo, [Fake(k, clean) for k in keys])
     assert rec.limits_used["modules_run"] == len(keys)
     assert len(calls) == len(keys) + 1
+
+
+def _artifact_plan(demo_manifest: Path, *checks: str) -> tuple[Plan, Manifest]:
+    loaded = load_manifest(demo_manifest)
+    manifest = loaded.manifest.model_copy(
+        update={
+            "execution": loaded.manifest.execution.model_copy(update={"max_parallel_checks": 2})
+        }
+    )
+    quality = next(package for package in load_lock() if package.directory == "quality")
+    plan = build_plan(manifest, loaded.digest, "fast", Context.LOCAL)
+    entries = tuple(
+        PlanEntry(
+            key=check,
+            mode="audit",
+            mode_source="target",
+            status=PlanStatus.PLANNED,
+            network_active=False,
+            engine=f"org.sarasec.quality/{check}",
+            reason=None,
+            plugin=plugin(check_id=f"org.sarasec.quality/{check}", package_digest=quality.digest),
+        )
+        for check in checks
+    )
+    return replace(plan, entries=entries), manifest
+
+
+def test_offline_artifacts_use_bounded_batches_and_keep_plan_order(
+    demo_manifest: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.snapshot import snapshot_tree as real
+
+    keys = ("tests", "coverage", "typescript", "eslint")
+    plan, manifest = _artifact_plan(demo_manifest, *keys)
+    unlocked = replace(plan.entries[-1], plugin=plugin(check_id="org.sarasec.quality/eslint"))
+    plan = replace(plan, entries=(*plan.entries[:-1], unlocked))
+    caller = threading.current_thread()
+    both_running = threading.Barrier(2, timeout=5)
+    snapshots: list[Path] = []
+
+    def counting(path: Path) -> str:
+        snapshots.append(path)
+        return real(path)
+
+    def in_pool(ctx: AdapterContext) -> AdapterResult:
+        assert threading.current_thread() is not caller
+        both_running.wait()
+        return AdapterResult(
+            coverage=Coverage(analyzed=1), scanner_versions={"shared": ctx.entry.key}
+        )
+
+    def serial(ctx: AdapterContext) -> AdapterResult:
+        assert threading.current_thread() is caller
+        return clean(ctx)
+
+    monkeypatch.setattr("sarasec.core.runner.snapshot_tree", counting)
+    progress: list[tuple[str, bool]] = []
+    record = execute_plan(
+        plan,
+        manifest,
+        repo,
+        {key: Fake(key, in_pool if key in keys[:2] else serial) for key in keys},
+        policy=POLICY,
+        clock=CLOCK,
+        on_module=lambda key, result: progress.append((key, result is not None)),
+    )
+    assert record.status is RunStatus.PASSED
+    assert tuple(module.key for module in record.modules) == keys
+    assert record.scanner_versions["shared"] == "coverage"
+    assert len(snapshots) == 4  # before, after the two-reader group, and after each serial check
+    assert progress == [
+        ("tests", False),
+        ("coverage", False),
+        ("tests", True),
+        ("coverage", True),
+        ("typescript", False),
+        ("typescript", True),
+        ("eslint", False),
+        ("eslint", True),
+    ]
+
+
+def test_checkout_changes_invalidate_an_entire_offline_artifact_batch(
+    demo_manifest: Path, repo: Path
+) -> None:
+    plan, manifest = _artifact_plan(demo_manifest, "tests", "coverage")
+
+    def mutate(ctx: AdapterContext) -> AdapterResult:
+        (ctx.repo_path / "src" / "a.py").write_text("changed\n", encoding="utf-8")
+        return clean(ctx)
+
+    record = execute_plan(
+        plan,
+        manifest,
+        repo,
+        {"tests": Fake("tests", mutate), "coverage": Fake("coverage", clean)},
+        policy=POLICY,
+        clock=CLOCK,
+    )
+    assert record.status is RunStatus.INCOMPLETE
+    assert all(
+        m.status is ModuleStatus.ERROR and "modified" in (m.reason or "") for m in record.modules
+    )
+    assert not record.scanner_versions
 
 
 def test_instant_error_module_is_counted_as_run(demo_manifest: Path, repo: Path) -> None:

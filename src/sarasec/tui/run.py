@@ -345,7 +345,7 @@ class RunScreen(Screen[None]):
         self.head_default = ""
         self.head_manually_edited = False
         self.record: RunRecord | None = None
-        self.current_check: str | None = None
+        self.active_checks: set[str] = set()
         self.processed = 0
         self.recent_results: deque[ModuleResult] = deque(maxlen=5)
         self.activity: deque[Text] = deque(maxlen=200)
@@ -745,10 +745,10 @@ class RunScreen(Screen[None]):
         if not self.running:
             return
         if event.result is None:
-            self.current_check = event.key
+            self.active_checks.add(event.key)
             self._log_activity(f"Started: {_display(event.key, 200)}")
         else:
-            self.current_check = None
+            self.active_checks.discard(event.key)
             self.processed += 1
             self.recent_results.append(event.result)
             module = event.result
@@ -840,8 +840,9 @@ class RunScreen(Screen[None]):
         text.append(f"{self.processed} of {total} plan entries handled\n")
         if self.cancel_event.is_set():
             text.append("Cancellation requested · waiting for cleanup\n", style="yellow")
-        elif self.current_check is not None:
-            text.append(f"Running: {_display(self.current_check, 200)}\n")
+        elif self.active_checks:
+            names = ", ".join(_display(key, 200) for key in sorted(self.active_checks))
+            text.append(f"Running: {names}\n")
         elif self.processed == total:
             text.append("Finalizing policy and saving the report…\n", style="dim")
         else:
@@ -863,6 +864,7 @@ class RunScreen(Screen[None]):
         progress.update(Group(text, table))
 
     def _finish(self, record: RunRecord | None, error: str | None) -> None:
+        self.active_checks.clear()
         self.running = False
         self.finished = True
         self._sync_run_view()
