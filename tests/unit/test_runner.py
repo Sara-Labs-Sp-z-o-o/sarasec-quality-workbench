@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from policy_support import plugin
 
+from sarasec.bundle import load_lock
 from sarasec.config.loader import load_manifest
+from sarasec.config.schema import Manifest
 from sarasec.core.adapter import AdapterContext, AdapterResult
 from sarasec.core.executor import CommandPolicy, ExecError
-from sarasec.core.planner import Context, build_plan
+from sarasec.core.planner import Context, Plan, PlanEntry, PlanStatus, build_plan
 from sarasec.core.runner import aggregate_status, execute_plan
 from sarasec.findings.models import (
     Confidence,
@@ -20,9 +25,11 @@ from sarasec.findings.models import (
     Severity,
     Span,
 )
+from sarasec.plugins.adapter import PluginCheckAdapter
+from sarasec.plugins.registry import Availability, InstalledPlugin, PluginRegistry, inspect_package
 
 POLICY = CommandPolicy(frozenset())
-CLOCK = lambda: "2026-01-01T00:00:00+00:00"  # noqa: E731
+CLOCK: Callable[[], str] = lambda: "2026-01-01T00:00:00+00:00"  # noqa: E731
 
 
 class Fake:
@@ -231,6 +238,172 @@ def test_tree_is_hashed_once_between_modules(
     rec = run(demo_manifest, repo, [Fake(k, clean) for k in keys])
     assert rec.limits_used["modules_run"] == len(keys)
     assert len(calls) == len(keys) + 1
+
+
+def _artifact_plan(
+    demo_manifest: Path, *checks: str
+) -> tuple[Plan, Manifest, dict[str, PluginCheckAdapter]]:
+    loaded = load_manifest(demo_manifest)
+    manifest = loaded.manifest.model_copy(
+        update={
+            "execution": loaded.manifest.execution.model_copy(update={"max_parallel_checks": 2})
+        }
+    )
+    quality = next(package for package in load_lock() if package.directory == "quality")
+    plan = build_plan(manifest, loaded.digest, "fast", Context.LOCAL)
+    entries = tuple(
+        PlanEntry(
+            key=check,
+            mode="audit",
+            mode_source="target",
+            status=PlanStatus.PLANNED,
+            network_active=False,
+            engine=f"org.sarasec.quality/{check}",
+            reason=None,
+            plugin=plugin(check_id=f"org.sarasec.quality/{check}", package_digest=quality.digest),
+        )
+        for check in checks
+    )
+    info = inspect_package(quality.path)
+    installed = InstalledPlugin(
+        quality.plugin_id,
+        quality.version,
+        info.digest,
+        str(info.path),
+        CLOCK(),
+        info.descriptor,
+        Availability.AVAILABLE,
+    )
+    registry = PluginRegistry((installed,))
+    adapters = {}
+    for key in checks:
+        registered = registry.check(f"{quality.plugin_id}/{key}")
+        assert registered is not None
+        adapters[key] = PluginCheckAdapter(key, registered, "{}")
+    return replace(plan, entries=entries), manifest, adapters
+
+
+def test_offline_artifacts_use_bounded_batches_and_keep_plan_order(
+    demo_manifest: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.core.snapshot import snapshot_tree as real
+
+    keys = ("tests", "coverage", "typescript", "eslint", "performance_budget")
+    plan, manifest, adapters = _artifact_plan(demo_manifest, *keys)
+    unlocked = replace(
+        plan.entries[-1], plugin=plugin(check_id="org.sarasec.quality/performance_budget")
+    )
+    plan = replace(plan, entries=(*plan.entries[:-1], unlocked))
+    caller = threading.current_thread()
+    both_running = threading.Barrier(2, timeout=5)
+    snapshots: list[Path] = []
+
+    def counting(path: Path) -> str:
+        snapshots.append(path)
+        return real(path)
+
+    def exercise(self: PluginCheckAdapter, ctx: AdapterContext) -> AdapterResult:
+        if self.key not in keys[:2]:
+            assert threading.current_thread() is caller
+            return clean(ctx)
+        assert threading.current_thread() is not caller
+        both_running.wait()
+        return AdapterResult(
+            coverage=Coverage(analyzed=1), scanner_versions={"shared": ctx.entry.key}
+        )
+
+    def serial(ctx: AdapterContext) -> AdapterResult:
+        assert threading.current_thread() is caller
+        return clean(ctx)
+
+    monkeypatch.setattr("sarasec.core.runner.snapshot_tree", counting)
+    monkeypatch.setattr(PluginCheckAdapter, "run", exercise)
+    progress: list[tuple[str, bool]] = []
+    record = execute_plan(
+        plan,
+        manifest,
+        repo,
+        {**adapters, "eslint": Fake("eslint", serial)},
+        policy=POLICY,
+        clock=CLOCK,
+        on_module=lambda key, result: progress.append((key, result is not None)),
+    )
+    assert record.status is RunStatus.PASSED
+    assert tuple(module.key for module in record.modules) == keys
+    assert record.scanner_versions["shared"] == "coverage"
+    assert len(snapshots) == 5  # before, after the two-reader group, and after each serial check
+    assert progress == [
+        ("tests", False),
+        ("coverage", False),
+        ("tests", True),
+        ("coverage", True),
+        ("typescript", False),
+        ("typescript", True),
+        ("eslint", False),
+        ("eslint", True),
+        ("performance_budget", False),
+        ("performance_budget", True),
+    ]
+
+
+def test_checkout_changes_invalidate_an_entire_offline_artifact_batch(
+    demo_manifest: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan, manifest, adapters = _artifact_plan(demo_manifest, "tests", "coverage")
+
+    def mutate(self: PluginCheckAdapter, ctx: AdapterContext) -> AdapterResult:
+        if self.key == "tests":
+            (ctx.repo_path / "src" / "a.py").write_text("changed\n", encoding="utf-8")
+        return clean(ctx)
+
+    monkeypatch.setattr(PluginCheckAdapter, "run", mutate)
+
+    record = execute_plan(
+        plan,
+        manifest,
+        repo,
+        adapters,
+        policy=POLICY,
+        clock=CLOCK,
+    )
+    assert record.status is RunStatus.INCOMPLETE
+    assert all(
+        m.status is ModuleStatus.ERROR and "modified" in (m.reason or "") for m in record.modules
+    )
+    assert not record.scanner_versions
+
+
+@pytest.mark.parametrize("before_dispatch", (False, True))
+def test_cancelling_an_offline_artifact_batch(
+    demo_manifest: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, before_dispatch: bool
+) -> None:
+    plan, manifest, adapters = _artifact_plan(demo_manifest, "tests", "coverage")
+    cancel = threading.Event()
+    both_running = threading.Barrier(2, timeout=5)
+    progress: list[tuple[str, bool]] = []
+
+    def cancellable(self: PluginCheckAdapter, ctx: AdapterContext) -> AdapterResult:
+        assert not before_dispatch
+        both_running.wait()
+        if self.key == "tests":
+            ctx.cancel.set()
+        assert ctx.cancel.wait(timeout=5)
+        return clean(ctx)
+
+    def report(key: str, result: ModuleResult | None) -> None:
+        progress.append((key, result is not None))
+        if before_dispatch and key == "tests" and result is None:
+            cancel.set()
+
+    monkeypatch.setattr(PluginCheckAdapter, "run", cancellable)
+    record = execute_plan(
+        plan, manifest, repo, adapters, policy=POLICY, clock=CLOCK, cancel=cancel, on_module=report
+    )
+    assert record.status is RunStatus.CANCELLED
+    assert all(result.status is ModuleStatus.CANCELLED for result in record.modules)
+    assert record.limits_used["modules_run"] == (0 if before_dispatch else 2)
+    starts = [("tests", False)] if before_dispatch else [("tests", False), ("coverage", False)]
+    assert progress == [*starts, ("tests", True), ("coverage", True)]
 
 
 def test_instant_error_module_is_counted_as_run(demo_manifest: Path, repo: Path) -> None:

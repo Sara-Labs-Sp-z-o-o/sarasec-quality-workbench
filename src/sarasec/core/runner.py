@@ -13,13 +13,17 @@ import hashlib
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched, groupby
 from pathlib import Path
 
+from sarasec.bundle import BundleError, load_lock
 from sarasec.config.loader import canonical_json
 from sarasec.config.schema import Manifest
-from sarasec.core.adapter import Adapter, AdapterContext
+from sarasec.core.adapter import Adapter, AdapterContext, AdapterResult
 from sarasec.core.executor import CommandPolicy, ExecError
 from sarasec.core.modules import Mode
 from sarasec.core.planner import Plan, PlanEntry, PlanStatus
@@ -34,6 +38,8 @@ from sarasec.findings.models import (
 )
 from sarasec.findings.normalizer import normalize_findings
 from sarasec.findings.redaction import redact
+from sarasec.plugins.adapter import PluginCheckAdapter
+from sarasec.plugins.descriptor import CheckKind
 
 Clock = Callable[[], str]
 ModuleProgress = Callable[[str, ModuleResult | None], None]
@@ -145,51 +151,95 @@ CHECKOUT_VERIFICATION_FAILED = "cannot verify read-only: "
 CHECKOUT_CHANGED = "target checkout was modified during the run"
 
 
-def _run_module(
-    entry: PlanEntry,
-    adapter: Adapter,
-    manifest: Manifest,
-    repo_path: Path,
-    cancel: threading.Event,
-    policy: CommandPolicy,
-    clock: Clock,
-    versions: dict[str, str],
-    before: str | None = None,
-    *,
-    head_sha: str | None = None,
-) -> tuple[ModuleResult, str | None]:
-    """Run one module. Also returns the post-run tree digest (None when it is unknown), which
-    the next module reuses as its pre-run digest since nothing runs in between."""
-    started = time.monotonic()
-    if before is None:
+_ARTIFACT_CHECKS = frozenset(
+    f"org.sarasec.quality/{name}"
+    for name in (
+        "changed_coverage",
+        "coverage",
+        "eslint",
+        "performance_budget",
+        "test_history",
+        "tests",
+        "typescript",
+    )
+)
+
+
+def _entry_batches(
+    plan: Plan, adapters: Mapping[str, Adapter], maximum: int, *, sandbox: bool
+) -> Iterator[tuple[PlanEntry, ...]]:
+    """Only adjacent, release-locked offline quality artifact readers may overlap."""
+    quality_digest = None
+    if sandbox and maximum > 1:
         try:
-            before = snapshot_tree(repo_path)
-        except SnapshotError as exc:
-            why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
-            return _static_result(entry, ModuleStatus.ERROR, why), None
-    ctx = AdapterContext(manifest, repo_path, entry, cancel, policy, head_sha=head_sha)
-    failure = None
+            quality_digest = next(
+                (
+                    package.digest
+                    for package in load_lock()
+                    if package.plugin_id == "org.sarasec.quality"
+                ),
+                None,
+            )
+        except BundleError:
+            pass  # An unreadable release lock disables the parallel path.
+
+    def eligible(entry: PlanEntry) -> bool:
+        plugin = entry.plugin
+        adapter = adapters.get(entry.key)
+        return (
+            quality_digest is not None
+            and plugin is not None
+            and plugin.package_digest == quality_digest
+            and plugin.check_id in _ARTIFACT_CHECKS
+            and entry.mode in {Mode.AUDIT.value, Mode.GATE.value}
+            and entry.status is PlanStatus.PLANNED
+            and not entry.network_active
+            and type(adapter) is PluginCheckAdapter
+            and adapter.registered.available
+            and adapter.registered.plugin.digest == quality_digest
+            and adapter.registered.check_id == plugin.check_id
+            and adapter.registered.check.kind is CheckKind.DETERMINISTIC
+            and not adapter.registered.check.permissions.network
+            and adapter.grant is None
+        )
+
+    for parallel, entries in groupby(plan.entries, key=eligible):
+        yield from batched(entries, maximum if parallel else 1)
+
+
+@dataclass(frozen=True)
+class _Invocation:
+    result: AdapterResult | None
+    failure: str | None = None
+    duration_ms: int = 0
+
+
+def _invoke_module(adapter: Adapter, ctx: AdapterContext) -> _Invocation:
+    if ctx.cancel.is_set():
+        return _Invocation(AdapterResult())
+    started = time.monotonic()
     try:
         result = adapter.run(ctx)
     except ExecError as exc:
-        failure = f"command refused: {redact(str(exc))}"
-        result = None
-    except Exception as exc:  # adapter crash must not look like a clean scan
-        failure = f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
-        result = None
-    duration_ms = int((time.monotonic() - started) * 1000)
+        return _Invocation(None, f"command refused: {redact(str(exc))}")
+    except Exception as exc:  # an adapter crash cannot produce a clean result
+        return _Invocation(None, f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}")
+    return _Invocation(result, duration_ms=int((time.monotonic() - started) * 1000))
 
-    try:
-        after = snapshot_tree(repo_path)
-    except SnapshotError as exc:
-        why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
-        return _static_result(entry, ModuleStatus.ERROR, why), None
-    if before != after:
-        return _static_result(entry, ModuleStatus.ERROR, CHECKOUT_CHANGED), after
+
+def _module_result(
+    entry: PlanEntry,
+    adapter: Adapter,
+    invocation: _Invocation,
+    cancel: threading.Event,
+    clock: Clock,
+    versions: dict[str, str],
+) -> ModuleResult:
+    result = invocation.result
     if result is None:
         return _static_result(
-            entry, ModuleStatus.ERROR, failure or "adapter returned no result"
-        ), after
+            entry, ModuleStatus.ERROR, invocation.failure or "adapter returned no result"
+        )
 
     tool_version = redact(result.tool_version, 64) if result.tool_version else None
     coverage = (
@@ -232,7 +282,7 @@ def _run_module(
         status = ModuleStatus.FINDINGS
     else:
         status = ModuleStatus.PASSED
-    module = ModuleResult(
+    return ModuleResult(
         key=entry.key,
         status=status,
         mode=entry.mode,
@@ -240,11 +290,64 @@ def _run_module(
         engine=entry.engine,
         engine_version=tool_version,
         coverage=coverage,
-        duration_ms=duration_ms,
+        duration_ms=invocation.duration_ms,
         findings=findings,
         plugin=entry.plugin,
     )
-    return module, after
+
+
+def _run_checked(
+    jobs: tuple[tuple[PlanEntry, Adapter], ...],
+    manifest: Manifest,
+    repo_path: Path,
+    cancel: threading.Event,
+    policy: CommandPolicy,
+    clock: Clock,
+    versions: dict[str, str],
+    *,
+    before: str | None,
+    head_sha: str | None,
+) -> tuple[tuple[ModuleResult, ...], str | None]:
+    """Verify the checkout around one dispatch and publish in plan order."""
+
+    def errors(reason: str) -> tuple[ModuleResult, ...]:
+        return tuple(_static_result(entry, ModuleStatus.ERROR, reason) for entry, _ in jobs)
+
+    if before is None:
+        try:
+            before = snapshot_tree(repo_path)
+        except SnapshotError as exc:
+            return errors(CHECKOUT_VERIFICATION_FAILED + redact(str(exc))), None
+
+    def invoke(job: tuple[PlanEntry, Adapter]) -> _Invocation:
+        entry, adapter = job
+        ctx = AdapterContext(manifest, repo_path, entry, cancel, policy, head_sha=head_sha)
+        return _invoke_module(adapter, ctx)
+
+    invoked: tuple[_Invocation, ...]
+    if len(jobs) == 1:
+        invoked = (invoke(jobs[0]),)
+    else:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            try:
+                invoked = tuple(pool.map(invoke, jobs))
+            except KeyboardInterrupt:
+                cancel.set()
+                raise
+            except RuntimeError as exc:
+                reason = f"could not dispatch offline checks: {redact(str(exc))}"
+                invoked = tuple(_Invocation(None, reason) for _ in jobs)
+
+    try:
+        after = snapshot_tree(repo_path)
+    except SnapshotError as exc:
+        return errors(CHECKOUT_VERIFICATION_FAILED + redact(str(exc))), None
+    if before != after:
+        return errors(CHECKOUT_CHANGED), after
+    return tuple(
+        _module_result(entry, adapter, result, cancel, clock, versions)
+        for (entry, adapter), result in zip(jobs, invoked, strict=True)
+    ), after
 
 
 def execute_plan(
@@ -269,13 +372,51 @@ def execute_plan(
     if on_start:
         on_start(run_id, started_at)
     repo_path = repo_path.resolve()
+    adapters = dict(adapters)
     modules: list[ModuleResult] = []
     versions: dict[str, str] = {}
     modules_run = 0
     tree_digest: str | None = None
 
     try:
-        for entry in plan.entries:
+        for batch in _entry_batches(
+            plan, adapters, manifest.execution.max_parallel_checks, sandbox=policy.sandbox
+        ):
+            if len(batch) > 1:
+                if on_module is not None:
+                    for entry in batch:
+                        if cancel.is_set():
+                            break
+                        on_module(entry.key, None)
+                if cancel.is_set():
+                    completed = tuple(
+                        _static_result(entry, ModuleStatus.CANCELLED, "cancelled before start")
+                        for entry in batch
+                    )
+                else:
+                    jobs = tuple((entry, adapters[entry.key]) for entry in batch)
+                    modules_run += len(jobs)
+                    completed, tree_digest = _run_checked(
+                        jobs,
+                        manifest,
+                        repo_path,
+                        cancel,
+                        policy,
+                        clock,
+                        versions,
+                        before=tree_digest,
+                        head_sha=head_sha,
+                    )
+                modules.extend(completed)
+                if on_module is not None:
+                    for result in completed:
+                        try:
+                            on_module(result.key, result)
+                        except KeyboardInterrupt:
+                            # The batch has finished. Publish its remaining outcomes.
+                            cancel.set()
+                continue
+            (entry,) = batch
             if entry.status is PlanStatus.DISABLED:
                 modules.append(
                     _static_result(entry, ModuleStatus.DISABLED, entry.reason or "disabled")
@@ -313,9 +454,8 @@ def execute_plan(
                 if on_module is not None:
                     on_module(entry.key, None)
                 modules_run += 1
-                module, tree_digest = _run_module(
-                    entry,
-                    adapter,
+                (module,), tree_digest = _run_checked(
+                    ((entry, adapter),),
                     manifest,
                     repo_path,
                     cancel,
