@@ -82,7 +82,8 @@ def _checkout_state(repo: Path) -> tuple[str | None, Literal["clean", "dirty", "
         return None, "unknown"
     try:
         result = subprocess.run(
-            ["git", "status", "--porcelain=v1", "--untracked-files=normal"],
+            # Git status normally refreshes and writes the index, even for a clean checkout.
+            ["git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal"],
             cwd=repo,
             check=True,
             capture_output=True,

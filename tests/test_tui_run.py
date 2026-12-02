@@ -1,5 +1,6 @@
 """Run launcher delegates to the shared runner and persists truthful results."""
 
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -15,7 +16,7 @@ from sarasec.core.runner import ModuleProgress
 from sarasec.core.store import Store
 from sarasec.findings.models import RunRecord, RunStatus
 from sarasec.plugins.registry import PluginRegistry
-from sarasec.tui.run import run_local_plan
+from sarasec.tui.run import _checkout_state, run_local_plan
 
 
 def _git_checkout(tmp_path: Path) -> tuple[Path, str]:
@@ -40,6 +41,25 @@ def _git_checkout(tmp_path: Path) -> tuple[Path, str]:
     )
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     return repo, sha
+
+
+def test_observing_the_checkout_does_not_refresh_its_git_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "1")
+    repo, revision = _git_checkout(tmp_path)
+    source = repo / "tracked.txt"
+    stat = source.stat()
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns - 10_000_000_000))
+    index = repo / ".git" / "index"
+    before = index.read_bytes(), index.stat().st_mtime_ns
+
+    assert _checkout_state(repo) == (revision, "clean")
+    assert (index.read_bytes(), index.stat().st_mtime_ns) == before
+
+    source.write_text("updated\n", encoding="utf-8")
+    assert _checkout_state(repo) == (revision, "dirty")
+    assert (index.read_bytes(), index.stat().st_mtime_ns) == before
 
 
 def test_local_run_persists_incomplete_result_without_adapters(tmp_path: Path) -> None:
