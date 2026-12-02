@@ -811,7 +811,10 @@ class ModulesScreen(Screen[None]):
             revision = (
                 f"revision {state.revisions[0].id}" if state.revisions else "repository manifest"
             )
-            text = f"Local · {revision} · Profile: {safe_text(self.profile)} · CI: repo manifest"
+            text = (
+                f"Schema {state.base.manifest.schema_version} · {revision}"
+                f" · Profile: {safe_text(self.profile)} · CI: repo"
+            )
             if state.recovery_reason:
                 text += "\n" + safe_text(state.recovery_reason)
         if self.invalid_plugins:

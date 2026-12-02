@@ -1140,11 +1140,12 @@ async def test_settings_inspects_effective_config_and_reaches_existing_editors(
 
 
 async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> None:
-    from textual.widgets import SelectionList
+    from textual.widgets import OptionList, SelectionList
 
     from sarasec.core.module_config import ModuleConfiguration
     from sarasec.core.planner import Context
     from sarasec.tui.modules import ModulesScreen, ProfileChecksScreen, ProfileDefinitionScreen
+    from sarasec.tui.plan import PlanContextScreen, PlanScreen
 
     store, path = register_demo(tmp_path)
     original = path.read_bytes()
@@ -1174,6 +1175,8 @@ async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> No
         modules = app.screen_stack[-1]
         assert isinstance(modules, ModulesScreen)
         assert "review" in modules.draft.manifest().effective_profiles()
+        help_text = modules.query_one("#modules-help", Static)
+        assert "Schema 1" in str(help_text.content)
         config = ModuleConfiguration(store, "demo-app")
         assert "review" not in config.load().effective.manifest.profiles
         await pilot.press("b")
@@ -1215,6 +1218,26 @@ async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> No
         assert app.query_one("#profile", Select).value == "review"
         assert app.selected_target is not None
         assert app.selected_target.default_profile == "review"
+        await pilot.press("p", "c")
+        async with asyncio.timeout(5):
+            while not (
+                isinstance(app.screen_stack[-1], PlanContextScreen)
+                and isinstance(app.focused, OptionList)
+            ):
+                await pilot.pause(0.02)
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(5):
+            while not isinstance(app.screen_stack[-1], PlanScreen):
+                await pilot.pause(0.02)
+        local_plan = app.screen_stack[-1]
+        assert isinstance(local_plan, PlanScreen)
+        status = local_plan.query_one("#plan-context-status", Static)
+        async with asyncio.timeout(5):
+            while "Cannot preview pull_request" not in str(status.content):
+                await pilot.pause(0.02)
+        detail = local_plan.query_one("#plan-context-error", Static)
+        assert "Choose a repository profile on Targets" in str(detail.content)
+        assert local_plan.plan.profile == "review" and local_plan.plan.context is Context.LOCAL
 
     local = ModuleConfiguration(store, "demo-app").load().effective.manifest
     assert local.execution.default_profile == "review"
@@ -1222,6 +1245,15 @@ async def test_named_profile_and_default_are_saved_locally(tmp_path: Path) -> No
     assert RegistryTargetSource(store).list_targets()[0].default_profile == "review"
     ci = ModuleConfiguration(store, "demo-app", context=Context.PULL_REQUEST).load()
     assert ci.effective == load_manifest(path)
+    env = {"SARASEC_HOME": str(store.home)}
+    for args, expected in (
+        (["--target", "demo-app"], "review"),
+        (["--manifest", str(path)], "standard"),
+        (["--target", "demo-app", "--context", "pull_request"], "standard"),
+    ):
+        result = CliRunner().invoke(cli_app, ["plan", "--json", *args], env=env)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["profile"] == expected
     assert path.read_bytes() == original
     assert not store.list_runs(target_id="demo-app")
 
