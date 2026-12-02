@@ -95,7 +95,7 @@ Behavior that is implemented but not fully covered by automated tests, and safet
 - POSIX resource limits (`RLIMIT_CPU`, `RLIMIT_FSIZE`) in the child have no test.
 - The end-to-end plugin contract suite (`tests/contract/test_plugin_integration.py`) uses independent fixtures on POSIX. Its offline scenario requires a working OS sandbox. Windows CI exercises the supported bundled checks in its separate AppContainer suite. A new first-party or example plugin should be added as a subject in `tests/contract/subjects.py` so it runs through the same scenarios.
 - `max_parallel_checks` is not honored yet; modules run sequentially, so there is no concurrency test.
-- Policy uses the report a CI job produced as its baseline: its integrity is verified, its producer is not authenticated. No GitHub check runs or annotations are published. See [CI, baselines and policy](docs/CI_AND_BASELINES.md#known-limitations).
+- Policy uses the report a CI job produced as its baseline. It verifies report integrity and trusts the CI producer. GitHub feedback uses the existing Actions job. See [CI, baselines and policy](docs/CI_AND_BASELINES.md#known-limitations).
 - Redaction patterns are tested against synthetic secrets only; add cases when a new token format is found.
 - The default quality bundle reads CI reports for TypeScript, ESLint, tests and coverage but never runs those tools, and cannot tell a stale report from a fresh one. Windows stages Ruff and mypy before running them inside AppContainer. Windows mypy reads staged sources and stubs, so unresolved dependency types can make the check incomplete. Details are in the [bundle guide](docs/DEFAULT_BUNDLE.md#known-limitations).
 
