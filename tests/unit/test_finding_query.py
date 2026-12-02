@@ -35,3 +35,25 @@ def test_dash_delimiter_makes_filter_like_text_literal() -> None:
         "quality.ruff", item, str
     )
     assert not FindingQuery.parse("module:foo").matches("quality.ruff", item, str)
+
+
+def test_rule_engine_category_and_quoted_path_filters() -> None:
+    item = finding(path='src/with spaces/"entry".py').model_copy(
+        update={"category": "security", "rule_id": "RULE-001", "engine": "checker"}
+    )
+    query = FindingQuery.parse(
+        r'category:Security rule:RULE-001 path:"src/with spaces/\"entry\".py"'
+    )
+    assert query.matches("security.sast", item, str)
+    assert not query.matches("security.sast", item.model_copy(update={"path": "other.py"}), str)
+    assert FindingQuery.parse("security.sast RULE-001").matches("security.sast", item, str)
+    assert FindingQuery.parse("engine:checker src/").matches("security.sast", item, str)
+    assert not FindingQuery.parse("rule:RULE-002").matches("security.sast", item, str)
+
+
+def test_invalid_quoted_filter_is_literal_search_text() -> None:
+    raw = 'path:"missing closing quote'
+    item = finding(message=raw)
+    parsed = FindingQuery.parse(raw)
+    assert not parsed.filters and parsed.text == raw
+    assert parsed.matches("quality.ruff", item, str)
