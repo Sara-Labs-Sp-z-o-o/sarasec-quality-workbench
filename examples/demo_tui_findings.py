@@ -85,9 +85,13 @@ async def capture_screenshots(
             setup = app.screen_stack[-1]
             if not isinstance(setup, RunScreen):
                 raise RuntimeError("Could not open run setup")
+            async with asyncio.timeout(10):
+                while not setup.ready:
+                    await pilot.pause(0.02)
             setup.query_one("#run-comparison", Collapsible).collapsed = False
             setup.query_one("#run-baseline-file", Input).focus()
             await pilot.pause()
+            await pilot.wait_for_scheduled_animations()
             capture("11-comparison-inputs.png")
             await pilot.press("escape", "h")
         else:
