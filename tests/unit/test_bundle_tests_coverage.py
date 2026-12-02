@@ -439,14 +439,19 @@ def test_test_history_matches_the_scan_head_when_required(
         assert reason in (result.reason or "")
 
 
-@pytest.mark.parametrize("case_name", ("match", "missing_digest", "invalid_digest", "mismatch"))
+@pytest.mark.parametrize(
+    "case_name",
+    ("match", "missing_digest", "invalid_digest", "mismatch", "missing_report", "duplicate_field"),
+)
 def test_junit_history_v2_binds_the_report_bytes(
     tmp_path: Path, repo: Path, case_name: str
 ) -> None:
     first, second = "reports/first.xml", "reports/second.xml"
     put(repo, first, junit(case("a")))
     put(repo, second, junit(case("a", FAIL)))
-    index = json.loads(_history_index(first, second))
+    third = "reports/third.xml"
+    put(repo, third, junit(case("a")))
+    index = json.loads(_history_index(first, second, third))
     index["schema_version"] = 2
     for run in index["runs"]:
         run["sha256"] = hashlib.sha256((repo / run["report"]).read_bytes()).hexdigest()
@@ -455,8 +460,13 @@ def test_junit_history_v2_binds_the_report_bytes(
     elif case_name == "invalid_digest":
         index["runs"][1]["sha256"] = "A" * 64
     elif case_name == "mismatch":
-        put(repo, second, junit(case("a")))
-    put(repo, "reports/history.json", json.dumps(index))
+        put(repo, second, junit(case("a", FAIL)) + "\n")
+    elif case_name == "missing_report":
+        (repo / third).unlink()
+    content = json.dumps(index)
+    if case_name == "duplicate_field":
+        content = content.replace('"schema_version": 2', '"schema_version": 1, "schema_version": 2')
+    put(repo, "reports/history.json", content)
     record = run_key(
         tmp_path,
         repo,
@@ -474,9 +484,15 @@ def test_junit_history_v2_binds_the_report_bytes(
         assert result.status is ModuleStatus.INCOMPLETE and not result.findings
         assert "digest differs from its index" in (result.reason or "")
         assert "junit-history-reports" in record.scanner_versions
+    elif case_name == "missing_report":
+        assert result.status is ModuleStatus.INCOMPLETE and not result.findings
+        assert third in (result.reason or "")
     else:
         assert result.status is ModuleStatus.ERROR and not result.findings
-        assert "require a lowercase SHA-256" in (result.reason or "")
+        error = (
+            "duplicate fields" if case_name == "duplicate_field" else "require a lowercase SHA-256"
+        )
+        assert error in (result.reason or "")
 
 
 def test_test_history_old_package_cannot_pass_a_head_gate(tmp_path: Path, repo: Path) -> None:

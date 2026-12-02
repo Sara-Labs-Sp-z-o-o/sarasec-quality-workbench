@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -24,8 +25,18 @@ def _literal_path(path: object) -> str:
     return _bundle.safe_relative(path).removeprefix("./")
 
 
+def _unique_index_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise CheckError("JUnit history index contains duplicate fields")
+    return fields
+
+
 def _indexed_reports(index: Artifact) -> tuple[str, dict[str, str | None]]:
-    data = _bundle.parse_json(index)
+    try:
+        data = json.loads(index.data.decode("utf-8"), object_pairs_hook=_unique_index_fields)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CheckError("JUnit history index is not valid UTF-8 JSON") from exc
     if (
         not isinstance(data, dict)
         or type(version := data.get("schema_version")) is not int
@@ -81,6 +92,17 @@ def run(config: dict[str, Any]) -> Result:
             versions=versions,
         )
     artifacts = _bundle.find_artifacts(sorted(report_paths))
+    if artifacts.found:
+        versions["junit-history-reports"] = artifacts.fingerprint()
+    digest_index = all(digest is not None for digest in report_paths.values())
+    if digest_index:
+        missing = report_paths.keys() - {artifact.path for artifact in artifacts.found}
+        if missing:
+            return Result(
+                unit="test cases",
+                detail=_bundle.unreadable(sorted(missing), "JUnit history"),
+                versions=versions,
+            )
     identities: set[tuple[int, int]] = set()
     for artifact in artifacts.found:
         info = Path(artifact.path).stat()
@@ -88,9 +110,6 @@ def run(config: dict[str, Any]) -> Result:
         if info.st_ino and identity in identities:
             raise CheckError("history entries must reference distinct report files")
         identities.add(identity)
-    if artifacts.found:
-        versions["junit-history-reports"] = artifacts.fingerprint()
-    for artifact in artifacts.found:
         expected = report_paths[artifact.path]
         if expected is not None and artifact.digest != expected:
             name = _bundle.clean(artifact.path, 120)
@@ -150,7 +169,7 @@ def run(config: dict[str, Any]) -> Result:
     else:
         analyzed = comparable
         detail = f"{comparable} test case(s) compared across {len(artifacts.found)} indexed runs"
-        if all(digest is not None for digest in report_paths.values()):
+        if digest_index:
             detail += " (report digests verified)"
     return Result(
         findings=findings, analyzed=analyzed, unit="test cases", detail=detail, versions=versions
