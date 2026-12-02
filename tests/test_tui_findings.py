@@ -258,12 +258,19 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
             "coordinator preview to mount",
         )
         preview = app.screen.query_one("#coordinator-summary", Static)
-        await until(pilot, lambda: isinstance(preview.content, Syntax), "the prepared summary")
+        await until(
+            pilot, lambda: "Run metadata and counts only" in render_text(preview.content), "summary"
+        )
+        assert sensitive_path not in render_text(preview.content)
+        field = app.screen.query_one("#coordinator-origin", Input)
+        await until(pilot, lambda: field.has_focus, "coordinator origin focus")
+        await pilot.press("down", "v")
+        await until(pilot, lambda: isinstance(preview.content, Syntax), "the JSON preview")
         assert isinstance(preview.content, Syntax)
         assert sensitive_path not in preview.content.code
         assert json.loads(preview.content.code) == summarize(run).model_dump(mode="json")
-        field = app.screen.query_one("#coordinator-origin", Input)
         status = app.screen.query_one("#coordinator-destination", Static)
+        await pilot.press("tab")
         await until(pilot, lambda: field.has_focus, "coordinator origin focus")
         field.insert_text_at_cursor("https://coordinator.example\x1b[31m")
         assert not field.value
@@ -284,6 +291,10 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
             pilot,
             lambda: "https://coordinator.example:443" in str(status.content),
             "normalized coordinator destination",
+        )
+        await pilot.press("v")
+        await until(
+            pilot, lambda: "Run metadata and counts only" in render_text(preview.content), "summary"
         )
         await pilot.press("escape")
         assert isinstance(app.screen, ResultsScreen)

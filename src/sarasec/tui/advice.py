@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 from textual import work
 from textual.app import ComposeResult
@@ -22,11 +23,37 @@ from sarasec.tui.inputs import PrintableInput
 from sarasec.tui.request_preview import RequestPreviewScreen
 
 
+def _request_facts(result: dict[str, Any]) -> tuple[tuple[str, object], ...]:
+    limits = result["limits"]
+    source = "Redacted patch and diagnostic metadata" if result["sends_source"] else "Metadata only"
+    approval = result.get("allow_cloud_review", result.get("allow_local_review"))
+    facts = (
+        ("Provider", result["provider"]),
+        ("Model", result["model"]),
+        ("Destination", result["origin"]),
+        ("Data scope", source),
+        ("Selected findings", result["selected_findings"]),
+        ("Approval configured", "Yes" if approval else "No"),
+        ("Max input tokens", limits["max_input_tokens"]),
+        ("Max output tokens", limits["max_output_tokens"]),
+        ("Max total tokens", limits["max_total_tokens"]),
+        ("Timeout", f"{limits['timeout_s']} s"),
+        ("Retain advice", "Yes" if result["retain_advice"] else "No"),
+    )
+    if "max_cost_micro_usd" in limits:
+        return (*facts, ("Cost ceiling (µUSD)", limits["max_cost_micro_usd"]))
+    return facts
+
+
 class AdvicePreviewScreen(Screen[None]):
     """Show exact outbound inputs without contacting the model provider."""
 
     AUTO_FOCUS = "#advice-checkout"
-    BINDINGS = [Binding("escape", "back", "Back")]
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("down", "next_field", show=False, priority=True),
+        Binding("up", "previous_field", show=False, priority=True),
+    ]
     CSS = """
     #advice-content { height: 1fr; padding: 0 1; }
     #advice-content Static, #advice-preview-patch, #advice-status { height: auto; }
@@ -36,7 +63,7 @@ class AdvicePreviewScreen(Screen[None]):
     def __init__(self, manifest: LoadedManifest) -> None:
         super().__init__()
         self.manifest = manifest
-        self.prepared_request: str | None = None
+        self.prepared_request: dict[str, Any] | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -51,7 +78,13 @@ class AdvicePreviewScreen(Screen[None]):
             yield PrintableInput(id="advice-checkout")
             yield Checkbox("Include redacted review patch", id="advice-preview-patch")
             yield Button("Preview request", id="advice-preview-request")
-        yield ShortcutFooter()
+        yield ShortcutFooter(include_app_navigation=False, include_palette=True)
+
+    def action_next_field(self) -> None:
+        self.focus_next()
+
+    def action_previous_field(self) -> None:
+        self.focus_previous()
 
     def on_input_changed(self, event: PrintableInput.Changed) -> None:
         self.query_one("#advice-status", Static).update("")
@@ -70,9 +103,15 @@ class AdvicePreviewScreen(Screen[None]):
 
     def _show_request(self) -> None:
         if self.prepared_request is not None and self.app.screen is self:
-            body, self.prepared_request = self.prepared_request, None
+            request, self.prepared_request = self.prepared_request, None
             self.query_one("#advice-status", Static).update("")
-            self.app.push_screen(RequestPreviewScreen("Model review request preview", body))
+            self.app.push_screen(
+                RequestPreviewScreen(
+                    "Model review request preview",
+                    json.dumps(request, indent=2),
+                    _request_facts(request),
+                )
+            )
 
     @work
     async def _prepare(self) -> None:
@@ -113,7 +152,7 @@ class AdvicePreviewScreen(Screen[None]):
                 checkout.disabled = patch.disabled = button.disabled = False
                 if self.app.screen is self:
                     button.focus()
-        self.prepared_request = json.dumps(result, indent=2)
+        self.prepared_request = result
         self._show_request()
 
     def action_back(self) -> None:
