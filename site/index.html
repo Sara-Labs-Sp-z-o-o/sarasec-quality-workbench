@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A guided demo of SaraSec Quality Workbench, from planning checks to reviewing and exporting findings.">
+  <meta name="description" content="SaraSec Quality Workbench demo.">
   <meta name="color-scheme" content="dark">
   <title>SaraSec Quality Workbench · Demo</title>
   <link rel="stylesheet" href="style.css">
@@ -12,38 +12,38 @@
 <body>
   <a class="skip" href="#walkthrough">Skip to the walkthrough</a>
   <header class="masthead wrap">
-    <a class="wordmark" href="#top">SaraSec <span>Quality Workbench</span></a>
+    <a class="wordmark" href="#top">Sara Labs</a>
     <a class="repo" href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">Source on GitHub</a>
   </header>
   <main id="top">
     <section class="hero wrap" aria-labelledby="title">
       <div class="hero-copy">
-        <h1 id="title"><span>Verify</span><span>AI-assisted</span><span>code.</span></h1>
-        <p class="lead">SaraSec brings repeatable quality and security checks into local development and CI. See what the plan covers, compare results with a baseline, and inspect what needs human review.</p>
+        <h1 id="title">SaraSec</h1>
+        <p class="lead">Quality and security checks for AI-assisted code, locally and in CI.</p>
         <div class="hero-links">
-          <a class="primary" href="#walkthrough">Explore the walkthrough</a>
-          <a href="#run-it">Try it locally</a>
+          <a class="primary" href="#walkthrough">View demo</a>
+          <a href="#run-it">Run locally</a>
         </div>
       </div>
       <nav class="workflow" aria-label="Walkthrough steps">
         <ol>
-          <li><a href="#plan"><span class="marker" aria-hidden="true">P</span><span class="step-label">Plan <small>See which checks will run</small></span></a></li>
-          <li><a href="#comparison"><span class="marker" aria-hidden="true">C</span><span class="step-label">Compare <small>Review against a saved run</small></span></a></li>
-          <li><a href="#finding"><span class="marker" aria-hidden="true">↵</span><span class="step-label">Inspect <small>Read the finding and its evidence</small></span></a></li>
-          <li><a href="#export"><span class="marker" aria-hidden="true">E</span><span class="step-label">Export <small>Preview the full report</small></span></a></li>
+          <li><a href="#plan"><span class="marker" aria-hidden="true"></span><span class="step-label">Plan</span></a></li>
+          <li><a href="#comparison"><span class="marker" aria-hidden="true"></span><span class="step-label">Compare</span></a></li>
+          <li><a href="#finding"><span class="marker" aria-hidden="true"></span><span class="step-label">Findings</span></a></li>
+          <li><a href="#export"><span class="marker" aria-hidden="true"></span><span class="step-label">Export</span></a></li>
         </ol>
       </nav>
     </section>
     <section class="walkthrough" id="walkthrough" aria-labelledby="walkthrough-title">
       <div class="wrap">
-        <h2 id="walkthrough-title">From a plan to a reviewable report</h2>
-        <p class="intro">Follow a synthetic project through the terminal interface. Each image is captured from SaraSec. Open any capture to see it full size in its original colors.</p>
+        <h2 id="walkthrough-title">Demo</h2>
+        <p class="intro">The demo uses synthetic data. Select an image to open the original capture.</p>
         <article class="step" id="plan" aria-labelledby="plan-title">
           <div class="step-copy">
-            <h3 id="plan-title">See what will be checked</h3>
-            <p>Open the plan to see which checks the profile selects and which adapters are available. Configuration shows where each mode comes from and the thresholds used by gate checks.</p>
-            <p class="keys"><kbd>P</kbd> Plan <span>then</span> <kbd>D</kbd> Configuration</p>
-            <p><a href="captures/03-run.png">Open the plan preview capture</a></p>
+            <h3 id="plan-title">Check configuration</h3>
+            <p>Check modes, their sources, and gate thresholds.</p>
+            <p>Press <kbd>P</kbd>, then <kbd>D</kbd>.</p>
+            <p><a href="captures/03-run.png">Plan preview</a></p>
           </div>
           <figure>
             <a href="captures/10-plan-configuration.png" aria-label="Open the full-size Plan Configuration capture"><img src="captures/10-plan-configuration.png" alt="Plan Configuration lists checks with a mode, planner decision and settings such as the gate threshold"></a>
@@ -51,9 +51,8 @@
         </article>
         <article class="step" id="comparison" aria-labelledby="comparison-title">
           <div class="step-copy">
-            <h3 id="comparison-title">Compare with a reference run</h3>
-            <p>Set an earlier run as the reference, then compare it with a later run. Compare recorded verdicts and coverage side by side, and check which scanner versions or configuration values changed.</p>
-            <p class="keys"><kbd>H</kbd> History <span>then</span> <kbd>B</kbd> Set reference <span>and</span> <kbd>C</kbd> Compare</p>
+            <h3 id="comparison-title">Run comparison</h3>
+            <p>Open History with <kbd>H</kbd>. Set a reference run with <kbd>B</kbd>, then select another run and press <kbd>C</kbd>.</p>
           </div>
           <figure>
             <a href="captures/13-compare.png" aria-label="Open the full-size run comparison capture"><img src="captures/13-compare.png" alt="Two stored synthetic runs compared side by side, including their recorded results and findings counts" loading="lazy"></a>
@@ -61,9 +60,8 @@
         </article>
         <article class="step" id="finding" aria-labelledby="finding-title">
           <div class="step-copy">
-            <h3 id="finding-title">Inspect the evidence</h3>
-            <p>Open a finding to see the file and line, why the check flagged it, and suggested remediation. The example flags an authorization check for human review.</p>
-            <p class="keys"><kbd>Enter</kbd> Open the selected finding</p>
+            <h3 id="finding-title">Finding details</h3>
+            <p>Select a finding and press <kbd>Enter</kbd>.</p>
           </div>
           <figure>
             <a href="captures/05-finding-detail.png" aria-label="Open the full-size Finding Detail capture"><img src="captures/05-finding-detail.png" alt="A synthetic authorization finding with a file location, example evidence and remediation guidance" loading="lazy"></a>
@@ -71,9 +69,8 @@
         </article>
         <article class="step" id="export" aria-labelledby="export-title">
           <div class="step-copy">
-            <h3 id="export-title">Preview the stored report</h3>
-            <p>Export the full run from Results or Finding Detail. Preview the Markdown report before saving, or select a format such as JSON or SARIF for downstream tooling.</p>
-            <p class="keys"><kbd>E</kbd> Export run <span>then</span> choose Preview</p>
+            <h3 id="export-title">Report preview</h3>
+            <p>Press <kbd>E</kbd> in Results or Finding Detail, then choose Preview.</p>
           </div>
           <figure>
             <a href="captures/06-export-preview.png" aria-label="Open the full-size report preview capture"><img src="captures/06-export-preview.png" alt="Rendered Markdown export preview for the synthetic report, showing its recorded policy verdict and finding details" loading="lazy"></a>
@@ -83,8 +80,8 @@
     </section>
     <section class="local wrap" id="run-it" aria-labelledby="run-title">
       <div>
-        <h2 id="run-title">Try the same demo locally</h2>
-        <p>From the repository checkout, with Python 3.12+ and uv installed, run the demo to seed two synthetic reports in a temporary store. The demo runs without invoking scanners.</p>
+        <h2 id="run-title">Run locally</h2>
+        <p>Run from the repository root with Python 3.12+ and uv. The demo loads two sample reports without running scanners.</p>
       </div>
       <div class="command">
         <button type="button" class="copy" hidden>Copy commands</button>

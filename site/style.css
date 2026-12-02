@@ -32,7 +32,6 @@ button { font: inherit; }
 
 .masthead { border-bottom: 1px solid var(--line); }
 .wordmark { font-weight: 700; text-decoration: none; }
-.wordmark span { margin-inline-start: .5rem; color: var(--muted); font-weight: 400; }
 .repo, .footer { font-size: .9375rem; }
 
 .hero {
@@ -51,7 +50,6 @@ h1 {
   text-transform: uppercase;
 }
 
-h1 span { display: block; }
 h2 { font-size: clamp(1.9rem, 3.8vw, 3rem); letter-spacing: -.045em; }
 h3 { font-size: clamp(1.4rem, 2.5vw, 2rem); letter-spacing: -.035em; }
 .lead { max-width: 39ch; color: var(--muted); font-size: clamp(1.0625rem, 1.5vw, 1.25rem); }
@@ -89,20 +87,16 @@ h3 { font-size: clamp(1.4rem, 2.5vw, 2rem); letter-spacing: -.035em; }
 }
 
 .marker {
-  display: grid;
-  place-items: center;
   width: 3rem;
   aspect-ratio: 1;
   border: 2px solid var(--ink);
   border-radius: 50%;
-  font: 1rem/1 var(--mono);
   background: var(--paper);
 }
 
 .workflow a:hover .marker, .workflow a:focus-visible .marker { background: var(--ink); color: var(--paper); }
 .workflow a:hover .step-label { text-decoration: underline; }
 .step-label { font-size: 1.1875rem; font-weight: 700; line-height: 1.2; text-transform: uppercase; }
-.step-label small { display: block; margin-top: .25rem; font-size: .9375rem; font-weight: 400; text-transform: none; color: var(--muted); }
 
 .walkthrough { border-block: 1px solid var(--line); padding-block: clamp(2.5rem, 6vw, 5rem); }
 .intro { color: var(--muted); max-width: 60ch; margin-block: .875rem 2rem; }
@@ -122,8 +116,7 @@ h3 { font-size: clamp(1.4rem, 2.5vw, 2rem); letter-spacing: -.035em; }
 figure { margin: 0; min-width: 0; }
 figure a { display: block; border: 1px solid var(--line); background: var(--surface); }
 img { display: block; width: 100%; height: auto; filter: grayscale(1); }
-.keys { font: .9375rem/1.7 var(--mono); }
-kbd { border: 1px solid var(--ink); padding: .125em .35em; color: var(--ink); font: inherit; }
+kbd { border: 1px solid var(--ink); padding: .125em .35em; color: var(--ink); font: .9375em/1.5 var(--mono); }
 
 .local {
   display: grid;
@@ -150,5 +143,4 @@ pre code { font: .9375rem/1.65 var(--mono); }
 
 @media (max-width: 30rem) {
   .wrap { width: calc(100% - 2rem); }
-  .wordmark span { display: none; }
 }
