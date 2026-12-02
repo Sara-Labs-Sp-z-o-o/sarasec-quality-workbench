@@ -246,7 +246,7 @@ Implement PRs in small, tested increments; E-FPR01/E-FPR02 should become usable 
 - [ ] TUI and CLI produce identical plans/verdicts for the same config and source revisions. [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)
 - [x] AI and PostHog results show the advisory label, source evidence and the module's recorded data scope. Offline previews show the destination, model advice approval requirements and PostHog request bounds. [Advisory results tests](../../tests/test_tui_findings.py) and [request preview tests](../../tests/test_tui_plugins.py)
 - [ ] Scanner output, filenames, PR messages and model text cannot execute terminal escape sequences or escape into a subprocess command.
-- [ ] Async run progress, cancellation, partial failure, invalid config and storage errors have test coverage.
+- [x] Run-screen tests cover asynchronous progress for overlapping checks, cancellation, partial failure, invalid setup, and storage failures. [Run-screen tests](../../tests/test_tui_run.py)
 - [ ] A full workflow (select target -> toggle -> dry-run -> scan -> inspect new issue -> export brief) is reproducible with fixture repositories.
 
 ## 13. Source and contract references

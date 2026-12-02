@@ -1084,6 +1084,61 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         assert store.get_run(previous.run_id) == previous
 
 
+async def test_progress_keeps_other_checks_active_after_a_partial_failure(tmp_path: Path) -> None:
+    from time import monotonic
+
+    from textual.widgets import Static
+
+    from sarasec.findings.models import Coverage, ModuleResult, ModuleStatus
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: screen.ready, "run setup")
+        screen.running = True
+        screen.run_started_at = monotonic()
+        progress = screen.query_one("#run-progress", Static)
+
+        def rendered() -> str:
+            return render_text(progress.content, width=80)
+
+        screen._post_progress("quality.tests", None)
+        screen._post_progress("quality.coverage", None)
+        await _until(
+            pilot,
+            lambda: "Running: quality.coverage, quality.tests" in rendered(),
+            "both artifact readers to show as active",
+        )
+        failed = ModuleResult(
+            key="quality.coverage", mode="audit", status=ModuleStatus.ERROR, reason="bad artifact"
+        )
+        screen._post_progress(failed.key, failed)
+        await _until(
+            pilot, lambda: "Running: quality.tests" in rendered(), "remaining active check"
+        )
+        assert "quality.coverage, quality.tests" not in rendered()
+        assert "quality.coverage" in rendered() and "error" in rendered()
+
+        passed = ModuleResult(
+            key="quality.tests",
+            mode="audit",
+            status=ModuleStatus.PASSED,
+            coverage=Coverage(analyzed=1, unit="test cases"),
+        )
+        screen._post_progress(passed.key, passed)
+        await _until(pilot, lambda: "passed" in rendered(), "passing outcome")
+        assert "Running:" not in rendered()
+        assert "error" in rendered()
+        assert tuple(screen.recent_results) == (failed, passed)
+
+
 async def test_progress_burst_preserves_every_activity_event_before_finish(tmp_path: Path) -> None:
     from time import monotonic
 
