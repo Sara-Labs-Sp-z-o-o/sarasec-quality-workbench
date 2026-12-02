@@ -138,6 +138,7 @@ jobs:
           uv run pytest -q --durations=10 tests/unit/test_windows_appcontainer.py `
             tests/unit/test_bundle_cli.py::test_documented_offline_artifact_demo `
             tests/unit/test_bundle_cli.py::test_cli_run_reads_reports_inside_the_sandbox `
+            tests/unit/test_bundle_cli.py::test_cli_run_reads_scoped_coverage_and_junit_history `
             tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
             tests/unit/test_bundle_cli.py::test_cli_run_checks_test_integrity_and_budgets_inside_the_sandbox `
             tests/unit/test_bundle_dependencies.py::test_sandboxed_dependency_reader_maps_the_original_lockfile `

@@ -214,6 +214,88 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
 
 
 @needs_bundle_sandbox
+def test_cli_run_reads_scoped_coverage_and_junit_history(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    reports = repo / "reports"
+    reports.mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_bytes(b"first = 1\nsecond = 2\n")
+    diff = tmp_path / "change.diff"
+    diff.write_bytes(
+        b"diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
+        b"@@ -2 +2 @@\n-second = 1\n+second = 2\n"
+    )
+    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    assert scope.exit_code == 0, scope.output
+    (reports / "changed.json").write_text(scope.output, encoding="utf-8")
+    (reports / "coverage.info").write_bytes(
+        b"SF:src/app.py\nDA:1,1\nDA:2,0\nLF:2\nLH:1\nend_of_record\n"
+    )
+    for run_id, body in [("first", ""), ("second", "<failure/>")]:
+        (reports / f"{run_id}.xml").write_text(
+            f'<testsuite><testcase classname="app" name="test_app" file="src/app.py">'
+            f"{body}</testcase></testsuite>",
+            encoding="utf-8",
+        )
+    (reports / "history.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "revision": "a" * 40,
+                "environment": "test-local",
+                "runs": [
+                    {"id": run_id, "report": f"reports/{run_id}.xml"}
+                    for run_id in ("first", "second")
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(
+        """\
+schema_version: 1
+target: {id: demo, repository: example-org/demo, languages: [python]}
+profiles: {p: [org.sarasec.quality/changed_coverage, org.sarasec.quality/test_history]}
+plugin_checks:
+  org.sarasec.quality/changed_coverage:
+    mode: audit
+    settings:
+      reports: [reports/coverage.info]
+      changed_scope: reports/changed.json
+      min_changed_line_percent: 100
+  org.sarasec.quality/test_history:
+    mode: audit
+    settings: {history_index: reports/history.json}
+""",
+        encoding="utf-8",
+    )
+    added = runner.invoke(app, ["plugins", "bundle", "add"])
+    assert added.exit_code == 0, added.output
+    before = {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
+    result = runner.invoke(
+        app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    record = json.loads(result.output)
+    assert record["verdict"]["status"] == "passed"
+    expected = {
+        f"{PLUGIN_ID}/changed_coverage": (
+            "coverage.changed-line-below-threshold",
+            "changed-line coverage 0.0% (0/1)",
+        ),
+        f"{PLUGIN_ID}/test_history": ("test.history.flaky", "1 test case(s) compared"),
+    }
+    assert {module["key"] for module in record["modules"]} == set(expected)
+    for module in record["modules"]:
+        assert module["status"] == "findings", module
+        rule, detail = expected[module["key"]]
+        assert detail in module["coverage"]["detail"]
+        assert [item["rule_id"] for item in module["findings"]] == [rule]
+    assert {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()} == before
+
+
+@needs_bundle_sandbox
 def test_cli_run_checks_source_inside_the_sandbox(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     duplicate = "def copied():\n    value = 1\n    value += 2\n    return value\n"
