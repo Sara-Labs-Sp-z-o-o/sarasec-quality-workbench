@@ -312,7 +312,7 @@ TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.
 - [ ] No production dynamic scan can be invoked via CLI, TUI, CI or remote API.
 - [ ] Secrets, real user content and private-source payloads are not uploaded to the workbench store or LLM providers by default.
 - [x] CLI and terminal TUI use the **same** configuration, planner, runner, state and policy services. [Architecture overview](../../docs/ARCHITECTURE.md) and [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)
-- [ ] CI exit codes and reports are reproducible and useful to a coding agent. [CI contract](../../docs/CI_AND_BASELINES.md), [policy tests](../../tests/unit/test_policy_engine.py) and [CLI policy tests](../../tests/unit/test_cli_policy.py)
+- [x] Repeated PR checks on the same evidence produce the same exit code, report digest, verdict and agent tasks. The brief identifies each blocking finding, its source location and how to verify the fix. [CI contract](../../docs/CI_AND_BASELINES.md) and [CLI policy and export tests](../../tests/unit/test_cli_policy.py)
 
 ## 13. Tool references
 
