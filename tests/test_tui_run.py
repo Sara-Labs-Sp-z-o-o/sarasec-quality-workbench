@@ -280,7 +280,8 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
 async def test_tui_and_cli_apply_the_same_baseline_diff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline_origin: str
 ) -> None:
-    import json
+    from datetime import date
+    from functools import partial
 
     from textual.widgets import Collapsible, Input, Select, Static
     from typer.testing import CliRunner
@@ -288,6 +289,7 @@ async def test_tui_and_cli_apply_the_same_baseline_diff(
     from sarasec.cli.app import app as cli_app
     from sarasec.core.adapter import AdapterContext, AdapterResult
     from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity, Span
+    from sarasec.policy import evaluate
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.run import RunScreen
@@ -318,6 +320,9 @@ async def test_tui_and_cli_apply_the_same_baseline_diff(
     def adapters() -> dict[str, Scanner]:
         return {Scanner.key: Scanner()}
 
+    policy_at_fixed_date = partial(evaluate, today=date(2026, 1, 1))
+    monkeypatch.setattr("sarasec.tui.run.evaluate", policy_at_fixed_date)
+    monkeypatch.setattr("sarasec.cli.app.evaluate", policy_at_fixed_date)
     monkeypatch.setattr("sarasec.tui.run.default_adapters", adapters)
     monkeypatch.setattr("sarasec.cli.app.default_adapters", adapters)
     repo, base_sha = _git_checkout(tmp_path)
@@ -440,7 +445,11 @@ checks: {quality: {ruff: {mode: gate}}}
         ],
     )
     assert result.exit_code == 1, result.output
-    assert json.loads(result.output)["verdict"] == verdict.model_dump(mode="json")
+    cli_record = RunRecord.model_validate_json(result.output)
+    assert cli_record.plan_digest == screen.record.plan_digest == plan.digest
+    assert cli_record.head_sha == screen.record.head_sha == head
+    assert cli_record.base_sha == screen.record.base_sha == base_sha
+    assert cli_record.verdict == verdict
 
 
 @pytest.mark.parametrize("open_help", [False, True])
