@@ -45,6 +45,23 @@ def test_rename_list_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.parametrize(
+    ("header", "source"),
+    [('"a/src\\\\old.py"', '"src\\\\old.py"'), ("a/unrelated.py", "old.py")],
+)
+def test_comparison_diff_requires_canonical_consistent_rename_paths(
+    tmp_path: Path, header: str, source: str
+) -> None:
+    diff = write(
+        tmp_path,
+        f"diff --git {header} b/moved.py\nsimilarity index 100%\n"
+        f"rename from {source}\nrename to moved.py\n",
+        "change.diff",
+    )
+    with pytest.raises(BaselineError, match="could not be read reliably"):
+        load_mod.load_comparison_files(diff, None)
+
+
+@pytest.mark.parametrize(
     "kind", ["truncated", "colored", "utf16", "undecodable_path", "undecodable_quoted_path"]
 )
 def test_comparison_files_reject_unreliable_patches(tmp_path: Path, kind: str) -> None:

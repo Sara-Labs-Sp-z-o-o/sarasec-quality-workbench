@@ -105,6 +105,18 @@ def _path(raw: str, prefix: str, *, strict: bool = False) -> str | None:
     return normalize_path(name[len(prefix) :])
 
 
+def _rename_path(raw: str, *, strict: bool) -> str | None:
+    name = decode_git_path(raw)
+    if name is None:
+        return None
+    path = normalize_path(name)
+    return None if strict and path != name else path
+
+
+def _rename_header_token(raw: str, prefix: str) -> str:
+    return f'"{prefix}/{raw[1:]}' if raw.startswith('"') else f"{prefix}/{raw}"
+
+
 def _change_prefix(token: str, prefix: str) -> str:
     return f'"{prefix}/{token[3:]}' if token.startswith('"') else f"{prefix}/{token[2:]}"
 
@@ -145,10 +157,12 @@ def parse_diff(text: str, *, strict: bool = False) -> LineMap:
     files: dict[str, list[Hunk]] = {}
     added: set[str] = set()
     renames: dict[str, str] = {}
+    rename_sources: set[str] = set()
     reliable = True
     current: str | None = None
     from_dev_null = False
     rename_from: str | None = None
+    rename_token = ""
     header = old_token = ""
     metadata: set[str] = set()
     hashes: tuple[str, str] | None = None
@@ -195,23 +209,36 @@ def parse_diff(text: str, *, strict: bool = False) -> LineMap:
             has_old_path = has_pair = saw_hunk = deleted = False
             old_end = new_end = 0
             current, from_dev_null, rename_from = None, False, None
+            rename_token = ""
         elif line.startswith("rename from "):
             if strict and not in_file:
                 reliable = False
-            raw_from = decode_git_path(line[len("rename from ") :])
-            rename_from = normalize_path(raw_from) if raw_from is not None else None
+            rename_token = line[len("rename from ") :]
+            rename_from = _rename_path(rename_token, strict=strict)
             if rename_from is None:
                 reliable = False
         elif line.startswith("rename to "):
             if strict and not in_file:
                 reliable = False
             metadata.add("rename")
-            raw_to = decode_git_path(line[len("rename to ") :])
-            new = normalize_path(raw_to) if raw_to is not None else None
+            destination = line[len("rename to ") :]
+            new = _rename_path(destination, strict=strict)
+            recorded_move = (
+                f"{_rename_header_token(rename_token, 'a')} "
+                f"{_rename_header_token(destination, 'b')}"
+            )
             if new is None or rename_from is None:
+                reliable = False
+            elif strict and (
+                new == rename_from
+                or new in renames
+                or rename_from in rename_sources
+                or header != recorded_move
+            ):
                 reliable = False
             else:
                 renames[new] = rename_from
+                rename_sources.add(rename_from)
         elif line.startswith("--- "):
             if strict and (not in_file or has_old_path):
                 reliable = False
