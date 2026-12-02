@@ -4,21 +4,32 @@ import asyncio
 from io import StringIO
 from pathlib import Path
 
+import pytest
 import yaml
 from rich.console import Console
 from rich.table import Table
 from textual.containers import VerticalScroll
 from textual.widgets import OptionList, Select, Static
+from tui_render_support import render_text
 
+from sarasec.bundle import BUNDLE_DIR
 from sarasec.config.loader import load_manifest
 from sarasec.config.schema import Manifest
 from sarasec.core.module_config import ModuleConfiguration
 from sarasec.core.planner import Context, PlanStatus, build_plan
 from sarasec.core.store import Store
+from sarasec.plugins.package import package_digest
+from sarasec.plugins.registry import register_package
 from sarasec.tui.app import WorkbenchApp
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
-from sarasec.tui.plan import PlanContextScreen, PlanScreen, render_plan
+from sarasec.tui.plan import (
+    PlanConfigurationScreen,
+    PlanContextScreen,
+    PlanScreen,
+    _render_override,
+    render_plan,
+)
 
 
 def registered_target(tmp_path: Path) -> tuple[Store, Path]:
@@ -147,8 +158,12 @@ async def test_plan_refuses_manifest_that_becomes_invalid(tmp_path: Path) -> Non
         assert "Cannot open plan:" in str(app.query_one("#selection", Static).render())
 
 
+@pytest.mark.parametrize(
+    ("context", "offset"),
+    [(Context.PULL_REQUEST, 1), (Context.SCHEDULED, 2), (Context.MANUAL, 3)],
+)
 async def test_context_preview_uses_repository_configuration_and_cannot_launch(
-    tmp_path: Path,
+    tmp_path: Path, context: Context, offset: int
 ) -> None:
     store, path = registered_target(tmp_path)
     config = ModuleConfiguration(store, "demo-app")
@@ -174,9 +189,9 @@ async def test_context_preview_uses_repository_configuration_and_cannot_launch(
                 isinstance(app.screen, PlanContextScreen) and isinstance(app.focused, OptionList)
             ):
                 await pilot.pause(0.02)
-        await pilot.press("down", "enter")
+        await pilot.press(*(("down",) * offset + ("enter",)))
         async with asyncio.timeout(5):
-            while not showing(Context.PULL_REQUEST):
+            while not showing(context):
                 await pilot.pause(0.02)
 
         assert screen.manifest == state.base.manifest
@@ -186,13 +201,20 @@ async def test_context_preview_uses_repository_configuration_and_cannot_launch(
         await pilot.press("r")
         assert screen.is_active
 
+        await pilot.press("d")
+        configuration = app.screen_stack[-1]
+        assert isinstance(configuration, PlanConfigurationScreen)
+        assert configuration.plan is screen.plan and configuration.manifest == state.base.manifest
+        await pilot.press("escape")
+        assert screen.is_active
+
         await pilot.press("c")
         async with asyncio.timeout(5):
             while not (
                 isinstance(app.screen, PlanContextScreen) and isinstance(app.focused, OptionList)
             ):
                 await pilot.pause(0.02)
-        await pilot.press("up", "enter")
+        await pilot.press(*(("up",) * offset + ("enter",)))
         async with asyncio.timeout(5):
             while not showing(Context.LOCAL):
                 await pilot.pause(0.02)
@@ -249,3 +271,76 @@ async def test_repository_preview_survives_an_unusable_local_revision(tmp_path: 
         assert screen.is_active
     assert path.read_bytes() == original
     assert not store.list_runs(target_id="demo-app")
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_plan_configuration_inspects_inputs_without_running(
+    tmp_path: Path, disabled: bool
+) -> None:
+    store, path = registered_target(tmp_path)
+    payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+    artifact = f"reports/{'a' * 160}/{'b' * 150}/coverage.json"
+    payload["target"]["artifacts"] = {"coverage": artifact}
+    payload["profiles"]["standard"] = ["quality.coverage", "security.sast", "example.plugin/check"]
+    if disabled:
+        payload["checks"]["quality"]["coverage"]["mode"] = "off"
+    payload["plugin_checks"] = {
+        "org.sarasec.quality/coverage": {"mode": "audit", "settings": {"min_line_percent": 85}},
+        "example.plugin/check": {
+            "mode": "audit",
+            "settings": {"credentials": ["synthetic-private-a", "synthetic-private-b"]},
+        },
+    }
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    original = path.read_bytes()
+    package = BUNDLE_DIR / "quality"
+    register_package(store, package, package_digest(package))
+    app = WorkbenchApp(RegistryTargetSource(store))
+
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.press("down", "enter", "p")
+        plan_screen = app.screen
+        assert isinstance(plan_screen, PlanScreen)
+        await pilot.press("d")
+        screen = app.screen_stack[-1]
+        assert isinstance(screen, PlanConfigurationScreen)
+        output = screen.query_one("#plan-configuration-report", Static)
+        wide = render_text(output.content)
+        assert artifact in "".join(wide.split()) and "Languages: python" in wide
+        assert "Gate threshold:" in wide and "Source: ci_artifacts" not in wide
+        assert ("Plugin version:" in wide) is not disabled
+        assert ("min_line_percent = 85" in wide) is not disabled
+        assert "Override values unavailable" in wide and "synthetic-private" not in wide
+        if disabled:
+            assert wide.count("Override values unavailable") == 2
+
+        viewport = screen.query_one(VerticalScroll)
+        async with asyncio.timeout(5):
+            while not viewport.has_focus:
+                await pilot.pause(0.02)
+        await pilot.resize_terminal(36, 12)
+        narrow = render_text(output.content, width=36)
+        assert "Check configuration" in narrow
+        assert ("min_line_percent = 85" in narrow) is not disabled
+        await pilot.press("end")
+        async with asyncio.timeout(5):
+            while not viewport.scroll_y:
+                await pilot.pause(0.02)
+
+        await pilot.press("r")
+        assert screen.is_active
+        await pilot.press("escape")
+        assert plan_screen.is_active
+    assert path.read_bytes() == original
+    assert not store.list_runs(target_id="demo-app")
+
+
+def test_override_redaction_hides_an_entire_sensitive_list() -> None:
+    assert _render_override("api_tokens", ["first", "second"]) == "api_tokens = [REDACTED]"
+    sensitive_name = f"github_pat_{'a' * 24}_tokens"
+    assert _render_override(sensitive_name, ["first", "second"]) == "[REDACTED] = [REDACTED]"
+    assert _render_override("min_line_percent", 85) == "min_line_percent = 85"
+    values = ["reports/a.json", 'credentials: ["first", "second"]', "reports/b.json"]
+    assert _render_override("reports", values) == (
+        'reports = ["reports/a.json", "[REDACTED]", "reports/b.json"]'
+    )
