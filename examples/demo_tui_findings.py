@@ -101,7 +101,9 @@ async def capture_screenshots(
                 await pilot.pause(0.02)
         if review_set:
             capture("12-history.png")
-        if review_set and "SYNTHETIC-COMPARISON" in history.run_ids:
+        if review_set:
+            if "SYNTHETIC-COMPARISON" not in history.run_ids:
+                raise RuntimeError("The synthetic comparison report did not load")
             await pilot.press("down", "b", "up", "c")
             if not isinstance(app.screen_stack[-1], ComparisonScreen):
                 raise RuntimeError("Could not compare the synthetic reports")
@@ -137,7 +139,9 @@ def main() -> None:
     )
     parser.add_argument("--compare", action="store_true", help="seed an earlier synthetic run")
     parser.add_argument("--screenshots", type=Path, metavar="DIR", help="export the demo gallery")
-    parser.add_argument("--review-set", action="store_true", help="include all visual review screens")
+    parser.add_argument(
+        "--review-set", action="store_true", help="include all visual review screens"
+    )
     args = parser.parse_args()
     if args.review_set and args.screenshots is None:
         parser.error("--review-set requires --screenshots")
