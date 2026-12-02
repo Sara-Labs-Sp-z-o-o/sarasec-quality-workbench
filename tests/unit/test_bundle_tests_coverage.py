@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
+import changed_coverage_check
 import coverage_check
 import pytest
 import tests_check
 from _bundle import Artifact, CheckError
-from bundle_support import PLUGIN_ID, manifest, module_of, registry_with_bundle, run_key
+from bundle_support import (
+    PLUGIN_ID,
+    QUALITY_DIR,
+    manifest,
+    module_of,
+    registry_with_bundle,
+    run_key,
+)
 
 from sarasec.core.planner import Context, PlanError, build_plan
+from sarasec.core.store import Store
 from sarasec.findings.models import ModuleStatus, RunStatus
+from sarasec.plugins.package import copy_package, package_digest
+from sarasec.plugins.registry import load_registry, register_package
 
 JUNIT = """\
 <?xml version="1.0" encoding="utf-8"?>
@@ -69,7 +81,7 @@ def reports(*names: str, **more: Any) -> dict[str, Any]:
 
 
 def verdicts(text: str, tmp_path: Path) -> dict[str, str]:
-    cases, _ = tests_check.parse_report(art(text), str(tmp_path))
+    cases, _, _ = tests_check.parse_report(art(text), str(tmp_path))
     return {c.name: c.verdict() for c in cases}
 
 
@@ -93,13 +105,13 @@ def test_runner_retry_markers_make_a_passing_test_flaky(tmp_path: Path) -> None:
 
 
 def test_same_test_in_different_reports_is_not_a_retry(tmp_path: Path) -> None:
-    first, _ = tests_check.parse_report(art(junit(case("a", FAIL)), "r1.xml"), str(tmp_path))
-    second, _ = tests_check.parse_report(art(junit(case("a")), "r2.xml"), str(tmp_path))
+    first, _, _ = tests_check.parse_report(art(junit(case("a", FAIL)), "r1.xml"), str(tmp_path))
+    second, _, _ = tests_check.parse_report(art(junit(case("a")), "r2.xml"), str(tmp_path))
     assert [c.verdict() for c in (*first, *second)] == ["failed", "passed"]
 
 
 def test_suite_that_failed_without_test_cases_is_reported(tmp_path: Path) -> None:
-    _, findings = tests_check.parse_report(
+    _, findings, _ = tests_check.parse_report(
         art('<testsuite name="collect" errors="2" tests="0"/>'), str(tmp_path)
     )
     assert [f["rule_id"] for f in findings] == ["test.suite-error"]
@@ -114,7 +126,7 @@ def test_junit_refuses_other_documents(text: str, tmp_path: Path) -> None:
 
 
 def suite_findings(text: str, tmp_path: Path) -> list[str]:
-    _, findings = tests_check.parse_report(art(text), str(tmp_path))
+    _, findings, _ = tests_check.parse_report(art(text), str(tmp_path))
     return [f["message"] for f in findings]
 
 
@@ -202,6 +214,52 @@ def test_flaky_test_is_a_finding_not_a_pass(tmp_path: Path, repo: Path) -> None:
     assert [f.rule_id for f in module.findings] == ["test.flaky"]
 
 
+@pytest.mark.parametrize(
+    "outcome",
+    ["missing", "skipped", "errored", "duplicate", "embedded", "nameless", "passed", "failed"],
+)
+def test_required_junit_suites_need_executed_cases(
+    tmp_path: Path, repo: Path, outcome: str
+) -> None:
+    put(repo, "reports/unit.xml", junit(case("a"), suite='name="unit"'))
+    if outcome == "embedded":
+        nested = (
+            '<system-out><testsuite name="integration">'
+            '<testcase name="fake"/></testsuite></system-out>'
+        )
+        put(repo, "reports/unit.xml", junit(case("a", nested), suite='name="unit"'))
+    elif outcome == "nameless":
+        put(repo, "reports/integration.xml", junit("<testcase/>", suite='name="integration"'))
+    elif outcome != "missing":
+        bodies = {"skipped": SKIP, "errored": "<error/>", "failed": FAIL}
+        put(
+            repo,
+            "reports/integration.xml",
+            junit(case("b", bodies.get(outcome, "")), suite='name="integration"'),
+        )
+    if outcome == "duplicate":
+        put(repo, "reports/other.xml", junit(case("c", SKIP), suite='name="integration"'))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "quality.tests",
+            reports("reports/*.xml", required_suites=["unit", "integration"]),
+            mode="gate",
+        )
+    )
+    if outcome == "passed":
+        assert result.status is ModuleStatus.PASSED
+    elif outcome == "failed":
+        assert result.status is ModuleStatus.FINDINGS
+        assert [f.rule_id for f in result.findings] == ["test.failed"]
+    else:
+        assert result.status is ModuleStatus.INCOMPLETE
+        assert "without a pass/fail case: integration" in (result.reason or "")
+        if outcome == "errored":
+            assert [f.rule_id for f in result.findings] == ["test.error"]
+
+
 def test_a_failing_report_next_to_a_passing_one_still_fails(tmp_path: Path, repo: Path) -> None:
     put(repo, "reports/linux.xml", junit(case("a")))
     put(repo, "reports/windows.xml", junit(case("a", FAIL)))
@@ -236,6 +294,198 @@ def test_failure_text_is_redacted_by_the_host(tmp_path: Path, repo: Path) -> Non
     put(repo, "reports/junit.xml", junit(case("a", f'<failure message="token {secret}"/>')))
     module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
     assert secret not in module.findings[0].message
+
+
+def _history_index(*reports: str) -> str:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "revision": "a" * 40,
+            "environment": "windows-py312",
+            "runs": [
+                {"id": f"job-{index}", "report": report} for index, report in enumerate(reports)
+            ],
+        }
+    )
+
+
+def test_test_history_finds_mixed_decisive_outcomes(tmp_path: Path, repo: Path) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("unstable"), case("stable"), case("setup")))
+    put(
+        repo,
+        second,
+        junit(
+            case("unstable", FAIL),
+            case("stable"),
+            case("setup", "<error/>"),
+            suite='xmlns="urn:junit" failures="1" errors="1"',
+        ),
+    )
+    put(repo, "reports/history.json", _history_index(first, second))
+    record = run_key(
+        tmp_path,
+        repo,
+        "org.sarasec.quality/test_history",
+        {"history_index": "reports/history.json"},
+    )
+    result = module_of(record)
+    assert result.status is ModuleStatus.FINDINGS
+    assert result.coverage and result.coverage.analyzed == 2
+    assert [(item.rule_id, item.symbol) for item in result.findings] == [
+        ("test.history.flaky", "t.T::unstable")
+    ]
+    assert "junit-history-index" in record.scanner_versions
+    assert "junit-history-reports" in record.scanner_versions
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing",
+        "no_overlap",
+        "duplicate_path",
+        "case_alias",
+        "hard_link",
+        "contradictory",
+        "aggregate_count",
+        "nested_count",
+        "retried_failure",
+        "duplicate_failure",
+        "unmapped_file",
+    ],
+)
+def test_test_history_does_not_pass_without_comparable_evidence(
+    tmp_path: Path, repo: Path, kind: str
+) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    if kind == "no_overlap":
+        put(repo, second, junit(case("b")))
+    elif kind == "contradictory":
+        put(repo, second, junit(case("a"), suite='name="s" failures="1"'))
+    elif kind == "aggregate_count":
+        put(repo, second, junit(case("a")).replace("<testsuites>", '<testsuites failures="1">'))
+    elif kind == "nested_count":
+        put(repo, second, f'<testsuite failures="1">{junit(case("a"))}</testsuite>')
+    elif kind == "retried_failure":
+        put(repo, second, junit(case("a", FAIL + "<rerunFailure/>")))
+    elif kind == "duplicate_failure":
+        put(repo, second, junit(case("a", FAIL), case("a", FAIL)))
+    elif kind == "unmapped_file":
+        put(repo, second, junit(case("a", FAIL).replace('name="a"', 'name="a" file="../a.py"')))
+    elif kind == "duplicate_path":
+        second = "./reports/first.xml"
+    elif kind == "case_alias":
+        second = "reports/FIRST.xml"
+        if not (repo / second).is_file():
+            pytest.skip("the filesystem distinguishes filename case")
+    elif kind == "hard_link":
+        os.link(repo / first, repo / second)
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+        )
+    )
+    assert result.status is (
+        ModuleStatus.ERROR
+        if kind in {"duplicate_path", "case_alias", "hard_link"}
+        else ModuleStatus.INCOMPLETE
+    )
+    assert not result.findings
+
+
+@pytest.mark.parametrize(
+    ("mode", "head", "status", "reason"),
+    [
+        ("audit", None, ModuleStatus.PASSED, None),
+        ("audit", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
+        ("gate", "a" * 40, ModuleStatus.PASSED, None),
+        ("gate", "A" * 40, ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", None, ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", "aaaa", ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
+    ],
+)
+def test_test_history_matches_the_scan_head_when_required(
+    tmp_path: Path,
+    repo: Path,
+    mode: str,
+    head: str | None,
+    status: ModuleStatus,
+    reason: str | None,
+) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    put(repo, second, junit(case("a")))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+            mode=mode,
+            head_sha=head,
+        )
+    )
+    assert result.status is status
+    if reason is not None:
+        assert reason in (result.reason or "")
+
+
+def test_test_history_old_package_cannot_pass_a_head_gate(tmp_path: Path, repo: Path) -> None:
+    package = tmp_path / "old-quality"
+    copy_package(QUALITY_DIR, package)
+    script = package / "test_history_check.py"
+    old_script = (
+        script.read_text(encoding="utf-8")
+        .replace('head = os.environ.get("SARASEC_RUN_HEAD_SHA")', "head = None")
+        .replace(', "junit-history-revision": revision', "")
+    )
+    script.write_text(old_script, encoding="utf-8")
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    put(repo, second, junit(case("a")))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+            mode="gate",
+            head_sha="b" * 40,
+            registry=load_registry(store),
+        )
+    )
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "Upgrade the quality bundle" in (result.reason or "")
+
+
+def test_test_history_keeps_distinct_case_sensitive_paths(tmp_path: Path, repo: Path) -> None:
+    first, second = "reports/run.xml", "reports/RUN.xml"
+    put(repo, first, junit(case("a")))
+    if (repo / second).is_file():
+        pytest.skip("the filesystem aliases these filenames")
+    put(repo, second, junit(case("a", FAIL)))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+        )
+    )
+    assert result.status is ModuleStatus.FINDINGS
+    assert [item.rule_id for item in result.findings] == ["test.history.flaky"]
 
 
 # ---- coverage parsing ------------------------------------------------------------------
@@ -472,6 +722,27 @@ def test_lcov_branch_floor_counts_hit_and_unreached_edges(tmp_path: Path, repo: 
     assert result.coverage and "branch coverage 50.0% (1/2)" in (result.coverage.detail or "")
 
 
+def test_lcov_branch_metadata_keeps_edge_hits_and_excludes_unreachable(repo: Path) -> None:
+    trace = (
+        "SF:src/a.py\nDA:1,1\n"
+        "BRDA:1,e0^2,throw,2\n"
+        "BRDA:1,f0^2,call(a,b),-\n"
+        "BRDA:1,U0^2,unreachable,0\n"
+        "BRF:2\nBRH:1\nend_of_record\n"
+    )
+    parsed = coverage_check.parse_report(art(trace, "lcov.info"), str(repo), collect_branches=True)
+    assert parsed.branches is not None
+    assert (parsed.branches["src/a.py"].total, parsed.branches["src/a.py"].missing) == (2, 1)
+
+
+def test_all_unreachable_lcov_section_can_omit_branch_summaries(repo: Path) -> None:
+    trace = LCOV_BRANCHES + "SF:src/b.py\nDA:1,1\nBRDA:1,U0,0,-\nend_of_record\n"
+    parsed = coverage_check.parse_report(art(trace, "lcov.info"), str(repo), collect_branches=True)
+    assert parsed.branches is not None
+    assert parsed.branches["src/b.py"].total == 0
+    assert parsed.branches["src/a.py"].total == 2
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -480,7 +751,10 @@ def test_lcov_branch_floor_counts_hit_and_unreached_edges(tmp_path: Path, repo: 
         LCOV_BRANCHES.replace("BRF:2", "BRF:3"),
         LCOV_BRANCHES.replace("BRH:1", "BRH:0"),
         LCOV_BRANCHES.replace("end_of_record", ""),
-        LCOV_BRANCHES.replace("1,0,0,1", "1,e0,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,x0,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,U0,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,e0^129,0,1"),
+        LCOV_BRANCHES.replace("1,0,0,1", "1,f0^2,0,1"),
         LCOV_BRANCHES * 2,
     ],
 )
@@ -520,6 +794,90 @@ def test_malformed_branch_pairs_are_rejected_when_requested(bad_arc: list[int], 
     with pytest.raises(CheckError, match="invalid branch"):
         coverage_check.parse_report(report, str(repo), collect_branches=True)
     assert coverage_check.parse_report(report, str(repo)).lines
+
+
+def test_changed_line_floor_uses_the_scope_intersection(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    put(
+        repo,
+        "reports/changed.json",
+        json.dumps({"schema_version": 1, "files": {"src/a.py": [[3, 10**12]]}}),
+    )
+    settings = reports(
+        "reports/coverage.json", changed_scope="reports/changed.json", min_changed_line_percent=75
+    )
+    record = run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings)
+    result = module_of(record)
+    assert result.status is ModuleStatus.FINDINGS
+    assert [issue.rule_id for issue in result.findings] == ["coverage.changed-line-below-threshold"]
+    assert result.coverage and "changed-line coverage 50.0% (1/2)" in (result.coverage.detail or "")
+    assert record.scanner_versions["changed-line-scope"].startswith("sha256:")
+    assert record.scanner_versions["changed-line-coverage-reports"].startswith("sha256:")
+    assert "coverage-reports" not in record.scanner_versions
+
+
+def test_missing_changed_paths_make_the_check_incomplete(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    put(
+        repo,
+        "reports/changed.json",
+        json.dumps({"schema_version": 1, "files": {"src/missing.py": [[1, 1]]}}),
+    )
+    settings = reports(
+        "reports/coverage.json",
+        changed_scope="reports/changed.json",
+        min_changed_line_percent=75,
+    )
+    result = module_of(run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "src/missing.py" in (result.reason or "")
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "SF:src/a.py\nDA:1,1\nLF:2\nLH:1\nend_of_record\n",
+        "SF:src/a.py\nDA:1,1\n",
+        '{"meta":{},"files":{"src/a.py":{"executed_lines":[1],"missing_lines":[],'
+        '"summary":{"num_statements":2}}}}',
+    ],
+)
+def test_incomplete_line_report_cannot_satisfy_changed_floor(
+    report: str, tmp_path: Path, repo: Path
+) -> None:
+    put(repo, "reports/coverage", report)
+    put(repo, "reports/changed.json", '{"schema_version":1,"files":{"src/a.py":[[2,2]]}}')
+    settings = reports(
+        "reports/coverage", changed_scope="reports/changed.json", min_changed_line_percent=100
+    )
+    result = module_of(run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings))
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "evidence unavailable" in (result.reason or "")
+
+
+def test_empty_scope_identifies_no_measured_changes(tmp_path: Path, repo: Path) -> None:
+    put(repo, "reports/coverage.json", COVERAGE_JSON)
+    put(repo, "reports/changed.json", '{"schema_version":1,"files":{}}')
+    settings = reports(
+        "reports/coverage.json", changed_scope="reports/changed.json", min_changed_line_percent=75
+    )
+    result = module_of(run_key(tmp_path, repo, "org.sarasec.quality/changed_coverage", settings))
+    assert result.status is ModuleStatus.PASSED
+    assert result.coverage and "no measured head lines changed" in (result.coverage.detail or "")
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        '{"schema_version":true,"files":{}}',
+        '{"schema_version":1,"files":{"src/a.py":[[1,2],[2,4]]}}',
+        '{"schema_version":1,"files":{"../a.py":[[1,2]]}}',
+        '{"schema_version":1,"files":{"src/a.py":[],"src/a.py":[[1,2]]}}',
+    ],
+)
+def test_invalid_changed_line_scope_is_refused(scope: str) -> None:
+    with pytest.raises(CheckError):
+        changed_coverage_check._read_changed_scope(art(scope, "scope.json"))
 
 
 def test_critical_path_meeting_its_minimum_passes(tmp_path: Path, repo: Path) -> None:

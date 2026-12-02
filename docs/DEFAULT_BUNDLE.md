@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots and local advice receipts), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with twelve independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with eleven, including a read-only service health check, two offline advisory importers (PostHog and local model advice) and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots and local advice receipts), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with fourteen independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with eleven, including a read-only service health check, two offline advisory importers (PostHog and local model advice) and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -11,7 +11,9 @@ Each check takes over an existing built-in module key through a registered alias
 | `org.sarasec.quality/typescript` | `quality.typescript` | Ingests `tsc --noEmit --pretty false --listFiles` output | Project source files in the listing |
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
 | `org.sarasec.quality/tests` | `quality.tests` | Ingests JUnit XML (pytest `--junitxml`, Vitest, Playwright and others) | Tests that actually ran |
+| `org.sarasec.quality/test_history` | Full plugin check ID | Compares indexed JUnit artifacts from one revision and execution environment | Comparable test cases |
 | `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines and optional branch counts |
+| `org.sarasec.quality/changed_coverage` | Full plugin check ID | Ingests coverage.py JSON or LCOV with a changed head-line scope | Measured lines and changed-line coverage |
 | `org.sarasec.quality/performance_budget` | `quality.performance_budget` | Ingests Lighthouse JSON and pytest-benchmark JSON against declared budgets | Budgets judged |
 
 ## Try the offline artifact demo
@@ -285,11 +287,13 @@ Each failing operation is one finding, rule `api_contract/<check name>` (for exa
 
 Settings go in the manifest under `plugin_checks`, keyed by `<plugin-id>/<check-id>`. They are validated against the descriptor when a plan is built (invalid values are exit code 3).
 
+For `quality.tests`, use `required_suites` to name JUnit suites that must run. Every matching `<testsuite>` must have at least one direct `<testcase>` with a pass or failure. A missing, empty, skipped or setup-error-only required suite makes the check incomplete even when another suite passes. Leave the list empty to use aggregate JUnit coverage.
+
 ```yaml
 plugin_checks:
   org.sarasec.quality/tests:
     mode: gate
-    settings: {reports: [reports/junit.xml]}
+    settings: {reports: [reports/junit.xml], required_suites: [unit, integration]}
   org.sarasec.quality/coverage:
     mode: audit
     settings:
@@ -340,12 +344,43 @@ The host's bounded runner uses the read-only target checkout as its working dire
 
 The [plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11) describes the sandbox limits. On POSIX, the sandbox restricts writes and network access while retaining the host user's read access. On Windows, supported checks run against a read-only staged checkout in AppContainer. See the [Windows guide](WINDOWS_SCANS.md) for the supported checks and prerequisites.
 
+## Flaky-test history
+
+Select `org.sarasec.quality/test_history` in a profile and set its `history_index` to a repository-relative JSON file. Build the index in CI by grouping runs that used the same source revision, operating system, dependencies and test configuration. For example:
+
+```json
+{
+  "schema_version": 1,
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "environment": "linux-py312",
+  "runs": [
+    {"id": "run-101", "report": "reports/junit-101.xml"},
+    {"id": "run-102", "report": "reports/junit-102.xml"}
+  ]
+}
+```
+
+Include 2 to 16 runs with distinct IDs and report paths. A comparable test has the same class, test name and available source path and has passed or failed in at least two indexed runs. Opposite outcomes produce a `test.history.flaky` finding. Skips, execution errors, ambiguous duplicates, unmappable reported paths and within-run retries are outside this comparison. The check is incomplete if a report is missing, a suite declares contradictory failures, or there are no comparable cases. A gate requires a full lowercase SHA-1 or SHA-256 head commit ID. Pass it with `sarasec run --head COMMIT` in CI. The index revision must match the recorded run head. Upgrade an older registered quality bundle if it does not report the matched revision. An audit can evaluate historical reports when the run omits its head. CI supplies the revision and environment claims and SaraSec records fingerprints of the index and reports.
+
+## Changed-line coverage floor
+
+Generate a scope from the same head revision as the coverage reports. Limit the Git diff to the source files your coverage job measures. The example uses `src/`:
+
+```bash
+git diff --no-color -U0 -M BASE HEAD -- src/ > change.diff
+sarasec coverage scope --diff change.diff > reports/changed-lines.json
+```
+
+Select `org.sarasec.quality/changed_coverage` in the profile and configure it with `reports`, `changed_scope: reports/changed-lines.json`, and `min_changed_line_percent: 80`. This check accepts coverage.py JSON and LCOV. The overall coverage check has its own outcome. The plugin checks the measured lines in the supplied head ranges. Missing coverage for a scoped file or a missing scope makes the check incomplete. If no measured lines changed, the report says so and skips the changed-line floor. The scope carries paths and line numbers. Generate it in the trusted CI job alongside the coverage evidence.
+
+For a baseline-aware gate, generate the baseline's scope by comparing the base revision to itself and use the same coverage configuration on both revisions. The head's `coverage.changed-line-below-threshold` finding is evaluated using the existing findings policy. Set the check to off to disable it.
+
 ## Known limitations
 
 - `tsc`, ESLint and the target's test commands are not run directly; only their reports are read. A report carries no proof of when or from which revision it was produced, so a stale report reads as current. Only the digest of what was read is recorded.
 - Paths in reports from another machine are mapped onto the checkout by stripping the checkout prefix or by the longest matching suffix that is a real file. A path that cannot be placed is not invented: coverage still counts it, and other findings point at the report instead.
-- With `min_branch_percent` above zero, use branch-enabled LCOV or generate each JSON report using [coverage.py branch measurement](https://coverage.readthedocs.io/en/latest/branch.html) and `coverage json`. Use reports from the same source revision and compatible coverage configurations. SaraSec uses coverage.py's static per-file branch totals and matches missing branch pairs against executions across the reports. This accounts for exits that coverage.py suppresses with `# pragma: no branch`. The check emits `coverage.branch-below-threshold` when coverage falls below the declared floor. Missing per-branch data, incompatible counts for the same file, Cobertura XML, or zero measurable branches makes the check incomplete. Line coverage continues to accept coverage.py JSON, Cobertura XML and LCOV. Changed-line coverage and changes in coverage percentages between revisions are outside the current policy.
-- For LCOV, use a combined tracefile with one source section per file. SaraSec counts its classic numeric-block `BRDA` records and requires matching `BRF` and `BRH` counts for sections with branches. Use `BRF:0` to describe a file with no branches. Branch flags and repeated source files require preprocessing before a branch floor can be evaluated. Separate coverage.py and LCOV reports may cover different files. [LCOV tracefile format](https://github.com/linux-test-project/lcov/blob/master/docs/man/geninfo.rst#tracefile-format)
+- With `min_branch_percent` above zero, use branch-enabled LCOV or generate each JSON report using [coverage.py branch measurement](https://coverage.readthedocs.io/en/latest/branch.html) and `coverage json`. Use reports from the same source revision and compatible coverage configurations. SaraSec uses coverage.py's static per-file branch totals and matches missing branch pairs against executions across the reports. This accounts for exits that coverage.py suppresses with `# pragma: no branch`. The check emits `coverage.branch-below-threshold` when coverage falls below the declared floor. Missing per-branch data, incompatible counts for the same file, Cobertura XML, or zero measurable branches makes the check incomplete. Line coverage continues to accept coverage.py JSON, Cobertura XML and LCOV. Coverage percentage changes between revisions are outside the current policy.
+- For LCOV, use a combined tracefile with one source section per file. SaraSec counts its `BRDA` records and requires matching `BRF` and `BRH` counts for sections with branches. Use `BRF:0` to describe a file with no branches. A section with only unreachable branches may omit both summaries. Exception and fallthrough flags retain their branch counts. Unreachable records with zero hits are excluded, matching the LCOV summaries. Unsupported metadata, an executed unreachable branch, or a repeated source file prevents evaluation of the branch floor. Separate coverage.py and LCOV reports may cover different files. [LCOV tracefile format](https://github.com/linux-test-project/lcov/blob/master/docs/man/geninfo.rst#tracefile-format)
 - Flaky detection recognizes duplicate results within one report and the retry markers some runners write. It cannot see retries a runner does not report.
 - The host does not enforce Ruff's or mypy's version constraints. Windows mypy uses its staged environment, so unresolved dependency types can make the check incomplete.
 - Ruff and mypy severities are the bundle's own mapping, because the tools have none. Policy does not consume plugin severity.

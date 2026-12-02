@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -330,6 +334,88 @@ class TestGithubSummary:
         self.enable(manifest, "on")
         assert invoke(manifest, repo).exit_code == 0
 
+    @pytest.mark.parametrize(
+        ("mode", "repository", "case", "annotations"),
+        [
+            ("on", "o/r", "head", True),
+            ("on", "o/r", "event_head", True),
+            ("off", "o/r", "head", False),
+            ("on", "other/repo", "head", False),
+            ("on", "o/r", "wrong_head", False),
+            ("on", "o/r", "wrong_checkout", False),
+            ("on", "o/r", "out_of_bounds", False),
+            ("on", "o/r", "untracked", False),
+            ("on", "o/r", "dirty", False),
+            ("on", "o/r", "redacted", False),
+        ],
+    )
+    def test_inline_annotations_keep_json_stdout_and_use_safe_properties(  # type: ignore[no-untyped-def]
+        self, scan, manifest, repo, tmp_path, monkeypatch, mode, repository, case, annotations
+    ) -> None:
+        if shutil.which("git") is None:
+            pytest.skip("Git is unavailable")
+
+        def git(*args: str) -> bytes:
+            return subprocess.check_output(
+                ["git", "-c", "user.name=CI test", "-c", "user.email=ci@example.test", *args],
+                cwd=repo,
+            )
+
+        version = re.match(rb"git version (\d+)\.(\d+)", git("version"))
+        if version is None or (int(version[1]), int(version[2])) < (2, 46):
+            pytest.skip("Git 2.46 or newer is required for annotations")
+        git("init", "-q")
+        scan.path = "src/a,%name.py"
+        source = repo / scan.path
+        source.write_text("value = 1\n", encoding="utf-8")
+        if case == "redacted":
+            # The candidate is a regular committed file, but the raw name did not survive.
+            scan.path = "src/alice@example.com.py"
+            (repo / "src/[REDACTED]").write_text("value = 1\n", encoding="utf-8")
+        if case != "untracked":
+            git("add", ".")
+        git("-c", "commit.gpgsign=false", "commit", "-qm", "test", "--allow-empty")
+        revision = git("rev-parse", "HEAD").decode("ascii").strip()
+        if case == "dirty":
+            source.write_text("value = 2\n", encoding="utf-8")
+
+        self.enable(manifest, mode)
+        base = export(tmp_path, invoke(manifest, repo, "--head", BASE).stdout)
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+        monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+        if case == "wrong_checkout":
+            revision = "0" * 40
+        if case == "out_of_bounds":
+            scan.line = 100
+        monkeypatch.setenv(
+            "GITHUB_SHA",
+            revision if case in {"head", "wrong_checkout", "out_of_bounds"} else "f" * 40,
+        )
+        if case in {"event_head", "untracked", "dirty", "redacted"}:
+            event = tmp_path / "event.json"
+            event.write_text(
+                json.dumps(
+                    {
+                        "repository": {"full_name": "o/r"},
+                        "pull_request": {"head": {"sha": revision}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+            monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+        scan.findings = ("E1",)
+        result = invoke(manifest, repo, "--baseline", str(base), "--base", BASE, "--head", revision)
+        assert result.exit_code == 1, result.output
+        record = RunRecord.model_validate_json(result.stdout)
+        assert record.verdict and len(record.verdict.blocking) == 1
+        if annotations:
+            assert result.stderr.startswith("::error file=src/a%2C%25name.py,repo=o/r,line=1,")
+            assert "problem E1" not in result.stderr
+        else:
+            assert "::error" not in result.stderr
+
     def test_a_failing_summary_never_changes_the_exit_code(  # type: ignore[no-untyped-def]
         self, scan, manifest, repo, tmp_path, monkeypatch
     ) -> None:
@@ -415,3 +501,42 @@ class TestLineDiff:
 
     def test_a_missing_diff_file_exits_3(self, scan, manifest, repo) -> None:  # type: ignore[no-untyped-def]
         assert invoke(manifest, repo, "--diff", "missing.diff").exit_code == 3
+
+
+def test_coverage_scope_exports_changed_head_ranges(tmp_path: Path) -> None:
+    diff = tmp_path / "source.diff"
+    diff.write_text(
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+        "@@ -2 +2,2 @@\n-old\n+first\n+second\n"
+        "@@ -4 +4,0 @@\n-removed\n"
+        'diff --git "a/\\303\\244.py" "b/\\303\\244.py"\nnew file mode 100644\n'
+        '--- /dev/null\n+++ "b/\\303\\244.py"\n@@ -0,0 +1 @@\n+new\n',
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "schema_version": 1,
+        "files": {"a.py": [[2, 3]], "ä.py": [[1, 1]]},
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "unrecognized text",
+        "diff --git a/a.py b/a.py\nindex 1111111..2222222 100644\n",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/other.py\n@@ -1 +1 @@\n-old\n+new",
+        'diff --git "a/a\\\\b.py" "b/a\\\\b.py"\n--- "a/a\\\\b.py"\n+++ "b/a\\\\b.py"\n'
+        "@@ -1 +1 @@\n-old\n+new",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n same\n-a\n+b",
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +9 @@\n-old\n+new",
+    ],
+)
+def test_coverage_scope_rejects_unreliable_diff(text: str, tmp_path: Path) -> None:
+    diff = tmp_path / "source.diff"
+    diff.write_text(text, encoding="utf-8")
+    result = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    assert result.exit_code == 3, result.output
+    assert "diff is invalid" in result.output

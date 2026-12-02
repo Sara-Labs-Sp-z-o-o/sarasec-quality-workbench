@@ -514,7 +514,7 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
     import yaml
     from policy_support import finding, module, record, sealed
     from rich.syntax import Syntax
-    from textual.widgets import Button, Checkbox, DataTable, Input, Static
+    from textual.widgets import Button, Checkbox, DataTable, Input, ListView, Static
     from typer.testing import CliRunner
 
     from sarasec.advisory import ollama
@@ -596,7 +596,11 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
                 while not condition():
                     await pilot.pause(0.02)
 
-        await pilot.press("down", "enter", "m")
+        targets = app.query_one("#targets", ListView)
+        await wait_for(lambda: targets.has_focus and bool(targets.children))
+        await pilot.press("down", "enter")
+        await wait_for(lambda: app.selected_target is not None)
+        await pilot.press("m")
         await wait_for(
             lambda: (
                 isinstance(app.screen, ModulesScreen)
@@ -608,6 +612,7 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
         table = modules.query_one(DataTable)
         table.move_cursor(row=modules.visible_keys.index("assist.llm_review"))
         table.focus()
+        await wait_for(lambda: table.has_focus)
         await pilot.press("enter")
         await wait_for(
             lambda: isinstance(app.screen, PluginSettingsScreen) and app.screen.is_mounted
@@ -715,17 +720,29 @@ async def test_posthog_request_preview_from_plugin_draft(
         settings["origin"] = "https://posthog.example:8443"
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 18)) as pilot:
+
+        async def wait_for(condition: Callable[[], bool]) -> None:
+            async with asyncio.timeout(5):
+                while not condition():
+                    await pilot.pause(0.02)
+
         editor = PluginSettingsScreen(check, {})
         await app.push_screen(editor)
         editor.query_one("#plugin-settings", Input).value = json.dumps(settings)
         await pilot.press("ctrl+r")
+        await wait_for(
+            lambda: isinstance(app.screen, PostHogPreviewScreen) and app.screen.is_mounted
+        )
         form = app.screen
         assert isinstance(form, PostHogPreviewScreen)
         form.query_one("#posthog-limit", Input).value = "12"
         lookback = form.query_one("#posthog-lookback", Input)
-        assert lookback.display == (region == "eu")
-        form.query_one("#posthog-preview", Button).focus()
+        await wait_for(lambda: lookback.display == (region == "eu"))
+        button = form.query_one("#posthog-preview", Button)
+        button.focus()
+        await wait_for(lambda: button.has_focus)
         await pilot.press("enter")
+        await wait_for(lambda: isinstance(app.screen, RequestPreviewScreen))
         screen = app.screen
         assert isinstance(screen, RequestPreviewScreen)
         preview = json.loads(screen.body)
@@ -738,5 +755,8 @@ async def test_posthog_request_preview_from_plugin_draft(
         else:
             assert url.netloc == "posthog.example:8443"
             assert preview["required_scope"] == "error_tracking:read"
-        await pilot.press("escape", "escape")
-        assert app.screen is editor and editor.settings == {}
+        await pilot.press("escape")
+        await wait_for(lambda: app.screen is form)
+        await pilot.press("escape")
+        await wait_for(lambda: app.screen is editor)
+        assert editor.settings == {}

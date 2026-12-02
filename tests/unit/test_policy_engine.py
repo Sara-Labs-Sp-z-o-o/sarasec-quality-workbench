@@ -12,6 +12,7 @@ from sarasec.config.schema import Manifest
 from sarasec.findings.models import (
     BaselineRelation,
     Confidence,
+    ModuleResult,
     ModuleStatus,
     RunRecord,
     RunStatus,
@@ -236,6 +237,36 @@ def test_an_errored_or_incomplete_module_makes_the_run_incomplete() -> None:
         assert "tool missing" in out.verdict.incomplete[0]
 
 
+@pytest.mark.parametrize("status", [ModuleStatus.ERROR, ModuleStatus.INCOMPLETE])
+def test_advisory_failure_does_not_change_a_verified_check(status: ModuleStatus) -> None:
+    advisory = module(
+        "signals.posthog", mode="advisory", status=status, analyzed=0, reason="bad input"
+    )
+    head = sealed(record(module(), advisory))
+    out = run(head)
+    assert out.status is RunStatus.PASSED and out.verdict
+    assert not out.verdict.incomplete
+    assert out.modules[1] == advisory
+
+
+@pytest.mark.parametrize(
+    "reason", ["target checkout was modified during the run", "cannot verify read-only: I/O error"]
+)
+def test_checkout_integrity_failure_remains_incomplete_during_advisory(reason: str) -> None:
+    advisory = module("signals.posthog", mode="advisory", status=ModuleStatus.ERROR, reason=reason)
+    out = run(sealed(record(module(), advisory)))
+    assert out.status is RunStatus.INCOMPLETE and out.verdict
+    assert reason in out.verdict.incomplete[0]
+
+
+@pytest.mark.parametrize("mode", ["advisory", "on"])
+def test_optional_evidence_cannot_pass_a_pull_request_on_its_own(mode: str) -> None:
+    optional = module("org.example/signals", mode=mode, status=ModuleStatus.PASSED)
+    assert run(sealed(record(optional))).status is RunStatus.INCOMPLETE
+    local = sealed(record(optional).model_copy(update={"context": "local"}))
+    assert run(local).status is RunStatus.PASSED
+
+
 def test_a_violation_wins_over_incompleteness_and_both_are_listed() -> None:
     head = sealed(
         record(
@@ -268,6 +299,28 @@ def test_scanner_version_drift_is_incomplete_never_new_or_clean() -> None:
     assert out.verdict.baseline.uncompared == {
         "quality.ruff": "engine version changed (1.0 -> 2.0)"
     }
+
+
+@pytest.mark.parametrize(
+    ("base_module", "reason"),
+    [
+        (module(version="1.0"), "engine version changed"),
+        (module(status=ModuleStatus.INCOMPLETE, analyzed=0), "is incomplete"),
+        (module("quality.mypy"), "no result for this module"),
+    ],
+)
+@pytest.mark.parametrize("severity", [None, Severity.INFO, Severity.HIGH])
+def test_completed_gate_requires_an_explicit_baseline_to_be_compatible(
+    base_module: ModuleResult, reason: str, severity: Severity | None
+) -> None:
+    baseline = sealed(record(base_module, head=BASE, base=None))
+    findings = (finding(severity=severity),) if severity is not None else ()
+    head = sealed(record(module(version="2.0", findings=findings), base=BASE))
+    result = run(head, baseline)
+    assert result.status is RunStatus.INCOMPLETE and result.verdict
+    (detail,) = result.verdict.incomplete
+    assert reason in detail
+    assert result.modules == head.modules
 
 
 def test_plugin_package_drift_is_incomplete() -> None:

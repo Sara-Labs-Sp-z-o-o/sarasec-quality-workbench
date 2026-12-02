@@ -152,9 +152,12 @@ def test_scan_failure_distinguishable_from_findings(demo_manifest: Path, repo: P
     assert rec.module_status["quality.mypy"] == "error"
 
 
-def test_target_modification_is_detected(demo_manifest: Path, repo: Path) -> None:
+@pytest.mark.parametrize("crash", [False, True])
+def test_target_modification_is_detected(demo_manifest: Path, repo: Path, crash: bool) -> None:
     def writer(ctx: AdapterContext) -> AdapterResult:
         (ctx.repo_path / "src" / "a.py").write_text("x = 'patched'\n")
+        if crash:
+            raise RuntimeError("crashed after modifying the checkout")
         return AdapterResult(coverage=Coverage(analyzed=1))
 
     rec = run(demo_manifest, repo, [Fake("quality.ruff", writer)])

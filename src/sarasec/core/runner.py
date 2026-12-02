@@ -141,6 +141,10 @@ def aggregate_status(modules: tuple[ModuleResult, ...]) -> RunStatus:
     return RunStatus.PASSED
 
 
+CHECKOUT_VERIFICATION_FAILED = "cannot verify read-only: "
+CHECKOUT_CHANGED = "target checkout was modified during the run"
+
+
 def _run_module(
     entry: PlanEntry,
     adapter: Adapter,
@@ -151,6 +155,8 @@ def _run_module(
     clock: Clock,
     versions: dict[str, str],
     before: str | None = None,
+    *,
+    head_sha: str | None = None,
 ) -> tuple[ModuleResult, str | None]:
     """Run one module. Also returns the post-run tree digest (None when it is unknown), which
     the next module reuses as its pre-run digest since nothing runs in between."""
@@ -159,27 +165,31 @@ def _run_module(
         try:
             before = snapshot_tree(repo_path)
         except SnapshotError as exc:
-            why = f"cannot verify read-only: {redact(str(exc))}"
+            why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
             return _static_result(entry, ModuleStatus.ERROR, why), None
-    ctx = AdapterContext(manifest, repo_path, entry, cancel, policy)
+    ctx = AdapterContext(manifest, repo_path, entry, cancel, policy, head_sha=head_sha)
+    failure = None
     try:
         result = adapter.run(ctx)
     except ExecError as exc:
-        why = f"command refused: {redact(str(exc))}"
-        return _static_result(entry, ModuleStatus.ERROR, why), None
+        failure = f"command refused: {redact(str(exc))}"
+        result = None
     except Exception as exc:  # adapter crash must not look like a clean scan
-        why = f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
-        return _static_result(entry, ModuleStatus.ERROR, why), None
+        failure = f"adapter crashed: {type(exc).__name__}: {redact(str(exc))}"
+        result = None
     duration_ms = int((time.monotonic() - started) * 1000)
 
     try:
         after = snapshot_tree(repo_path)
     except SnapshotError as exc:
-        why = f"cannot verify read-only: {redact(str(exc))}"
+        why = CHECKOUT_VERIFICATION_FAILED + redact(str(exc))
         return _static_result(entry, ModuleStatus.ERROR, why), None
     if before != after:
-        why = "target checkout was modified during the run"
-        return _static_result(entry, ModuleStatus.ERROR, why), after
+        return _static_result(entry, ModuleStatus.ERROR, CHECKOUT_CHANGED), after
+    if result is None:
+        return _static_result(
+            entry, ModuleStatus.ERROR, failure or "adapter returned no result"
+        ), after
 
     tool_version = redact(result.tool_version, 64) if result.tool_version else None
     coverage = (
@@ -313,6 +323,7 @@ def execute_plan(
                     clock,
                     versions,
                     before=tree_digest,
+                    head_sha=head_sha,
                 )
                 modules.append(module)
             if on_module is not None:

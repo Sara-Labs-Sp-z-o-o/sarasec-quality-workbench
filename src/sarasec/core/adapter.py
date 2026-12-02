@@ -20,6 +20,7 @@ class AdapterContext:
     entry: PlanEntry
     cancel: threading.Event
     policy: CommandPolicy
+    head_sha: str | None = None
 
     def run(
         self, argv: tuple[str, ...], *, timeout_s: float = 120.0, max_output_bytes: int = 1_000_000

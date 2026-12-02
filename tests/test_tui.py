@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import runpy
 import shutil
@@ -25,6 +26,7 @@ from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
 from sarasec.config.loader import load_manifest
+from sarasec.core.executor import sandbox_available
 from sarasec.core.store import Store
 from sarasec.plugins.registry import Availability, InstalledPlugin, PluginRegistry, RegistryError
 from sarasec.tui import diagnostics, target_registration
@@ -32,6 +34,8 @@ from sarasec.tui.app import HelpScreen, WorkbenchApp
 from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource, Target
 from sarasec.tui.target_registration import TargetRegistrationScreen
+
+_ON_GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 def test_readme_screenshot_gallery_links_to_pngs() -> None:
@@ -434,6 +438,107 @@ async def test_modules_search_in_short_terminal(tmp_path: Path) -> None:
         assert screen.draft.mode("signals.posthog")[0] == "advisory"
         await pilot.press("space")
         assert screen.draft.mode("signals.posthog")[0] == "off"
+
+
+async def test_keyboard_quick_start_exports_a_real_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sarasec.findings.export import ExportFormat, export
+    from sarasec.tui.export import DEFAULT_FILENAMES, ExportScreen
+    from sarasec.tui.findings import FindingScreen, ResultsScreen
+    from sarasec.tui.modules import ModulesScreen
+    from sarasec.tui.plan import PlanScreen
+    from sarasec.tui.run import RunScreen
+
+    if sys.platform != "win32" and not sandbox_available():
+        if sys.platform == "linux" and _ON_GITHUB_ACTIONS:
+            pytest.fail("the keyboard quick start requires a working bubblewrap sandbox")
+        pytest.skip("no OS sandbox on this host")
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    manifest = repo / "sarasec.yaml"
+    manifest.write_text(
+        """\
+schema_version: 1
+target: {id: keyboard-demo, repository: example-org/keyboard-demo, languages: [python]}
+profiles: {standard: [quality.tests]}
+plugin_checks:
+  org.sarasec.quality/tests:
+    mode: "off"
+    settings: {reports: [junit.xml]}
+""",
+        encoding="utf-8",
+    )
+    report = repo / "junit.xml"
+    report.write_text(
+        '<testsuite><testcase classname="demo" name="test_sum"><failure/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    before = {path.name: path.read_bytes() for path in repo.iterdir()}
+    monkeypatch.chdir(repo)
+    runner = CliRunner()
+    for args in (["plugins", "bundle", "add"], ["targets", "add", str(manifest)]):
+        result = runner.invoke(cli_app, args)
+        assert result.exit_code == 0, result.output
+    store = Store()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 14)) as pilot:
+        await pilot.press("down", "enter", "m", "slash", *"quality.tests", "tab", "space")
+        assert isinstance(app.screen, ModulesScreen)
+        assert app.screen.draft.mode("quality.tests")[0] == "audit"
+        await pilot.press("ctrl+s")
+        async with asyncio.timeout(10):
+            while app.screen.draft.diff():
+                await pilot.pause(0.03)
+
+        await pilot.press("escape", "p")
+        assert isinstance(app.screen, PlanScreen)
+        preview = app.screen.plan
+        assert [(entry.key, entry.mode) for entry in preview.entries] == [
+            ("quality.tests", "audit")
+        ]
+        assert not store.list_runs()
+        await pilot.press("r")
+        assert isinstance(app.screen, RunScreen)
+        run = app.screen
+        async with asyncio.timeout(10):
+            while not run.ready:
+                await pilot.pause(0.03)
+        await pilot.press("ctrl+enter")
+        async with asyncio.timeout(30):
+            while not run.finished:
+                await pilot.pause(0.03)
+        record = run.record
+        assert record is not None, str(run.query_one("#run-status", Static).render())
+        assert record.plan_digest == preview.digest
+        assert record.status.value == "passed", record
+        assert store.get_run(record.run_id) == record
+
+        await pilot.press("f")
+        assert isinstance(app.screen, ResultsScreen)
+        results = app.screen
+        async with asyncio.timeout(10):
+            while not results.findings:
+                await pilot.pause(0.03)
+        await pilot.press("down", "enter")
+        assert isinstance(app.screen, FindingScreen)
+        assert app.screen.finding.rule_id == "test.failed"
+        await pilot.press("e")
+        assert isinstance(app.screen, ExportScreen)
+        form = app.screen
+        await pilot.press("tab", "home", *"../")
+        target = tmp_path / DEFAULT_FILENAMES[ExportFormat.MARKDOWN]
+        field = form.query_one("#export-path", Input)
+        assert field.value == f"../{target.name}"
+        await pilot.press("tab", "enter")
+        status = form.query_one("#export-status", Static)
+        async with asyncio.timeout(10):
+            while "Saved" not in str(status.render()):
+                await pilot.pause(0.03)
+        exported = target.read_text(encoding="utf-8")
+        assert "`test.failed` | `junit.xml`" in exported
+        assert exported == export(record, ExportFormat.MARKDOWN)
+    assert {path.name: path.read_bytes() for path in repo.iterdir()} == before
 
 
 async def test_modules_recovers_an_incompatible_saved_revision(

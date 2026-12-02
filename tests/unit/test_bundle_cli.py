@@ -20,6 +20,8 @@ from sarasec.plugins.package import package_digest
 runner = CliRunner()
 PLUGIN_ID = "org.sarasec.quality"
 SECURITY_ID = "org.sarasec.security"
+# The autouse state fixture clears CI markers before tests exercise the local context.
+_ON_GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 def test_lock_matches_the_bundled_packages() -> None:
@@ -113,7 +115,9 @@ target: {id: demo, repository: example-org/demo, languages: [python, typescript]
 profiles:
   p: [quality.tests, quality.coverage, quality.eslint, quality.typescript]
 plugin_checks:
-  org.sarasec.quality/tests: {mode: audit, settings: {reports: [reports/junit.xml]}}
+  org.sarasec.quality/tests:
+    mode: audit
+    settings: {reports: [reports/junit.xml], required_suites: [s]}
   org.sarasec.quality/coverage: {mode: gate, settings: {reports: [reports/lcov.info]}}
   org.sarasec.quality/eslint: {mode: audit, settings: {reports: [reports/eslint.json]}}
   org.sarasec.quality/typescript: {mode: audit, settings: {reports: [reports/tsc.txt]}}
@@ -126,6 +130,53 @@ needs_bundle_sandbox = pytest.mark.skipif(
     ),
     reason="requires a working OS sandbox or the Windows CI fixture",
 )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" and not os.environ.get("SARASEC_WINDOWS_PROBE"),
+    reason="the native Windows CI pass exercises the demo in AppContainer",
+)
+def test_documented_offline_artifact_demo() -> None:
+    if sys.platform != "win32" and not sandbox_available():
+        if sys.platform == "linux" and _ON_GITHUB_ACTIONS:
+            pytest.fail("the Linux quick-start demo requires a working bubblewrap sandbox")
+        pytest.skip("no OS sandbox on this host")
+
+    target = Path("examples/targets/artifact-demo").resolve()
+    manifest = ["--manifest", str(target / "sarasec.yaml")]
+    before = {path.name: path.read_bytes() for path in target.iterdir()}
+    added = runner.invoke(app, ["plugins", "bundle", "add"])
+    assert added.exit_code == 0, added.output
+    planned = runner.invoke(app, ["plan", *manifest, "--profile", "fast", "--dry-run"])
+    assert planned.exit_code == 0, planned.output
+    assert "network denied" in planned.output and "adapter registered" in planned.output
+    assert "quality.tests" in planned.output and "quality.coverage" not in planned.output
+
+    expected_rules = {
+        "fast": {"test.failed"},
+        "standard": {"test.failed", "coverage.below-threshold", "coverage.branch-below-threshold"},
+    }
+    run_id = ""
+    for profile, rules in expected_rules.items():
+        result = runner.invoke(
+            app,
+            ["run", *manifest, "--repo", str(target), "--profile", profile, "--json"],
+        )
+        assert result.exit_code == 0, result.output
+        record = json.loads(result.output)
+        run_id = record["run_id"]
+        assert record["profile"] == profile
+        assert record["verdict"]["status"] == "passed"
+        assert {module["status"] for module in record["modules"]} == {"findings"}
+        assert {
+            item["rule_id"] for module in record["modules"] for item in module["findings"]
+        } == rules
+
+    report = runner.invoke(app, ["export", "--run-id", run_id, "--format", "markdown"])
+    assert report.exit_code == 0, report.output
+    assert all(rule in report.output for rule in expected_rules["standard"])
+    assert "75.0%" in report.output and "50.0%" in report.output
+    assert {path.name: path.read_bytes() for path in target.iterdir()} == before
 
 
 @needs_bundle_sandbox
@@ -162,6 +213,100 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
     assert all(
         m["plugin"]["package_digest"] == bundle.load_lock()[0].digest for m in record["modules"]
     )
+
+
+@needs_bundle_sandbox
+def test_cli_run_reads_scoped_coverage_and_junit_history(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    reports = repo / "reports"
+    reports.mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_bytes(b"first = 1\nsecond = 2\n")
+    diff = tmp_path / "change.diff"
+    diff.write_bytes(
+        b"diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
+        b"@@ -2 +2 @@\n-second = 1\n+second = 2\n"
+    )
+    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    assert scope.exit_code == 0, scope.output
+    (reports / "changed.json").write_text(scope.output, encoding="utf-8")
+    (reports / "coverage.info").write_bytes(
+        b"SF:src/app.py\nDA:1,1\nDA:2,0\nLF:2\nLH:1\nend_of_record\n"
+    )
+    for run_id, body in [("first", ""), ("second", "<failure/>")]:
+        (reports / f"{run_id}.xml").write_text(
+            f'<testsuite><testcase classname="app" name="test_app" file="src/app.py">'
+            f"{body}</testcase></testsuite>",
+            encoding="utf-8",
+        )
+    (reports / "history.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "revision": "a" * 40,
+                "environment": "test-local",
+                "runs": [
+                    {"id": run_id, "report": f"reports/{run_id}.xml"}
+                    for run_id in ("first", "second")
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "m.yaml"
+    manifest.write_text(
+        """\
+schema_version: 1
+target: {id: demo, repository: example-org/demo, languages: [python]}
+profiles: {p: [org.sarasec.quality/changed_coverage, org.sarasec.quality/test_history]}
+plugin_checks:
+  org.sarasec.quality/changed_coverage:
+    mode: audit
+    settings:
+      reports: [reports/coverage.info]
+      changed_scope: reports/changed.json
+      min_changed_line_percent: 100
+  org.sarasec.quality/test_history:
+    mode: audit
+    settings: {history_index: reports/history.json}
+""",
+        encoding="utf-8",
+    )
+    added = runner.invoke(app, ["plugins", "bundle", "add"])
+    assert added.exit_code == 0, added.output
+    before = {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(manifest),
+            "--repo",
+            str(repo),
+            "--profile",
+            "p",
+            "--head",
+            "a" * 40,
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    record = json.loads(result.output)
+    assert record["verdict"]["status"] == "passed"
+    expected = {
+        f"{PLUGIN_ID}/changed_coverage": (
+            "coverage.changed-line-below-threshold",
+            "changed-line coverage 0.0% (0/1)",
+        ),
+        f"{PLUGIN_ID}/test_history": ("test.history.flaky", "1 test case(s) compared"),
+    }
+    assert {module["key"] for module in record["modules"]} == set(expected)
+    for module in record["modules"]:
+        assert module["status"] == "findings", module
+        rule, detail = expected[module["key"]]
+        assert detail in module["coverage"]["detail"]
+        assert [item["rule_id"] for item in module["findings"]] == [rule]
+    assert {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()} == before
 
 
 @needs_bundle_sandbox

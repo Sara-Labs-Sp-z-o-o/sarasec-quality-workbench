@@ -1,6 +1,6 @@
 # CI, baselines and policy
 
-> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example), changed-line coverage policy, and published GitHub check runs or annotations. Only the job summary is written.
+> **Status: implemented (E-BPR05).** `sarasec run` classifies findings against a baseline report, applies the manifest's policy and exits with a documented code. `sarasec export` writes portable reports. Not implemented: producing the baseline automatically from a git ref (CI does it, see the example) and separate GitHub check runs.
 
 ## How a verdict is reached
 
@@ -22,9 +22,9 @@ flowchart LR
 
 | Code | Run status | Meaning |
 |---|---|---|
-| `0` | `passed` | Every enabled module completed and no gate finding blocks. Audit findings are permitted and still listed. |
+| `0` | `passed` | Required results are complete and no gate finding blocks. Audit findings are still listed. |
 | `1` | `policy_failed` | At least one finding blocks under the policy. |
-| `2` | `incomplete` | A check errored, was unavailable or analyzed nothing, or a gate finding could not be compared with a baseline. A required CI gate must not treat `2` as success. |
+| `2` | `incomplete` | A check errored, was unavailable or analyzed nothing, or a gate lacks comparable baseline evidence when required. A required CI gate must treat `2` as failure. |
 | `3` | | Invalid configuration or setup, including a corrupt, edited or foreign baseline. |
 | `130` | `cancelled` | The run was cancelled. |
 
@@ -48,13 +48,13 @@ The TUI run screen can select a verified stored run for the current target and e
 | The file is a run report whose content matches its own report digest | exit `3` (corrupt or edited) |
 | Its integrity seal (v1) is present and matches: target, repository, revisions, context, profile, plan and manifest digests | exit `3` (identity edited, or a report from before sealing, which must be regenerated) |
 | It is for the same target and repository | exit `3` |
-| It records the revision it scanned, and that revision equals `--base` | the baseline is *unusable*: nothing is classified, gate findings make the run `incomplete` |
+| It records the revision it scanned, and that revision equals `--base` | the baseline is *unusable*. The run is `incomplete` when a gate requires comparison. |
 
 The digest check detects corruption and careless edits. It does not authenticate who produced the report: keep the baseline artifact in a place the pull request cannot write, and produce it on the protected base revision.
 
 ### What can be compared
 
-Each module is compared on its own. Its base result must have completed with analyzed units and match the head on engine, engine version, plugin package digest and version, plugin configuration digest and coverage unit. If any of these differ, or the base module errored, was incomplete or is missing, the module's findings stay `unclassified` and the reason is listed. This is deliberate: a tool upgrade or a configuration change must not turn existing debt into new violations, and must not hide a regression behind a clean-looking diff. After a planned upgrade, produce a fresh baseline.
+Each module is compared on its own. Its base result must have completed with analyzed units and match the head on engine, engine version, plugin package digest and version, plugin configuration digest and coverage unit. If the supplied baseline is incompatible, the module's findings stay `unclassified` and the reason is listed. An incompatible gate check makes the run `incomplete` even when the head has no findings. A clean gate check can bootstrap a baseline when none is supplied. After a planned upgrade, produce a fresh baseline.
 
 ### Matching
 
@@ -97,7 +97,7 @@ Only `gate` mode modules can block. For each gate finding, in this order:
 | `existing` otherwise | allowed, reported as debt |
 | `unclassified` | the run is `incomplete` |
 
-Audit findings are shown but never block or make a run incomplete. Every enabled module still has to complete: an errored, unavailable or empty module makes the run `incomplete`, as it did before policy existed. A run in which nothing was verified is `incomplete`.
+Audit findings are visible and nonblocking. An errored, unavailable or empty audit or gate check makes the run `incomplete`. Advisory module errors remain visible in the report and do not change completeness when audit or gate checks run. Pull-request runs require a verified audit or gate result. Outside pull requests, a standalone advisory run reports its own completeness. Cancellation still ends the entire run.
 
 Thresholds default to `low` severity and `medium` confidence. Policy reads no model output and no clock except the evaluation date, so the same report, manifest, baseline and date give the same verdict.
 
@@ -118,6 +118,17 @@ waivers:
 A waiver names one finding (`fingerprint`) or one rule together with a path glob. A fingerprint waiver approves the finding **as reviewed**: one occurrence unless `occurrences: N` says otherwise. If the finding later has more occurrences, or an occurrence other than the ones the baseline had (a diff shows one replaced), the waiver no longer covers it, the verdict reports the waiver as `exceeded`, and the change needs a new approval (raise `occurrences` in a reviewed manifest change). Rule and path waivers cover the whole class within their glob. A waiver does not pin severity. It always has an approver, a reason, a creation date and an expiry at most 180 days later; a glob must contain at least one literal path segment, so a blanket ignore cannot be written. `*` and `?` stay within a path segment, `**` crosses directories. A waiver is in force from `created` to `expires` inclusive. Outside that window it is reported as `not_yet_valid` or `expired` and accepts nothing; one that matches nothing is reported `unused` so stale entries are visible. An invalid waiver is an invalid manifest (exit `3`).
 
 Waivers live in the manifest, so **the manifest that decides a run must come from a revision the author of the change does not control**. In a pull request workflow, read it from the base revision and require review for changes to it. The example does this. The verdict records the policy digest, which covers thresholds and waivers.
+
+## Export changed head lines
+
+Generate a UTF-8, zero-context Git diff and pass it to the coverage scope command:
+
+```bash
+git diff --no-color -U0 -M BASE HEAD > change.diff
+sarasec coverage scope --diff change.diff > changed-lines.json
+```
+
+Replace `BASE` and `HEAD` with the revisions used for the comparison. The JSON contains repository-relative head paths and inclusive line ranges. It contains no diff source text. Deletions, binary changes, and unchanged renames contribute no head lines. The command exits 3 for incomplete or unsupported diff syntax.
 
 ## List stored findings
 
@@ -209,7 +220,7 @@ Target manifests and plugin packages retain their recorded paths. Register them 
 
 ## GitHub Actions
 
-[`examples/ci/github-actions.yml`](../examples/ci/github-actions.yml) is a pull request workflow: it scans the base revision, scans the head against that baseline with the rename list, exports reports and uploads them. With `integrations.github_feedback: {mode: "on"}` the run also appends the summary to the job summary. That is best effort and never changes the exit code. The workflow is read-only, runs untrusted code without privileges, never uses `pull_request_target`, and takes policy and waivers from the base revision. It is an example you adapt, not a published action; pin every action to a commit SHA.
+[`examples/ci/github-actions.yml`](../examples/ci/github-actions.yml) is a pull request workflow: it scans the base revision, scans the head against that baseline with the rename list, exports reports and uploads them. With `integrations.github_feedback: {mode: "on"}` the run appends its verdict to the job summary. In GitHub Actions it also emits up to ten inline errors for policy blockers with a usable file and line in the matching repository checkout. Pass `--head` with the Actions revision or the pull request head. Git 2.46 or newer verifies the checkout and matches each source file to its committed blob before annotation. Annotations contain the file, line range, and a fixed message. Both outputs are best effort and leave the verdict and JSON stdout intact. [GitHub Actions workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-error-message) The workflow is read-only, runs untrusted code without privileges, never uses `pull_request_target`, and takes policy and waivers from the base revision. It is an example you adapt, not a published action; pin every action to a commit SHA.
 
 ## Known limitations
 
@@ -218,8 +229,7 @@ Target manifests and plugin packages retain their recorded paths. Register them 
 - Without `--diff`, one occurrence that is replaced by a textually identical finding elsewhere in the same file cannot be told from a move. Supply the line diff (the example does) to close that. The fingerprint is not built from source text, because the bundled checks report none.
 - Rename mapping needs the git diff or rename list; without it a moved file's findings are `new`.
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
-- Policy does not yet consume changed-line coverage or flaky-test history.
-- No GitHub check runs or inline annotations are published.
+- GitHub feedback uses the existing Actions job and creates no separate GitHub check run.
 
 ## Shareable run summary
 

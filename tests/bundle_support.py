@@ -58,7 +58,10 @@ def manifest(
     dynamic: dict[str, Any] | None = None,
 ) -> Manifest:
     """``dynamic`` opts the target into network tests: ``environments`` and ``network_tests``."""
-    group, local = key.split(".", 1)
+    check_id = key
+    if "/" not in key:
+        group, local = key.split(".", 1)
+        check_id = f"{PLUGINS[group]}/{local}"
     extra: dict[str, Any] = {}
     target: dict[str, Any] = {
         "id": "demo",
@@ -75,9 +78,7 @@ def manifest(
             "target": target,
             **extra,
             "profiles": {"p": [key]},
-            "plugin_checks": {
-                f"{PLUGINS[group]}/{local}": {"mode": mode, "settings": settings or {}}
-            },
+            "plugin_checks": {check_id: {"mode": mode, "settings": settings or {}}},
             "integrations": {"ci_artifact_ingest": {"mode": ingest}},
         }
     )
@@ -98,6 +99,7 @@ def run_key(
     dynamic: dict[str, Any] | None = None,
     sandbox: bool = False,
     cancel: threading.Event | None = None,
+    head_sha: str | None = None,
 ) -> RunRecord:
     registry = registry or registry_with_bundle(tmp_path)
     m = manifest(key, settings, mode=mode, ingest=ingest, dynamic=dynamic)
@@ -115,6 +117,7 @@ def run_key(
         policy=policy,
         clock=CLOCK,
         cancel=cancel,
+        head_sha=head_sha,
     )
 
 

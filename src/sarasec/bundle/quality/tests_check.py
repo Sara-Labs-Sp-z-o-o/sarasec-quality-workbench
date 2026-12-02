@@ -43,6 +43,7 @@ class Case:
     outcomes: list[str] = field(default_factory=list)
     detail: str = ""
     retried: bool = False
+    file_unmapped: bool = False
 
     @property
     def display(self) -> str:
@@ -84,7 +85,9 @@ def _declared_mismatch(suite: Element, artifact: Artifact) -> list[dict[str, Any
     include them, and more observed failures than declared are real failures anyway.
     """
     observed = {"failures": 0, "errors": 0}
-    for case in suite.iter("testcase"):
+    for case in suite.iter():
+        if local(case.tag) != "testcase":
+            continue
         tags = {local(c.tag) for c in case}
         observed["failures"] += "failure" in tags
         observed["errors"] += "error" in tags
@@ -108,8 +111,33 @@ def _declared_mismatch(suite: Element, artifact: Artifact) -> list[dict[str, Any
     return found
 
 
-def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[str, Any]]]:
-    """Return the test cases and findings for suites that failed without any test case."""
+def _suite_activity(root: Element, required: frozenset[str]) -> dict[str, bool]:
+    observed: dict[str, bool] = {}
+    suites = [root] if required else []
+    while suites:
+        suite = suites.pop()
+        suites.extend(child for child in suite if local(child.tag) in {"testsuite", "testsuites"})
+        name = suite.get("name")
+        if local(suite.tag) != "testsuite" or name is None or name not in required:
+            continue
+        ran = any(
+            local(child.tag) == "testcase"
+            and bool(child.get("name", "").strip())
+            and _case_outcome(child)[0] in {"passed", "failed"}
+            for child in suite
+        )
+        observed[name] = observed.get(name, True) and ran
+    return observed
+
+
+def parse_report(
+    artifact: Artifact,
+    root: str,
+    *,
+    validate_aggregate_counts: bool = False,
+    required_suites: frozenset[str] = frozenset(),
+) -> tuple[list[Case], list[dict[str, Any]], dict[str, bool]]:
+    """Return cases, contradictory suite findings and observed required suite activity."""
     tree = _bundle.parse_xml(artifact)
     if local(tree.tag) not in ("testsuites", "testsuite"):
         raise CheckError(f"{artifact.path} is not a JUnit XML report")
@@ -127,6 +155,8 @@ def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[s
             case.outcomes.append(outcome)
             case.retried = case.retried or retried
             case.detail = case.detail or detail
+        elif tag in ("testsuites", "testsuite") and validate_aggregate_counts:
+            suite_findings += _declared_mismatch(element, artifact)
         elif tag == "testsuite" and any(local(c.tag) == "testcase" for c in element):
             suite_findings += _declared_mismatch(element, artifact)
         elif tag == "testsuite" and not any(
@@ -149,9 +179,10 @@ def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[s
                     )
                 )
     for case in cases.values():
-        if case.file:
+        if case.file is not None:
             case.file = _bundle.locate(case.file, root)
-    return list(cases.values()), suite_findings
+            case.file_unmapped = case.file is None
+    return list(cases.values()), suite_findings, _suite_activity(tree, required_suites)
 
 
 def case_finding(case: Case, verdict: str) -> dict[str, Any]:
@@ -183,8 +214,14 @@ def run(config: dict[str, Any]) -> Result:
     artifacts = _bundle.find_artifacts(patterns)
     findings: list[dict[str, Any]] = []
     counts = {"passed": 0, "failed": 0, "errored": 0, "skipped": 0, "flaky": 0}
+    required_suites = frozenset(config.get("required_suites", []))
+    seen: dict[str, bool] = {}
     for artifact in artifacts.found:
-        cases, suite_findings = parse_report(artifact, root)
+        cases, suite_findings, activity = parse_report(
+            artifact, root, required_suites=required_suites
+        )
+        for name, ran in activity.items():
+            seen[name] = seen.get(name, True) and ran
         findings += suite_findings
         for case in cases:
             verdict = case.verdict()
@@ -194,6 +231,7 @@ def run(config: dict[str, Any]) -> Result:
     versions = {"junit-reports": artifacts.fingerprint()} if artifacts.found else {}
     total = sum(counts.values())
     executed = total - counts["skipped"]
+    inactive = sorted(name for name in required_suites if not seen.get(name))
     summary = (
         f"{executed} ran ({counts['passed']} passed, {counts['failed']} failed, "
         f"{counts['errored']} errors, {counts['flaky']} flaky), {counts['skipped']} skipped, "
@@ -201,6 +239,9 @@ def run(config: dict[str, Any]) -> Result:
     )
     if artifacts.missing:
         detail, analyzed = _bundle.unreadable(artifacts.missing, "JUnit"), 0
+    elif inactive:
+        names = ", ".join(_bundle.clean(name, 60) for name in inactive)
+        detail, analyzed = f"required JUnit suites missing or without a pass/fail case: {names}", 0
     elif total == 0:
         detail, analyzed = f"no tests discovered in {len(artifacts.found)} report(s)", 0
     elif executed == 0:
