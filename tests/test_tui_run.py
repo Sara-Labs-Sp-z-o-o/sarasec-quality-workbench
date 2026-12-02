@@ -280,7 +280,8 @@ async def test_plan_run_requires_checkout_and_shows_stored_result(tmp_path: Path
 async def test_tui_and_cli_apply_the_same_baseline_diff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline_origin: str
 ) -> None:
-    import json
+    from datetime import date
+    from functools import partial
 
     from textual.widgets import Collapsible, Input, Select, Static
     from typer.testing import CliRunner
@@ -288,6 +289,7 @@ async def test_tui_and_cli_apply_the_same_baseline_diff(
     from sarasec.cli.app import app as cli_app
     from sarasec.core.adapter import AdapterContext, AdapterResult
     from sarasec.findings.models import Confidence, Coverage, RawFinding, Severity, Span
+    from sarasec.policy import evaluate
     from sarasec.tui.app import WorkbenchApp
     from sarasec.tui.models import RegistryTargetSource
     from sarasec.tui.run import RunScreen
@@ -318,6 +320,9 @@ async def test_tui_and_cli_apply_the_same_baseline_diff(
     def adapters() -> dict[str, Scanner]:
         return {Scanner.key: Scanner()}
 
+    policy_at_fixed_date = partial(evaluate, today=date(2026, 1, 1))
+    monkeypatch.setattr("sarasec.tui.run.evaluate", policy_at_fixed_date)
+    monkeypatch.setattr("sarasec.cli.app.evaluate", policy_at_fixed_date)
     monkeypatch.setattr("sarasec.tui.run.default_adapters", adapters)
     monkeypatch.setattr("sarasec.cli.app.default_adapters", adapters)
     repo, base_sha = _git_checkout(tmp_path)
@@ -440,7 +445,11 @@ checks: {quality: {ruff: {mode: gate}}}
         ],
     )
     assert result.exit_code == 1, result.output
-    assert json.loads(result.output)["verdict"] == verdict.model_dump(mode="json")
+    cli_record = RunRecord.model_validate_json(result.output)
+    assert cli_record.plan_digest == screen.record.plan_digest == plan.digest
+    assert cli_record.head_sha == screen.record.head_sha == head
+    assert cli_record.base_sha == screen.record.base_sha == base_sha
+    assert cli_record.verdict == verdict
 
 
 @pytest.mark.parametrize("open_help", [False, True])
@@ -1082,6 +1091,61 @@ async def test_running_screen_requests_cancellation_and_waits_for_cleanup(
         assert screen.record.verdict.status is RunStatus.CANCELLED
         assert store.get_run(screen.record.run_id) == screen.record
         assert store.get_run(previous.run_id) == previous
+
+
+async def test_progress_keeps_other_checks_active_after_a_partial_failure(tmp_path: Path) -> None:
+    from time import monotonic
+
+    from textual.widgets import Static
+
+    from sarasec.findings.models import Coverage, ModuleResult, ModuleStatus
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.run import RunScreen
+
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL)
+    store = Store(tmp_path / "state")
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = RunScreen(plan, loaded.manifest, PluginRegistry(), store)
+        await app.push_screen(screen)
+        await _until(pilot, lambda: screen.ready, "run setup")
+        screen.running = True
+        screen.run_started_at = monotonic()
+        progress = screen.query_one("#run-progress", Static)
+
+        def rendered() -> str:
+            return render_text(progress.content, width=80)
+
+        screen._post_progress("quality.tests", None)
+        screen._post_progress("quality.coverage", None)
+        await _until(
+            pilot,
+            lambda: "Running: quality.coverage, quality.tests" in rendered(),
+            "both artifact readers to show as active",
+        )
+        failed = ModuleResult(
+            key="quality.coverage", mode="audit", status=ModuleStatus.ERROR, reason="bad artifact"
+        )
+        screen._post_progress(failed.key, failed)
+        await _until(
+            pilot, lambda: "Running: quality.tests" in rendered(), "remaining active check"
+        )
+        assert "quality.coverage, quality.tests" not in rendered()
+        assert "quality.coverage" in rendered() and "error" in rendered()
+
+        passed = ModuleResult(
+            key="quality.tests",
+            mode="audit",
+            status=ModuleStatus.PASSED,
+            coverage=Coverage(analyzed=1, unit="test cases"),
+        )
+        screen._post_progress(passed.key, passed)
+        await _until(pilot, lambda: "passed" in rendered(), "passing outcome")
+        assert "Running:" not in rendered()
+        assert "error" in rendered()
+        assert tuple(screen.recent_results) == (failed, passed)
 
 
 async def test_progress_burst_preserves_every_activity_event_before_finish(tmp_path: Path) -> None:
