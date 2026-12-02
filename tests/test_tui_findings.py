@@ -492,7 +492,18 @@ async def test_finding_triage_persists_decisions_without_mutating_the_run(
     monkeypatch.setattr(store, "add_finding_triage", blocked_write)
     monkeypatch.setenv("SARASEC_TRIAGE_OWNER", " Local Reviewer ")
     async with app.run_test(size=(100, 32)) as pilot:
-        await pilot.press("down", "enter", "h")
+        await until(
+            pilot,
+            lambda: isinstance(app.focused, ListView) and bool(app.focused.children),
+            "the target row to mount",
+        )
+        await pilot.press("down", "enter")
+        await until(
+            pilot,
+            lambda: app.selected_target is not None and app.selected_target.id == "demo-app",
+            "the target to be selected",
+        )
+        await pilot.press("h")
         await until(
             pilot,
             lambda: (
