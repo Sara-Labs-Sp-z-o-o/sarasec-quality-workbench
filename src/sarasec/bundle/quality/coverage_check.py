@@ -58,6 +58,8 @@ class CoverageReport:
     version: str | None
     branches: dict[str, FileBranches] | None = None
     checked_lines: Lines | None = None
+    format_version: int | None = None
+    branch_coverage: bool | None = None
 
 
 def integer_value(value: object) -> int | None:
@@ -185,11 +187,14 @@ def parse_coverage_json(
             else:
                 branches[path] = file_branches
     version = meta.get("version")
+    branch_coverage = meta.get("branch_coverage")
     return CoverageReport(
         lines,
         version if isinstance(version, str) else None,
         branches if complete_branches else None,
         checked_lines,
+        integer_value(meta.get("format")),
+        branch_coverage if isinstance(branch_coverage, bool) else None,
     )
 
 
