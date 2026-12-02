@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any
 
 import _bundle
@@ -39,7 +40,8 @@ def _indexed_reports(index: Artifact) -> list[str]:
             "expected a version 1 JUnit history index with a revision, environment and runs"
         )
     ids: set[str] = set()
-    reports: set[str] = set()
+    reports: list[str] = []
+    folded_paths: set[str] = set()
     for run in runs:
         if (
             not isinstance(run, dict)
@@ -49,10 +51,11 @@ def _indexed_reports(index: Artifact) -> list[str]:
         ):
             raise CheckError("history entries require distinct valid run IDs")
         path = _literal_path(run.get("report"))
-        if path in reports:
+        if path.casefold() in folded_paths:
             raise CheckError("history entries require distinct report paths")
         ids.add(identifier)
-        reports.add(path)
+        reports.append(path)
+        folded_paths.add(path.casefold())
     return sorted(reports)
 
 
@@ -65,6 +68,13 @@ def run(config: dict[str, Any]) -> Result:
         return Result(unit="test cases", detail=_bundle.unreadable(index.missing, "history index"))
     (index_file,) = index.found
     artifacts = _bundle.find_artifacts(_indexed_reports(index_file))
+    identities: set[tuple[int, int]] = set()
+    for artifact in artifacts.found:
+        info = Path(artifact.path).stat()
+        identity = (info.st_dev, info.st_ino)
+        if info.st_ino and identity in identities:
+            raise CheckError("history entries must reference distinct report files")
+        identities.add(identity)
     versions = {"junit-history-index": index.fingerprint()}
     if artifacts.found:
         versions["junit-history-reports"] = artifacts.fingerprint()
@@ -72,22 +82,25 @@ def run(config: dict[str, Any]) -> Result:
     incomplete: list[str] = []
     root = os.getcwd()
     for artifact in artifacts.found:
-        cases, suite_findings = parse_report(artifact, root)
+        cases, suite_findings = parse_report(artifact, root, validate_aggregate_counts=True)
         if suite_findings:
             incomplete.append(artifact.path)
             continue
         observed: dict[tuple[str, str, str | None], str | None] = {}
         for case in cases:
-            if not case.name or not case.classname:
+            if not case.name or not case.classname or case.file_unmapped:
                 continue
-            identity = (case.classname, case.name, case.file)
+            case_identity = (case.classname, case.name, case.file)
             verdict = case.verdict()
-            observed[identity] = (
-                verdict if identity not in observed and verdict in {"passed", "failed"} else None
+            decisive = (
+                not case.retried and len(case.outcomes) == 1 and verdict in {"passed", "failed"}
             )
-        for identity, outcome in observed.items():
+            observed[case_identity] = (
+                verdict if decisive and case_identity not in observed else None
+            )
+        for case_identity, outcome in observed.items():
             if outcome is not None:
-                outcomes.setdefault(identity, []).append(outcome)
+                outcomes.setdefault(case_identity, []).append(outcome)
     comparable = 0
     findings: list[dict[str, Any]] = []
     for (classname, name, file), statuses in outcomes.items():

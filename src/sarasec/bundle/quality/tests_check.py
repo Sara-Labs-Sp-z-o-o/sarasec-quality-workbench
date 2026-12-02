@@ -43,6 +43,7 @@ class Case:
     outcomes: list[str] = field(default_factory=list)
     detail: str = ""
     retried: bool = False
+    file_unmapped: bool = False
 
     @property
     def display(self) -> str:
@@ -84,7 +85,9 @@ def _declared_mismatch(suite: Element, artifact: Artifact) -> list[dict[str, Any
     include them, and more observed failures than declared are real failures anyway.
     """
     observed = {"failures": 0, "errors": 0}
-    for case in suite.iter("testcase"):
+    for case in suite.iter():
+        if local(case.tag) != "testcase":
+            continue
         tags = {local(c.tag) for c in case}
         observed["failures"] += "failure" in tags
         observed["errors"] += "error" in tags
@@ -108,7 +111,9 @@ def _declared_mismatch(suite: Element, artifact: Artifact) -> list[dict[str, Any
     return found
 
 
-def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[str, Any]]]:
+def parse_report(
+    artifact: Artifact, root: str, *, validate_aggregate_counts: bool = False
+) -> tuple[list[Case], list[dict[str, Any]]]:
     """Return the test cases and findings for suites that failed without any test case."""
     tree = _bundle.parse_xml(artifact)
     if local(tree.tag) not in ("testsuites", "testsuite"):
@@ -127,6 +132,8 @@ def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[s
             case.outcomes.append(outcome)
             case.retried = case.retried or retried
             case.detail = case.detail or detail
+        elif tag in ("testsuites", "testsuite") and validate_aggregate_counts:
+            suite_findings += _declared_mismatch(element, artifact)
         elif tag == "testsuite" and any(local(c.tag) == "testcase" for c in element):
             suite_findings += _declared_mismatch(element, artifact)
         elif tag == "testsuite" and not any(
@@ -149,8 +156,9 @@ def parse_report(artifact: Artifact, root: str) -> tuple[list[Case], list[dict[s
                     )
                 )
     for case in cases.values():
-        if case.file:
+        if case.file is not None:
             case.file = _bundle.locate(case.file, root)
+            case.file_unmapped = case.file is None
     return list(cases.values()), suite_findings
 
 

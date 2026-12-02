@@ -358,7 +358,7 @@ Select `org.sarasec.quality/test_history` in a profile and set its `history_inde
 }
 ```
 
-Include 2 to 16 runs with distinct IDs and report paths. A comparable test has the same class, test name and available source path and has passed or failed in at least two indexed runs. Opposite outcomes produce a `test.history.flaky` finding. Skips, execution errors and within-run retries are outside this comparison. The check is incomplete if a report is missing, a suite declares contradictory failures, or there are no comparable cases. CI supplies the revision and environment claims. SaraSec records fingerprints of the index and reports.
+Include 2 to 16 runs with distinct IDs and report paths. A comparable test has the same class, test name and available source path and has passed or failed in at least two indexed runs. Opposite outcomes produce a `test.history.flaky` finding. Skips, execution errors, ambiguous duplicates, unmappable reported paths and within-run retries are outside this comparison. The check is incomplete if a report is missing, a suite declares contradictory failures, or there are no comparable cases. A gate should use an index produced by the trusted CI job for the revision being evaluated. The check reads the declared revision and environment as grouping metadata. SaraSec records fingerprints of the index and reports.
 
 ## Changed-line coverage floor
 

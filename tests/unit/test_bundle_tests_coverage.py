@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -255,7 +256,16 @@ def _history_index(*reports: str) -> str:
 def test_test_history_finds_mixed_decisive_outcomes(tmp_path: Path, repo: Path) -> None:
     first, second = "reports/first.xml", "reports/second.xml"
     put(repo, first, junit(case("unstable"), case("stable"), case("setup")))
-    put(repo, second, junit(case("unstable", FAIL), case("stable"), case("setup", "<error/>")))
+    put(
+        repo,
+        second,
+        junit(
+            case("unstable", FAIL),
+            case("stable"),
+            case("setup", "<error/>"),
+            suite='xmlns="urn:junit" failures="1" errors="1"',
+        ),
+    )
     put(repo, "reports/history.json", _history_index(first, second))
     record = run_key(
         tmp_path,
@@ -273,7 +283,22 @@ def test_test_history_finds_mixed_decisive_outcomes(tmp_path: Path, repo: Path) 
     assert "junit-history-reports" in record.scanner_versions
 
 
-@pytest.mark.parametrize("kind", ["missing", "no_overlap", "duplicate_path", "contradictory"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing",
+        "no_overlap",
+        "duplicate_path",
+        "case_alias",
+        "hard_link",
+        "contradictory",
+        "aggregate_count",
+        "nested_count",
+        "retried_failure",
+        "duplicate_failure",
+        "unmapped_file",
+    ],
+)
 def test_test_history_does_not_pass_without_comparable_evidence(
     tmp_path: Path, repo: Path, kind: str
 ) -> None:
@@ -283,8 +308,22 @@ def test_test_history_does_not_pass_without_comparable_evidence(
         put(repo, second, junit(case("b")))
     elif kind == "contradictory":
         put(repo, second, junit(case("a"), suite='name="s" failures="1"'))
+    elif kind == "aggregate_count":
+        put(repo, second, junit(case("a")).replace("<testsuites>", '<testsuites failures="1">'))
+    elif kind == "nested_count":
+        put(repo, second, f'<testsuite failures="1">{junit(case("a"))}</testsuite>')
+    elif kind == "retried_failure":
+        put(repo, second, junit(case("a", FAIL + "<rerunFailure/>")))
+    elif kind == "duplicate_failure":
+        put(repo, second, junit(case("a", FAIL), case("a", FAIL)))
+    elif kind == "unmapped_file":
+        put(repo, second, junit(case("a", FAIL).replace('name="a"', 'name="a" file="../a.py"')))
     elif kind == "duplicate_path":
         second = "./reports/first.xml"
+    elif kind == "case_alias":
+        second = "reports/FIRST.xml"
+    elif kind == "hard_link":
+        os.link(repo / first, repo / second)
     put(repo, "reports/history.json", _history_index(first, second))
     result = module_of(
         run_key(
@@ -295,7 +334,9 @@ def test_test_history_does_not_pass_without_comparable_evidence(
         )
     )
     assert result.status is (
-        ModuleStatus.ERROR if kind == "duplicate_path" else ModuleStatus.INCOMPLETE
+        ModuleStatus.ERROR
+        if kind in {"duplicate_path", "case_alias", "hard_link"}
+        else ModuleStatus.INCOMPLETE
     )
     assert not result.findings
 
