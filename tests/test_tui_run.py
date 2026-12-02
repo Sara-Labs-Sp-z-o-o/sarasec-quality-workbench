@@ -366,8 +366,20 @@ checks: {quality: {ruff: {mode: gate}}}
                 lambda: "Choose a stored baseline" in str(run_status.render()),
                 "duplicate baseline validation",
             )
+            manually_entered = "b" * 40
+            base_input.value = manually_entered
             stored.value = ""
-            base_input.value = ""
+            baseline_info = screen.query_one("#run-baseline-info", Static)
+            await _until(
+                pilot,
+                lambda: "Baseline file selected" in str(baseline_info.render()),
+                "exported baseline selection",
+            )
+            assert base_input.value == manually_entered
+            stored.value = baseline.run_id
+            await _until(pilot, lambda: base_input.value == base_sha, "reset to stored baseline")
+            stored.value = ""
+            await _until(pilot, lambda: not base_input.value, "clear the prior automatic base")
             baseline_input.focus()
             await _until(pilot, lambda: baseline_input.has_focus, "baseline file focus")
         await pilot.press("tab")

@@ -372,6 +372,7 @@ class RunScreen(Screen[None]):
         self.run_started_at = 0.0
         self.baselines: dict[str, RunRecord] = {}
         self.baseline_warning = ""
+        self.baseline_default: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -556,12 +557,18 @@ class RunScreen(Screen[None]):
             return
         selected = event.value
         record = self.baselines.get(str(selected)) if selected else None
+        base_input = self.query_one("#run-base", Input)
         if record is not None and record.head_sha:
-            self.query_one("#run-base", Input).value = record.head_sha
+            self.baseline_default = record.head_sha
+            base_input.value = record.head_sha
+        elif self.baseline_default is not None:
+            if base_input.value.strip() == self.baseline_default:
+                base_input.value = ""
+            self.baseline_default = None
         self._update_baseline_info()
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "run-base":
+        if event.input.id in {"run-base", "run-baseline-file"}:
             self._update_baseline_info()
         elif event.input.id == "run-activity-filter" and self.showing_activity:
             self._render_activity()
@@ -585,6 +592,14 @@ class RunScreen(Screen[None]):
         selected = self.query_one("#run-baseline", Select).value
         run_id = str(selected) if selected else ""
         base_input = self.query_one("#run-base", Input)
+        if self.query_one("#run-baseline-file", Input).value.strip():
+            info = (
+                "Choose a stored baseline or enter a baseline file."
+                if run_id
+                else "Baseline file selected. Leave Base blank to use its recorded revision."
+            )
+            self.query_one("#run-baseline-info", Static).update(info)
+            return
         if not run_id:
             self.query_one("#run-baseline-info", Static).update(
                 "No baseline selected. Gate findings that cannot be compared may make the run "
