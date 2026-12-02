@@ -1217,7 +1217,14 @@ class FindingScreen(Screen[None]):
         with VerticalScroll(id="finding-content"):
             detail = render_finding(self.module, self.finding)
             if self.advisory:
-                detail = Text("ADVISORY · HUMAN REVIEW\n\n", style="bold cyan").append_text(detail)
+                heading = Text().append("ADVISORY · HUMAN REVIEW\n\n", style="bold cyan")
+                result = next(
+                    (item for item in self.record.modules if item.key == self.module), None
+                )
+                if result and result.note:
+                    heading.append("MODULE CONTEXT\n", style="bold cyan")
+                    heading.append(clean_block(result.note) + "\n\n")
+                detail = heading.append_text(detail)
             yield Static(detail, id="finding-detail", markup=False)
         yield ShortcutFooter()
 
