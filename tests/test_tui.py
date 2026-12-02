@@ -511,6 +511,7 @@ plugin_checks:
         assert record is not None, str(run.query_one("#run-status", Static).render())
         assert record.plan_digest == preview.digest
         assert record.status.value == "passed", record
+        assert store.get_run(record.run_id) == record
 
         await pilot.press("f")
         assert isinstance(app.screen, ResultsScreen)
