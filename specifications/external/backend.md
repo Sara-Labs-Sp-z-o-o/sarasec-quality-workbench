@@ -305,14 +305,14 @@ TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.
 - [ ] README, guides and screenshot gallery are updated in the same PR as relevant CLI/TUI workflow changes.
 - [ ] Workbench checks **never alter target application source** or generate fixes.
 - [ ] Every check and optional integration is togglable and visible per target; `off`, error and not-applicable are distinct from pass.
-- [ ] A synthetic separately packaged plugin can register, plan, run and report through the same CLI/TUI/CI engine without changing policy; required unavailable plugins and incomplete plugin checks cannot pass CI.
-- [ ] Baseline-aware comparison handles renames, scanner-version drift, skipped suites and missing artifacts without false clean verdicts.
-- [ ] Deterministic findings alone determine CI gates; AI and PostHog cannot silently affect merge status.
+- [x] A synthetic separately packaged plugin can register, plan, run and report through the same CLI/TUI/CI engine without changing policy; required unavailable plugins and incomplete plugin checks cannot pass CI. [Plugin integration contract](../../tests/contract/test_plugin_integration.py)
+- [x] Baseline-aware comparison handles renames, scanner-version drift, skipped suites and missing artifacts without false clean verdicts. [Policy tests](../../tests/unit/test_policy_engine.py) and [JUnit and coverage artifact tests](../../tests/unit/test_bundle_tests_coverage.py)
+- [x] Deterministic findings alone determine CI gates; AI and PostHog cannot silently affect merge status. [Policy engine tests](../../tests/unit/test_policy_engine.py), [advisory tests](../../tests/unit/test_advice.py) and [PostHog tests](../../tests/unit/test_posthog.py)
 - [ ] A synthetic secret, known vulnerable dependency, unsafe code pattern, broken ownership fixture and bad test outcome are found by the appropriate adapters.
 - [ ] No production dynamic scan can be invoked via CLI, TUI, CI or remote API.
 - [ ] Secrets, real user content and private-source payloads are not uploaded to the workbench store or LLM providers by default.
-- [ ] CLI and terminal TUI use the **same** configuration, planner, runner, state and policy services.
-- [ ] CI exit codes and reports are reproducible and useful to a coding agent.
+- [x] CLI and terminal TUI use the **same** configuration, planner, runner, state and policy services. [Architecture overview](../../docs/ARCHITECTURE.md) and [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)
+- [x] CI exit codes and reports are reproducible and useful to a coding agent. [CI contract](../../docs/CI_AND_BASELINES.md), [policy tests](../../tests/unit/test_policy_engine.py) and [CLI policy tests](../../tests/unit/test_cli_policy.py)
 
 ## 13. Tool references
 

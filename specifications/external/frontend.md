@@ -234,8 +234,8 @@ Implement PRs in small, tested increments; E-FPR01/E-FPR02 should become usable 
 - [ ] Disabled, missing, skipped, incomplete and passed states look visibly different in narrow and wide terminals.
 - [ ] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export.
 - [ ] No UI action can launch uncontrolled production DAST/fuzzing or automatically apply code fixes.
-- [ ] Changing local settings cannot silently change protected CI gate policy; publishing results and passing policy remain separate.
-- [ ] TUI and CLI produce identical plans/verdicts for the same config and source revisions.
+- [x] Changing local settings cannot silently change protected CI gate policy; publishing results and passing policy remain separate. [Local configuration tests](../../tests/test_tui.py) and [CI behavior](../../docs/CI_AND_BASELINES.md)
+- [x] TUI and CLI produce identical plans/verdicts for the same config and source revisions. [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)
 - [ ] AI/PostHog suggestions are labeled advisory, with provenance and privacy boundaries clearly visible.
 - [ ] Scanner output, filenames, PR messages and model text cannot execute terminal escape sequences or escape into a subprocess command.
 - [ ] Async run progress, cancellation, partial failure, invalid config and storage errors have test coverage.
