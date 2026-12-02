@@ -1,6 +1,6 @@
 # Default bundle: quality and security checks
 
-> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots and local advice receipts), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with thirteen independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with eleven, including a read-only service health check, two offline advisory importers (PostHog and local model advice) and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
+> **Status: implemented (E-BPR03 quality, E-BPR04 security, E-BPR06 structure, E-BPR07 containers and performance, E-BPR08 API contracts and authorization, E-BPR09 curated DAST and synthetic prompt tests, E-BPR10 PostHog snapshots and local advice receipts), host API 1.1.** The bundle is two first-party plugin packages: `org.sarasec.quality` with fourteen independently configurable checks (seven that run or read a tool or a CI report, and five that analyse the source itself, see [Structure and test-quality checks](#structure-and-test-quality-checks) and [Performance budgets](#performance-budgets)), and `org.sarasec.security` with eleven, including a read-only service health check, two offline advisory importers (PostHog and local model advice) and four dynamic checks that send requests to explicitly granted endpoints (see [Security checks](#security-checks) and [Dynamic API checks](#dynamic-api-checks)). They are shipped with SaraSec but are ordinary plugins: it is registered, digest-pinned, sandboxed and judged by the same host as any other package, and it grants itself nothing. Its findings are judged by the host policy like any other ([CI, baselines and policy](CI_AND_BASELINES.md)).
 
 Each check takes over an existing built-in module key through a registered alias, so manifests, profiles and the `quality.*` keys keep working unchanged. Until the bundle is registered those keys have no adapter and report `incomplete`, as before.
 
@@ -11,6 +11,7 @@ Each check takes over an existing built-in module key through a registered alias
 | `org.sarasec.quality/typescript` | `quality.typescript` | Ingests `tsc --noEmit --pretty false --listFiles` output | Project source files in the listing |
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
 | `org.sarasec.quality/tests` | `quality.tests` | Ingests JUnit XML (pytest `--junitxml`, Vitest, Playwright and others) | Tests that actually ran |
+| `org.sarasec.quality/test_history` | Full plugin check ID | Compares indexed JUnit artifacts from one revision and execution environment | Comparable test cases |
 | `org.sarasec.quality/coverage` | `quality.coverage` | Ingests coverage.py JSON, Cobertura XML or LCOV | Measured lines and optional branch counts |
 | `org.sarasec.quality/changed_coverage` | Full plugin check ID | Ingests coverage.py JSON or LCOV with a changed head-line scope | Measured lines and changed-line coverage |
 | `org.sarasec.quality/performance_budget` | `quality.performance_budget` | Ingests Lighthouse JSON and pytest-benchmark JSON against declared budgets | Budgets judged |
@@ -340,6 +341,24 @@ Every module result records the plugin ID, version, package digest, check ID, ef
 The host's bounded runner uses the read-only target checkout as its working directory on POSIX and a read-only staged copy on Windows. Checks run offline by default. On supported platforms, explicit [network grants](#dynamic-api-checks) allow access only through the host's broker. The runner scrubs the environment and enforces time and output limits. They are written against the standard library only, so the bundle adds no dependencies; Schemathesis is a tool on the host `PATH` like the others. Tool output and report content are untrusted: they are parsed strictly, bounded, stripped of control characters and redacted by the host, and never executed or used as commands. XML reports with a DTD or entity declarations are refused. Findings are capped at 1000 per check; the check says so, and the host reads any result at the cap as `incomplete` so a cut result can never pass or serve as a baseline.
 
 The [plugin standard](PLUGIN_STANDARD.md#host-implementation-status-host-api-11) describes the sandbox limits. On POSIX, the sandbox restricts writes and network access while retaining the host user's read access. On Windows, supported checks run against a read-only staged checkout in AppContainer. See the [Windows guide](WINDOWS_SCANS.md) for the supported checks and prerequisites.
+
+## Flaky-test history
+
+Select `org.sarasec.quality/test_history` in a profile and set its `history_index` to a repository-relative JSON file. Build the index in CI by grouping runs that used the same source revision, operating system, dependencies and test configuration. For example:
+
+```json
+{
+  "schema_version": 1,
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "environment": "linux-py312",
+  "runs": [
+    {"id": "run-101", "report": "reports/junit-101.xml"},
+    {"id": "run-102", "report": "reports/junit-102.xml"}
+  ]
+}
+```
+
+Include 2 to 16 runs with distinct IDs and report paths. A comparable test has the same class, test name and available source path and has passed or failed in at least two indexed runs. Opposite outcomes produce a `test.history.flaky` finding. Skips, execution errors, ambiguous duplicates, unmappable reported paths and within-run retries are outside this comparison. The check is incomplete if a report is missing, a suite declares contradictory failures, or there are no comparable cases. A gate should use an index produced by the trusted CI job for the revision being evaluated. The check reads the declared revision and environment as grouping metadata. SaraSec records fingerprints of the index and reports.
 
 ## Changed-line coverage floor
 

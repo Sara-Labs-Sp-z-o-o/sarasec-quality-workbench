@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -237,6 +238,128 @@ def test_failure_text_is_redacted_by_the_host(tmp_path: Path, repo: Path) -> Non
     put(repo, "reports/junit.xml", junit(case("a", f'<failure message="token {secret}"/>')))
     module = module_of(run_key(tmp_path, repo, "quality.tests", reports("reports/junit.xml")))
     assert secret not in module.findings[0].message
+
+
+def _history_index(*reports: str) -> str:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "revision": "a" * 40,
+            "environment": "windows-py312",
+            "runs": [
+                {"id": f"job-{index}", "report": report} for index, report in enumerate(reports)
+            ],
+        }
+    )
+
+
+def test_test_history_finds_mixed_decisive_outcomes(tmp_path: Path, repo: Path) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("unstable"), case("stable"), case("setup")))
+    put(
+        repo,
+        second,
+        junit(
+            case("unstable", FAIL),
+            case("stable"),
+            case("setup", "<error/>"),
+            suite='xmlns="urn:junit" failures="1" errors="1"',
+        ),
+    )
+    put(repo, "reports/history.json", _history_index(first, second))
+    record = run_key(
+        tmp_path,
+        repo,
+        "org.sarasec.quality/test_history",
+        {"history_index": "reports/history.json"},
+    )
+    result = module_of(record)
+    assert result.status is ModuleStatus.FINDINGS
+    assert result.coverage and result.coverage.analyzed == 2
+    assert [(item.rule_id, item.symbol) for item in result.findings] == [
+        ("test.history.flaky", "t.T::unstable")
+    ]
+    assert "junit-history-index" in record.scanner_versions
+    assert "junit-history-reports" in record.scanner_versions
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing",
+        "no_overlap",
+        "duplicate_path",
+        "case_alias",
+        "hard_link",
+        "contradictory",
+        "aggregate_count",
+        "nested_count",
+        "retried_failure",
+        "duplicate_failure",
+        "unmapped_file",
+    ],
+)
+def test_test_history_does_not_pass_without_comparable_evidence(
+    tmp_path: Path, repo: Path, kind: str
+) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    if kind == "no_overlap":
+        put(repo, second, junit(case("b")))
+    elif kind == "contradictory":
+        put(repo, second, junit(case("a"), suite='name="s" failures="1"'))
+    elif kind == "aggregate_count":
+        put(repo, second, junit(case("a")).replace("<testsuites>", '<testsuites failures="1">'))
+    elif kind == "nested_count":
+        put(repo, second, f'<testsuite failures="1">{junit(case("a"))}</testsuite>')
+    elif kind == "retried_failure":
+        put(repo, second, junit(case("a", FAIL + "<rerunFailure/>")))
+    elif kind == "duplicate_failure":
+        put(repo, second, junit(case("a", FAIL), case("a", FAIL)))
+    elif kind == "unmapped_file":
+        put(repo, second, junit(case("a", FAIL).replace('name="a"', 'name="a" file="../a.py"')))
+    elif kind == "duplicate_path":
+        second = "./reports/first.xml"
+    elif kind == "case_alias":
+        second = "reports/FIRST.xml"
+        if not (repo / second).is_file():
+            pytest.skip("the filesystem distinguishes filename case")
+    elif kind == "hard_link":
+        os.link(repo / first, repo / second)
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+        )
+    )
+    assert result.status is (
+        ModuleStatus.ERROR
+        if kind in {"duplicate_path", "case_alias", "hard_link"}
+        else ModuleStatus.INCOMPLETE
+    )
+    assert not result.findings
+
+
+def test_test_history_keeps_distinct_case_sensitive_paths(tmp_path: Path, repo: Path) -> None:
+    first, second = "reports/run.xml", "reports/RUN.xml"
+    put(repo, first, junit(case("a")))
+    if (repo / second).is_file():
+        pytest.skip("the filesystem aliases these filenames")
+    put(repo, second, junit(case("a", FAIL)))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+        )
+    )
+    assert result.status is ModuleStatus.FINDINGS
+    assert [item.rule_id for item in result.findings] == ["test.history.flaky"]
 
 
 # ---- coverage parsing ------------------------------------------------------------------
