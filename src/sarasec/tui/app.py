@@ -636,7 +636,7 @@ class WorkbenchApp(App[None]):
             return None
         if profile not in loaded.manifest.effective_profiles():
             self._show_selection_error("Profile no longer available. Press F5 on Targets.")
-            return
+            return None
         try:
             plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
         except PlanError as exc:
