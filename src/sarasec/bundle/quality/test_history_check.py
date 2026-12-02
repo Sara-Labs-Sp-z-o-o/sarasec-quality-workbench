@@ -14,6 +14,7 @@ from tests_check import parse_report
 
 _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_DIGEST = re.compile(r"[a-f0-9]{64}")
 _MAX_RUNS = 16
 
 
@@ -23,12 +24,12 @@ def _literal_path(path: object) -> str:
     return _bundle.safe_relative(path).removeprefix("./")
 
 
-def _indexed_reports(index: Artifact) -> tuple[str, list[str]]:
+def _indexed_reports(index: Artifact) -> tuple[str, dict[str, str | None]]:
     data = _bundle.parse_json(index)
     if (
         not isinstance(data, dict)
-        or type(data.get("schema_version")) is not int
-        or data["schema_version"] != 1
+        or type(version := data.get("schema_version")) is not int
+        or version not in (1, 2)
         or not isinstance(revision := data.get("revision"), str)
         or not _REVISION.fullmatch(revision)
         or not isinstance(environment := data.get("environment"), str)
@@ -37,10 +38,10 @@ def _indexed_reports(index: Artifact) -> tuple[str, list[str]]:
         or not 2 <= len(runs) <= _MAX_RUNS
     ):
         raise CheckError(
-            "expected a version 1 JUnit history index with a revision, environment and runs"
+            "expected a version 1 or 2 JUnit history index with a revision, environment and runs"
         )
     ids: set[str] = set()
-    reports: set[str] = set()
+    reports: dict[str, str | None] = {}
     for run in runs:
         if (
             not isinstance(run, dict)
@@ -52,9 +53,14 @@ def _indexed_reports(index: Artifact) -> tuple[str, list[str]]:
         path = _literal_path(run.get("report"))
         if path in reports:
             raise CheckError("history entries require distinct report paths")
+        digest = None
+        if version == 2:
+            digest = run.get("sha256")
+            if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+                raise CheckError("version 2 JUnit history entries require a lowercase SHA-256")
         ids.add(identifier)
-        reports.add(path)
-    return revision, sorted(reports)
+        reports[path] = digest
+    return revision, reports
 
 
 def run(config: dict[str, Any]) -> Result:
@@ -74,7 +80,7 @@ def run(config: dict[str, Any]) -> Result:
             detail="JUnit history revision differs from the run head",
             versions=versions,
         )
-    artifacts = _bundle.find_artifacts(report_paths)
+    artifacts = _bundle.find_artifacts(sorted(report_paths))
     identities: set[tuple[int, int]] = set()
     for artifact in artifacts.found:
         info = Path(artifact.path).stat()
@@ -84,6 +90,15 @@ def run(config: dict[str, Any]) -> Result:
         identities.add(identity)
     if artifacts.found:
         versions["junit-history-reports"] = artifacts.fingerprint()
+    for artifact in artifacts.found:
+        expected = report_paths[artifact.path]
+        if expected is not None and artifact.digest != expected:
+            name = _bundle.clean(artifact.path, 120)
+            return Result(
+                unit="test cases",
+                detail=f"JUnit history report digest differs from its index: {name}",
+                versions=versions,
+            )
     outcomes: dict[tuple[str, str, str | None], list[str]] = {}
     incomplete: list[str] = []
     root = os.getcwd()
@@ -135,6 +150,8 @@ def run(config: dict[str, Any]) -> Result:
     else:
         analyzed = comparable
         detail = f"{comparable} test case(s) compared across {len(artifacts.found)} indexed runs"
+        if all(digest is not None for digest in report_paths.values()):
+            detail += " (report digests verified)"
     return Result(
         findings=findings, analyzed=analyzed, unit="test cases", detail=detail, versions=versions
     )
