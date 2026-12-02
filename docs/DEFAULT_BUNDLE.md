@@ -368,10 +368,10 @@ Generate a scope from the same head revision as the coverage reports. Limit the 
 
 ```bash
 git diff --no-color -U0 -M BASE HEAD -- src/ > change.diff
-sarasec coverage scope --diff change.diff > reports/changed-lines.json
+sarasec coverage scope --diff change.diff --head HEAD_SHA > reports/changed-lines.json
 ```
 
-Select `org.sarasec.quality/changed_coverage` in the profile and configure it with `reports`, `changed_scope: reports/changed-lines.json`, and `min_changed_line_percent: 80`. This check accepts coverage.py JSON and LCOV. The overall coverage check has its own outcome. The plugin checks the measured lines in the supplied head ranges. Missing coverage for a scoped file or a missing scope makes the check incomplete. If no measured lines changed, the report says so and skips the changed-line floor. The scope carries paths and line numbers. Generate it in the trusted CI job alongside the coverage evidence.
+Select `org.sarasec.quality/changed_coverage` in the profile and configure it with `reports`, `changed_scope: reports/changed-lines.json`, and `min_changed_line_percent: 80`. This check accepts coverage.py JSON and LCOV. The overall coverage check has its own outcome. The plugin checks the measured lines in the supplied head ranges. Missing coverage for a scoped file or a missing scope makes the check incomplete. If no measured lines changed, the report says so and skips the changed-line floor. For a gate, pass the same full lowercase commit ID as `HEAD_SHA` to `coverage scope --head` and `sarasec run --head`. A headless audit still accepts older scopes. Generate the scope and coverage reports together in the trusted CI job.
 
 For a baseline-aware gate, generate the baseline's scope by comparing the base revision to itself and use the same coverage configuration on both revisions. The head's `coverage.changed-line-below-threshold` finding is evaluated using the existing findings policy. Set the check to off to disable it.
 

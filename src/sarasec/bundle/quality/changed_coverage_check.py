@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from bisect import bisect_left, bisect_right
 from typing import Any
@@ -22,7 +23,7 @@ def _scope_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return values
 
 
-def _read_changed_scope(artifact: Artifact) -> dict[str, list[tuple[int, int]]]:
+def _read_changed_scope(artifact: Artifact) -> tuple[dict[str, list[tuple[int, int]]], str | None]:
     try:
         data = json.loads(artifact.data.decode("utf-8"), object_pairs_hook=_scope_object)
     except (UnicodeError, ValueError, RecursionError) as exc:
@@ -33,6 +34,12 @@ def _read_changed_scope(artifact: Artifact) -> dict[str, list[tuple[int, int]]]:
         or not isinstance(files := data.get("files"), dict)
     ):
         raise CheckError(f"{artifact.path} is not a version 1 changed-line scope")
+    revision = data.get("revision")
+    if "revision" in data and (
+        not isinstance(revision, str)
+        or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", revision)
+    ):
+        raise CheckError(f"{artifact.path} has an invalid changed-line scope revision")
     scope: dict[str, list[tuple[int, int]]] = {}
     for path, ranges in files.items():
         if _bundle.safe_relative(path).removeprefix("./") != path:
@@ -50,7 +57,7 @@ def _read_changed_scope(artifact: Artifact) -> dict[str, list[tuple[int, int]]]:
             spans.append((start, end))
             previous_end = end
         scope[path] = spans
-    return scope
+    return scope, revision
 
 
 def _changed_counts(merged: Lines, scope: dict[str, list[tuple[int, int]]]) -> tuple[int, int]:
@@ -83,10 +90,15 @@ def _changed_coverage(
         return "", _bundle.unreadable(artifacts.missing, "changed-line scope")
     (artifact,) = artifacts.found
     try:
-        scope = _read_changed_scope(artifact)
+        scope, revision = _read_changed_scope(artifact)
     except CheckError as exc:
         return "", str(exc)
     versions["changed-line-scope"] = artifacts.fingerprint()
+    if revision is not None:
+        versions["changed-line-scope-revision"] = revision
+    head = os.environ.get("SARASEC_RUN_HEAD_SHA")
+    if head is not None and revision != head:
+        return "", "Changed-line scope revision does not match the run head"
     missing = sorted(scope.keys() - merged.keys())
     if missing:
         return "", f"changed paths missing from coverage reports: {', '.join(missing)}"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import ExitStack
 from pathlib import Path
@@ -368,8 +369,11 @@ def _load_diff(path: Path | None, *, strict: bool = False) -> LineMap | None:
 @coverage_app.command("scope")
 def coverage_scope(
     diff: Annotated[Path, typer.Option("--diff", help="Complete zero-context Git diff.")],
+    head: Annotated[str | None, typer.Option(help="Full lowercase head commit ID.")] = None,
 ) -> None:
     """Write changed head-line ranges as a versioned JSON artifact."""
+    if head is not None and not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", head):
+        raise _fail("--head must be a full lowercase Git commit ID")
     try:
         lines = _load_diff(diff, strict=True)
     except BaselineError as exc:
@@ -380,7 +384,10 @@ def coverage_scope(
         ranges = [[start, start + count - 1] for _, _, start, count in hunks if count]
         if ranges:
             files[path] = ranges
-    typer.echo(json.dumps({"schema_version": 1, "files": files}, sort_keys=True))
+    scope: dict[str, object] = {"schema_version": 1, "files": files}
+    if head is not None:
+        scope["revision"] = head
+    typer.echo(json.dumps(scope, sort_keys=True))
 
 
 def _load_renames(path: Path | None) -> dict[str, str]:

@@ -240,7 +240,7 @@ def test_cli_run_reads_scoped_coverage_and_junit_history(tmp_path: Path) -> None
         b"diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
         b"@@ -2 +2 @@\n-second = 1\n+second = 2\n"
     )
-    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff), "--head", "a" * 40])
     assert scope.exit_code == 0, scope.output
     (reports / "changed.json").write_text(scope.output, encoding="utf-8")
     (reports / "coverage.info").write_bytes(
