@@ -56,5 +56,7 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy
-      - name: Check comparison and CLI parity
-        run: uv run --locked pytest tests/test_tui_compare.py tests/test_tui_run.py tests/unit/test_cli_policy.py
+      - name: Check plan, comparison and CLI parity
+        run: >-
+          uv run --locked pytest tests/test_tui_plan.py tests/test_tui_compare.py
+          tests/test_tui_run.py tests/unit/test_cli_policy.py

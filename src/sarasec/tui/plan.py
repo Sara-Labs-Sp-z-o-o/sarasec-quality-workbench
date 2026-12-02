@@ -175,25 +175,33 @@ def render_plan_configuration(
 
     def build(compact: bool) -> Table:
         table = report_table()
-        table.add_column("Check" if not compact else "Check configuration", overflow="fold")
+        table.add_column("Check configuration" if compact else "Check", ratio=3, overflow="fold")
         if not compact:
-            table.add_column("Planner and configuration", ratio=3, overflow="fold")
+            table.add_column("Mode (source)", ratio=2, overflow="fold")
+            table.add_column("Planner", ratio=2, overflow="fold")
+            table.add_column("Configuration", ratio=5, overflow="fold")
         for entry in plan.entries:
             key = Text(_safe(entry.key), style="bold")
-            data = Text(f"{_safe(entry.mode)} ({_safe(entry.mode_source)}) · {_safe(entry.status)}")
+            mode = Text(_safe(entry.mode))
+            mode.append(f" ({_safe(entry.mode_source)})", style="dim")
+            decision = Text(
+                _safe(entry.status),
+                style="red" if entry.status == PlanStatus.BLOCKED_NETWORK else "cyan",
+            )
+            details = Text()
             if entry.engine:
-                data.append(f"\nEngine: {_safe(entry.engine)}")
+                details.append("Engine: ", style="bold")
+                details.append(f"{_safe(entry.engine)}\n")
             if entry.mode == "gate":
                 threshold = manifest.policy.threshold_for(entry.key)
-                data.append(
-                    f"\nGate threshold: {_safe(threshold.min_severity.value)} severity · "
-                    f"{_safe(threshold.min_confidence.value)} confidence"
-                )
+                details.append("Gate threshold:\n", style="bold")
+                details.append(f"  {_safe(threshold.min_severity.value)} severity\n")
+                details.append(f"  {_safe(threshold.min_confidence.value)} confidence\n")
             if entry.plugin is not None:
-                data.append(
-                    f"\nPlugin version: {_safe(entry.plugin.plugin_version)}"
-                    f"\nConfiguration digest: {_safe(entry.plugin.config_digest)}"
-                )
+                details.append("Plugin version: ", style="bold")
+                details.append(f"{_safe(entry.plugin.plugin_version)}\n")
+                details.append("Configuration digest:\n", style="bold")
+                details.append(f"{_safe(entry.plugin.config_digest)}\n")
             plugin_key: str | None
             if entry.plugin is not None:
                 plugin_key = entry.plugin.check_id
@@ -205,11 +213,11 @@ def render_plan_configuration(
                 override = manifest.plugin_checks.get(plugin_key)
                 if override is not None and override.settings:
                     if entry.plugin is None:
-                        data.append("\nOverride values unavailable without a validated check.")
+                        details.append("Override values unavailable without a validated check.\n")
                     else:
-                        data.append("\nConfigured overrides (redacted):", style="bold")
+                        details.append("Configured overrides (redacted):\n", style="bold")
                         for name, setting in sorted(override.settings.items()):
-                            data.append(f"\n  {_render_override(name, setting)}")
+                            details.append(f"{_render_override(name, setting)}\n")
             else:
                 spec_group, _, spec_name = entry.key.partition(".")
                 builtin = manifest.checks.get(spec_group, {}).get(spec_name)
@@ -219,17 +227,24 @@ def render_plan_configuration(
                         ("Provider", builtin.provider),
                     ):
                         if value is not None:
-                            data.append(f"\n{label}: {_safe(redact(value, None))}")
+                            details.append(f"{label}: ", style="bold")
+                            details.append(f"{_safe(redact(value, None))}\n")
+            details.rstrip()
             if compact:
-                key.append("\n")
-                key.append_text(data)
+                key.append("\nMode: ", style="bold")
+                key.append_text(mode)
+                key.append("\nPlanner: ", style="bold")
+                key.append_text(decision)
+                if details:
+                    key.append("\n")
+                    key.append_text(details)
                 table.add_row(key)
             else:
-                table.add_row(key, data)
+                table.add_row(key, mode, decision, details or Text("—", style="dim"))
         return table
 
     checks = (
-        ResponsiveTable(build)
+        ResponsiveTable(build, compact_below=90)
         if plan.entries
         else Text("This profile contains no checks.", style="dim")
     )
