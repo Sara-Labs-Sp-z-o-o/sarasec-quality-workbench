@@ -36,6 +36,6 @@ Current examples are Plan for responsive check tables, Results for separating de
 
 ## Exact findings filters
 
-In Results and Advisory Results, press `/` and start the query with any combination of `severity:`, `confidence:`, `module:`, `baseline:`, or `verification:` followed by a value without spaces. Matching is case-insensitive, and every filter must match. Add free text after the filters to search the remaining rows. For example, `severity:high verification:verified src/` filters to high-severity, verified findings and searches them for `src/`.
+In Results and Advisory Results, press `/` and start the query with any combination of `severity:`, `confidence:`, `module:`, `baseline:`, `verification:`, `category:`, `rule:`, `path:`, or `engine:` followed by a value. Enclose values with spaces in double quotes, as in `path:"src/item 50.py"`. Matching is case-insensitive, and every filter must match. Add free text after the filters to search the remaining rows. For example, `severity:high verification:verified src/` filters to high-severity, verified findings and searches them for `src/`.
 
 Use `--` before literal text that starts with a filter-like token. For example, `-- module:foo` searches for the literal text `module:foo`.

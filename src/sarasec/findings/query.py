@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -11,6 +12,10 @@ _FIELDS: dict[str, Callable[[str, Finding], str]] = {
     "severity": lambda _module, finding: finding.severity.value,
     "confidence": lambda _module, finding: finding.confidence.value,
     "module": lambda module, _finding: module,
+    "category": lambda _module, finding: finding.category,
+    "rule": lambda _module, finding: finding.rule_id,
+    "path": lambda _module, finding: finding.path,
+    "engine": lambda _module, finding: finding.engine,
     "baseline": lambda _module, finding: finding.baseline_relation.value,
     "verification": lambda _module, finding: finding.verification_status.value,
 }
@@ -23,7 +28,7 @@ class FindingQuery:
 
     @classmethod
     def parse(cls, query: str) -> FindingQuery:
-        """Read leading field:value tokens, then keep the remaining search text intact."""
+        """Read leading field:value tokens and leave the remaining text intact."""
         remaining = query.strip()
         filters: list[tuple[str, str]] = []
         while remaining:
@@ -31,11 +36,24 @@ class FindingQuery:
             if token == "--" and tail:
                 remaining = tail[0]
                 break
-            field, separator, value = token.casefold().partition(":")
-            if field not in _FIELDS or not separator or not value:
+            raw_field, separator, unquoted = token.partition(":")
+            field = raw_field.casefold()
+            if field not in _FIELDS or not separator or not unquoted:
                 break
-            filters.append((field, value))
-            remaining = tail[0] if tail else ""
+            if unquoted.startswith('"'):
+                quoted = remaining[len(raw_field) + 1 :]
+                try:
+                    value, end = json.JSONDecoder().raw_decode(quoted)
+                except json.JSONDecodeError:
+                    break
+                after = quoted[end:]
+                if not isinstance(value, str) or not value or (after and not after[0].isspace()):
+                    break
+                remaining = after.lstrip()
+            else:
+                value = unquoted
+                remaining = tail[0] if tail else ""
+            filters.append((field, value.casefold()))
         return cls(tuple(filters), remaining.casefold())
 
     def matches(self, module: str, finding: Finding, clean: Callable[[str], str]) -> bool:
@@ -48,6 +66,7 @@ class FindingQuery:
             clean(value).casefold()
             for value in (
                 module,
+                finding.category,
                 finding.rule_id,
                 finding.path,
                 finding.message,

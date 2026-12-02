@@ -146,7 +146,7 @@ class HelpScreen(ModalScreen[None]):
             yield self._shortcuts(
                 "Results",
                 (
-                    ("/", "Search findings"),
+                    ("/", 'Search findings, for example path:"src/example file.py"'),
                     ("A", "Open advisory results"),
                     ("C", "Clear findings search"),
                     ("L", "Recorded source location and scanner details (Finding Detail)"),

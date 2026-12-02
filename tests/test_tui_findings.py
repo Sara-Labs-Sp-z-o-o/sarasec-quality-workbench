@@ -847,7 +847,10 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
 
     app, store = app_with_target(tmp_path)
     findings = tuple(
-        finding(fp=f"finding-{i}", rule=f"RULE-{i:03d}", message=f"example {i}") for i in range(52)
+        finding(
+            fp=f"finding-{i}", rule=f"RULE-{i:03d}", message=f"example {i}", path=f"src/item {i}.py"
+        )
+        for i in range(52)
     )
     store.save_run(record(module(findings=findings), target="demo-app"))
     async with app.run_test(size=(100, 24)) as pilot:
@@ -921,6 +924,11 @@ async def test_findings_search_and_pagination(tmp_path: Path) -> None:
         await pilot.press("enter")
         await expect_page(1, "1–1 of 1", "RULE-051")
         await open_finding("RULE-051")
+        await pilot.press("slash")
+        await until(pilot, lambda: search.has_focus, "the search filter")
+        search.value = 'rule:RULE-050 path:"src/item 50.py"'
+        await pilot.press("enter")
+        await expect_page(1, "1–1 of 1", "RULE-050")
         await pilot.press("slash")
         await until(
             pilot,
