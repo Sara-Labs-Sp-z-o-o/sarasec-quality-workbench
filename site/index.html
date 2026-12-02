@@ -12,42 +12,38 @@
 <body>
   <a class="skip" href="#walkthrough">Skip to the walkthrough</a>
   <header class="masthead wrap">
-    <a class="wordmark" href="#top">SaraSec<span> / </span>Quality Workbench</a>
+    <a class="wordmark" href="#top">SaraSec <span>Quality Workbench</span></a>
     <a class="repo" href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">Source on GitHub</a>
   </header>
   <main id="top">
     <section class="hero wrap" aria-labelledby="title">
-      <div>
-        <p class="product">Sara Labs</p>
-        <h1 id="title">Verify fast-moving,<br>AI-assisted code.</h1>
+      <div class="hero-copy">
+        <h1 id="title"><span>Verify</span><span>AI-assisted</span><span>code.</span></h1>
         <p class="lead">SaraSec brings repeatable quality and security checks into local development and CI. See what the plan covers, compare results with a baseline, and inspect what needs human review.</p>
         <div class="hero-links">
           <a class="primary" href="#walkthrough">Explore the walkthrough</a>
           <a href="#run-it">Try it locally</a>
         </div>
       </div>
-      <figure class="hero-capture">
-        <a href="captures/03-run.png" aria-label="Open the full-size plan preview capture">
-          <img src="captures/03-run.png" alt="SaraSec's real terminal plan preview with check modes, planner decisions and adapter availability">
-        </a>
-        <figcaption>Plan preview in the SaraSec terminal interface</figcaption>
-      </figure>
+      <nav class="workflow" aria-label="Walkthrough steps">
+        <ol>
+          <li><a href="#plan"><span class="marker" aria-hidden="true">P</span><span class="step-label">Plan <small>See which checks will run</small></span></a></li>
+          <li><a href="#comparison"><span class="marker" aria-hidden="true">C</span><span class="step-label">Compare <small>Review against a saved run</small></span></a></li>
+          <li><a href="#finding"><span class="marker" aria-hidden="true">↵</span><span class="step-label">Inspect <small>Read the finding and its evidence</small></span></a></li>
+          <li><a href="#export"><span class="marker" aria-hidden="true">E</span><span class="step-label">Export <small>Preview the full report</small></span></a></li>
+        </ol>
+      </nav>
     </section>
     <section class="walkthrough" id="walkthrough" aria-labelledby="walkthrough-title">
       <div class="wrap">
         <h2 id="walkthrough-title">From a plan to a reviewable report</h2>
-        <p class="intro">Follow a synthetic project through the terminal interface. Each image is captured from SaraSec and opens at full size.</p>
-        <nav class="step-nav" aria-label="Walkthrough steps">
-          <a href="#plan">Plan checks</a>
-          <a href="#comparison">Compare runs</a>
-          <a href="#finding">Inspect a finding</a>
-          <a href="#export">Preview an export</a>
-        </nav>
+        <p class="intro">Follow a synthetic project through the terminal interface. Each image is captured from SaraSec. Open any capture to see it full size in its original colors.</p>
         <article class="step" id="plan" aria-labelledby="plan-title">
           <div class="step-copy">
             <h3 id="plan-title">See what will be checked</h3>
             <p>Open the plan to see which checks the profile selects and which adapters are available. Configuration shows where each mode comes from and the thresholds used by gate checks.</p>
             <p class="keys"><kbd>P</kbd> Plan <span>then</span> <kbd>D</kbd> Configuration</p>
+            <p><a href="captures/03-run.png">Open the plan preview capture</a></p>
           </div>
           <figure>
             <a href="captures/10-plan-configuration.png" aria-label="Open the full-size Plan Configuration capture"><img src="captures/10-plan-configuration.png" alt="Plan Configuration lists checks with a mode, planner decision and settings such as the gate threshold"></a>

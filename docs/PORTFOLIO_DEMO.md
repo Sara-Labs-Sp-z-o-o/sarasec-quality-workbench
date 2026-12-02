@@ -23,3 +23,5 @@ Open `portfolio-preview/index.html`.
 After the repository is public, select **GitHub Actions** as the publishing source in **Settings → Pages**. Promote the site from `dev` to `main` through the usual release PR. The workflow deploys a public `main` build and records the site URL in the `github-pages` environment. To rebuild an existing release, run **Portfolio demo** manually and select `main`.
 
 A PR or a run from `dev` produces only the downloadable preview. See the [GitHub Pages workflow guide](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
+
+The web presentation follows [Unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky (CC BY 4.0) and the Sara Labs graphic references.

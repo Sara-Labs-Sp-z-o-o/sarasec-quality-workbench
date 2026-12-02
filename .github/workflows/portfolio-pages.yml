@@ -50,6 +50,24 @@ jobs:
           name: sarasec-portfolio
           path: ${{ runner.temp }}/sarasec-portfolio
           if-no-files-found: error
+      - name: Capture the site on desktop and mobile
+        if: github.event_name == 'pull_request'
+        run: |
+          site="file://$RUNNER_TEMP/sarasec-portfolio/index.html"
+          preview="$RUNNER_TEMP/sarasec-portfolio-preview"
+          mkdir -p "$preview"
+          google-chrome --headless --disable-dev-shm-usage --no-first-run \
+            --window-size=1440,1200 --screenshot="$preview/desktop.png" "$site"
+          google-chrome --headless --disable-dev-shm-usage --no-first-run \
+            --window-size=390,1000 --screenshot="$preview/mobile.png" "$site"
+          file "$preview/desktop.png" "$preview/mobile.png"
+      - name: Upload browser captures
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sarasec-portfolio-preview
+          path: ${{ runner.temp }}/sarasec-portfolio-preview
+          if-no-files-found: error
       - name: Package for GitHub Pages
         if: github.ref == 'refs/heads/main' && !github.event.repository.private
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
