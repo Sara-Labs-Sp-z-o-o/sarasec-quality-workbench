@@ -72,6 +72,8 @@ From Finding Location, press `S` when the report records an unchanged path and l
 
 To try the History comparison, run `uv run --locked python examples/demo_tui_findings.py --compare`. Open History with `H`, move to the earlier run, press `B` to set it as the reference, then select the other run and press `C`. Press `D` for recorded scanner and configuration changes, or `F` for the breakdown of stored findings by severity and recorded baseline relation. Press `R` for the reference results or Enter for the selected results. The comparison shows what each report recorded. Differences in counts do not classify findings or change either verdict.
 
+In the AI advice or PostHog plugin settings, press `Ctrl+R` to preview the request. The summary shows the destination, scope, and applicable limits. Use `V` for JSON. Previewing requires no provider connection and saves no receipt. Press `S` in Results for the coordinator preview, which uses the same layout for the publication summary and exact JSON.
+
 Press `A` in Results to see the advisory modules and their findings when a run includes advisories. The advisory view has its own search and shows model suggestions and runtime observations for human review.
 
 Press `T` on a stored finding to record an acknowledgement or assignment with an owner, reason and expiry. The workbench shows the recent local decisions for that finding. Set `SARASEC_TRIAGE_OWNER` to prefill the owner for **Acknowledge**. **Assign** starts with an empty owner.
