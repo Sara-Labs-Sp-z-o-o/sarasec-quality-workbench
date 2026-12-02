@@ -41,7 +41,7 @@ sarasec run --manifest base/sarasec.yaml --repo head \
 
 `--baseline` takes an exported JSON report or the id of a stored run. A baseline is accepted only if all of this holds:
 
-The TUI run screen can select a verified stored run for the current target and enter its recorded head revision as the base. It displays the policy verdict and baseline state with the stored results. Expand **Comparison files** in run setup to attach a Git diff and optional rename list for the selected base and head. These inputs match the CLI flags `--diff` and `--renames`. The CLI also accepts exported baseline files.
+The TUI run screen can select a verified stored run for the current target and enter its recorded head revision as the base. It displays the policy verdict and baseline state with the stored results. Expand **Comparison files** in run setup to attach a Git diff and optional rename list for the selected base and head. These inputs match the CLI flags `--diff` and `--renames`. The same section accepts an exported baseline JSON file instead of a stored run. The file supplies Base when that field is empty.
 
 | Check | Failure |
 |---|---|
@@ -125,10 +125,10 @@ Generate a UTF-8, zero-context Git diff and pass it to the coverage scope comman
 
 ```bash
 git diff --no-color -U0 -M BASE HEAD > change.diff
-sarasec coverage scope --diff change.diff > changed-lines.json
+sarasec coverage scope --diff change.diff --head HEAD_SHA > changed-lines.json
 ```
 
-Replace `BASE` and `HEAD` with the revisions used for the comparison. The JSON contains repository-relative head paths and inclusive line ranges. It contains no diff source text. Deletions, binary changes, and unchanged renames contribute no head lines. The command exits 3 for incomplete or unsupported diff syntax.
+Replace `BASE` and `HEAD` with the revisions used for the comparison. Use the full lowercase head commit ID as `HEAD_SHA` here and for `sarasec run --head` when gating on changed-line coverage. The JSON contains the optional revision, repository-relative head paths and inclusive line ranges. Deletions, binary changes, and unchanged renames contribute no head lines. The command exits 3 for incomplete or unsupported diff syntax.
 
 ## List stored findings
 

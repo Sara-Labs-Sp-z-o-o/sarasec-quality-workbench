@@ -57,6 +57,13 @@ from sarasec.plugins.registry import PluginRegistry, RegisteredCheck
 from sarasec.plugins.windows import windows_bundle_supported
 
 PROTOCOL_VERSION = 1
+_HEAD_BOUND_CHECKS = {
+    "org.sarasec.quality/test_history": ("JUnit history", "junit-history-revision"),
+    "org.sarasec.quality/changed_coverage": (
+        "Changed-line coverage",
+        "changed-line-scope-revision",
+    ),
+}
 MAX_FINDINGS = 1000
 MAX_CONFIG_BYTES = 64 * 1024
 _STDERR_EXCERPT = 200
@@ -237,13 +244,12 @@ class PluginCheckAdapter:
             "SARASEC_CHECK_CONFIG": self.config_json,
         }
         expected_head = None
-        if self.registered.check_id == "org.sarasec.quality/test_history" and (
-            ctx.head_sha is not None or ctx.entry.mode == Mode.GATE.value
-        ):
+        binding = _HEAD_BOUND_CHECKS.get(self.registered.check_id)
+        if binding is not None and (ctx.head_sha is not None or ctx.entry.mode == Mode.GATE.value):
             expected_head = ctx.head_sha or ""
             if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", expected_head):
                 return AdapterResult(
-                    incomplete_reason="JUnit history requires a full lowercase head commit ID"
+                    incomplete_reason=f"{binding[0]} requires a full lowercase head commit ID"
                 )
             env["SARASEC_RUN_HEAD_SHA"] = expected_head
         if self.grant is not None:
@@ -286,11 +292,12 @@ class PluginCheckAdapter:
             return _failure(parsed)
         reasons = []
         if (
-            expected_head is not None
+            binding is not None
+            and expected_head is not None
             and parsed.coverage.analyzed > 0
-            and parsed.scanner_versions.get("junit-history-revision") != expected_head
+            and parsed.scanner_versions.get(binding[1]) != expected_head
         ):
-            reasons.append("JUnit history did not report the run head. Upgrade the quality bundle.")
+            reasons.append(f"{binding[0]} did not report the run head. Upgrade the quality bundle.")
         if len(parsed.findings) >= MAX_FINDINGS:
             reasons.append(
                 f"finding limit of {MAX_FINDINGS} reached; findings beyond it may be missing"

@@ -11,6 +11,7 @@ _WINDOWS_BUNDLE_CHECKS = {
             "architecture",
             "complexity",
             "coverage",
+            "coverage_regression",
             "changed_coverage",
             "duplication",
             "eslint",

@@ -115,7 +115,12 @@ MANIFEST = """\
 schema_version: 1
 target: {id: demo, repository: example-org/demo, languages: [python, typescript]}
 profiles:
-  p: [quality.tests, quality.coverage, quality.eslint, quality.typescript]
+  p:
+    - quality.tests
+    - quality.coverage
+    - quality.eslint
+    - quality.typescript
+    - org.sarasec.quality/coverage_regression
 plugin_checks:
   org.sarasec.quality/tests:
     mode: audit
@@ -123,6 +128,9 @@ plugin_checks:
   org.sarasec.quality/coverage: {mode: gate, settings: {reports: [reports/lcov.info]}}
   org.sarasec.quality/eslint: {mode: audit, settings: {reports: [reports/eslint.json]}}
   org.sarasec.quality/typescript: {mode: audit, settings: {reports: [reports/tsc.txt]}}
+  org.sarasec.quality/coverage_regression:
+    mode: audit
+    settings: {base_report: reports/base.json, head_report: reports/head.json, max_drop_points: 10}
 """
 
 
@@ -205,6 +213,26 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
         '[{"filePath": "src/a.ts", "messages": [], "errorCount": 0, "warningCount": 0}]'
     )
     (repo / "reports" / "tsc.txt").write_text("/ci/work/src/a.ts\n")
+    for rev, hit, miss in (("base", [1, 2], []), ("head", [1], [2])):
+        (repo / "reports" / f"{rev}.json").write_text(
+            json.dumps(
+                {
+                    "meta": {"version": "7.6.1", "format": 3, "branch_coverage": False},
+                    "files": {
+                        "src/a.py": {
+                            "executed_lines": hit,
+                            "missing_lines": miss,
+                            "summary": {
+                                "covered_lines": len(hit),
+                                "missing_lines": len(miss),
+                                "num_statements": len(hit) + len(miss),
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
     manifest = tmp_path / "m.yaml"
     manifest.write_text(MANIFEST)
     assert runner.invoke(app, ["plugins", "bundle", "add"]).exit_code == 0
@@ -221,7 +249,11 @@ def test_cli_run_reads_reports_inside_the_sandbox(tmp_path: Path) -> None:
         "quality.coverage": "passed",
         "quality.eslint": "passed",
         "quality.typescript": "passed",
+        f"{PLUGIN_ID}/coverage_regression": "findings",
     }
+    assert [f["rule_id"] for m in record["modules"] for f in m["findings"]] == [
+        "coverage.line-regression"
+    ]
     assert all(m["plugin"]["plugin_id"] == PLUGIN_ID for m in record["modules"])
     assert all(
         m["plugin"]["package_digest"] == bundle.load_lock()[0].digest for m in record["modules"]
@@ -240,7 +272,7 @@ def test_cli_run_reads_scoped_coverage_and_junit_history(tmp_path: Path) -> None
         b"diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n"
         b"@@ -2 +2 @@\n-second = 1\n+second = 2\n"
     )
-    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff)])
+    scope = runner.invoke(app, ["coverage", "scope", "--diff", str(diff), "--head", "a" * 40])
     assert scope.exit_code == 0, scope.output
     (reports / "changed.json").write_text(scope.output, encoding="utf-8")
     (reports / "coverage.info").write_bytes(
@@ -288,21 +320,8 @@ plugin_checks:
     added = runner.invoke(app, ["plugins", "bundle", "add"])
     assert added.exit_code == 0, added.output
     before = {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
-    result = runner.invoke(
-        app,
-        [
-            "run",
-            "--manifest",
-            str(manifest),
-            "--repo",
-            str(repo),
-            "--profile",
-            "p",
-            "--head",
-            "a" * 40,
-            "--json",
-        ],
-    )
+    args = ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+    result = runner.invoke(app, [*args, "--head", "a" * 40])
     assert result.exit_code == 0, result.output
     record = json.loads(result.output)
     assert record["verdict"]["status"] == "passed"
@@ -319,6 +338,15 @@ plugin_checks:
         rule, detail = expected[module["key"]]
         assert detail in module["coverage"]["detail"]
         assert [item["rule_id"] for item in module["findings"]] == [rule]
+
+    stale = runner.invoke(app, [*args, "--head", "b" * 40])
+    assert stale.exit_code == 2, stale.output
+    stale_modules = {module["key"]: module for module in json.loads(stale.output)["modules"]}
+    assert stale_modules[f"{PLUGIN_ID}/changed_coverage"]["coverage"]["detail"] == (
+        "Changed-line scope revision does not match the run head"
+    )
+    assert all(module["status"] == "incomplete" for module in stale_modules.values())
+    assert all(module["coverage"]["analyzed"] == 0 for module in stale_modules.values())
     assert {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()} == before
 
 

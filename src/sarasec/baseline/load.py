@@ -27,7 +27,7 @@ class BaselineError(Exception):
     pass
 
 
-def _read_comparison_file(path: Path, label: str, limit: int) -> bytes:
+def _read_regular_file(path: Path, label: str, limit: int) -> bytes:
     try:
         if not stat.S_ISREG(path.stat().st_mode):
             raise BaselineError(f"{label} must be a regular file: {path}")
@@ -46,7 +46,7 @@ def _read_comparison_file(path: Path, label: str, limit: int) -> bytes:
 def load_diff(path: Path | None) -> LineMap | None:
     if path is None:
         return None
-    data = _read_comparison_file(path, "diff", MAX_DIFF_BYTES)
+    data = _read_regular_file(path, "diff", MAX_DIFF_BYTES)
     line_map = parse_diff(data.decode("utf-8", errors="surrogateescape"), strict=True)
     if not line_map.reliable:
         raise BaselineError(
@@ -59,7 +59,7 @@ def load_diff(path: Path | None) -> LineMap | None:
 def load_renames(path: Path | None) -> dict[str, str]:
     if path is None:
         return {}
-    data = _read_comparison_file(path, "rename list", MAX_RENAME_BYTES)
+    data = _read_regular_file(path, "rename list", MAX_RENAME_BYTES)
     return parse_renames(data.decode("utf-8", errors="surrogateescape"))
 
 
@@ -84,13 +84,7 @@ def load_comparison_files(diff: Path | None, renames: Path | None) -> Comparison
 
 def load_baseline_file(path: Path) -> RunRecord:
     """Read a run report exported as JSON and verify that it is intact."""
-    try:
-        size = path.stat().st_size
-        if size > MAX_BASELINE_BYTES:
-            raise BaselineError(f"baseline is larger than {MAX_BASELINE_BYTES} bytes")
-        raw = path.read_bytes()
-    except OSError as exc:
-        raise BaselineError(f"cannot read baseline: {exc.strerror}: {path}") from exc
+    raw = _read_regular_file(path, "baseline", MAX_BASELINE_BYTES)
     try:
         record = RunRecord.model_validate_json(raw)
     except ValidationError as exc:
