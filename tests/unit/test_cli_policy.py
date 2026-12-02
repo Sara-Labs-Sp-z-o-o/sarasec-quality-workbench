@@ -25,6 +25,7 @@ from sarasec.findings.models import (
     Severity,
     Span,
 )
+from sarasec.policy import evaluate
 
 runner = CliRunner()
 BASE = "b" * 40
@@ -132,7 +133,7 @@ def test_new_findings_against_a_baseline_exit_1_and_existing_debt_exits_0(  # ty
 def test_repeated_pr_gates_export_the_same_agent_tasks(
     scan: type[Scanner], manifest: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "evaluate", partial(cli.evaluate, today=date(2026, 1, 1)))
+    monkeypatch.setattr(cli, "evaluate", partial(evaluate, today=date(2026, 1, 1)))
     scan.findings = ("E1",)
     base_result = invoke(manifest, repo, "--head", BASE)
     assert base_result.exit_code == 2, base_result.output
