@@ -33,6 +33,7 @@ from sarasec.core.adapter import default_adapters
 from sarasec.core.executor import CommandPolicy
 from sarasec.core.module_config import ModuleConfiguration
 from sarasec.core.modules import MODULES
+from sarasec.core.netgrant import in_pull_request_job
 from sarasec.core.planner import Context, PlanError, PlanStatus, build_plan
 from sarasec.core.runner import execute_plan
 from sarasec.core.store import Store, StoreError
@@ -180,6 +181,12 @@ def config_modules() -> None:
         typer.echo(f"{m.key}\tdefault={m.default_mode.value}\tmodes={modes}{net}")
 
 
+def _execution_context(context: Context | None) -> Context:
+    if context is not None:
+        return context
+    return Context.PULL_REQUEST if in_pull_request_job() else Context.LOCAL
+
+
 @app.command()
 def plan(
     target: TargetOpt = None,
@@ -187,7 +194,9 @@ def plan(
     profile: Annotated[
         str | None, typer.Option(help="fast, standard, deep or a custom profile.")
     ] = None,
-    context: Annotated[Context, typer.Option(help="Execution context.")] = Context.LOCAL,
+    context: Annotated[
+        Context | None, typer.Option(help="Defaults to pull_request in PR CI, otherwise local.")
+    ] = None,
     dry_run: Annotated[
         bool, typer.Option("--dry-run/--no-dry-run", help="Show the plan without executing.")
     ] = True,
@@ -196,6 +205,7 @@ def plan(
     """Preview planned checks and their registered adapters."""
     if not dry_run:
         raise _fail("Use sarasec run to execute checks. The plan command is a preview.")
+    context = _execution_context(context)
     try:
         registry = _registry(Store())
         loaded = _resolve(target, manifest, context, registry)
@@ -244,7 +254,9 @@ def run(
     profile: Annotated[
         str | None, typer.Option(help="fast, standard, deep or a custom profile.")
     ] = None,
-    context: Annotated[Context, typer.Option(help="Execution context.")] = Context.LOCAL,
+    context: Annotated[
+        Context | None, typer.Option(help="Defaults to pull_request in PR CI, otherwise local.")
+    ] = None,
     head: Annotated[str | None, typer.Option(help="Head revision to record.")] = None,
     base: Annotated[str | None, typer.Option(help="Base revision to record.")] = None,
     baseline: Annotated[
@@ -272,6 +284,7 @@ def run(
     """
     if not repo.is_dir():
         raise _fail(f"--repo is not a directory: {repo}")
+    context = _execution_context(context)
     try:
         store = Store()
         registry = _registry(store)

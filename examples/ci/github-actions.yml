@@ -45,7 +45,8 @@ jobs:
       - name: Scan the base revision for the baseline
         run: |
           set +e
-          sarasec run --manifest "base/$MANIFEST" --repo base --head "$BASE_SHA" --json > base-report.json
+          sarasec run --manifest "base/$MANIFEST" --repo base --context pull_request \
+            --head "$BASE_SHA" --json > base-report.json
           code=$?
           # 0, 1 and 2 still leave a usable report (modules that completed keep their findings).
           # Anything else is a setup failure and must fail the job.
@@ -53,8 +54,8 @@ jobs:
 
       - name: Scan the pull request against the baseline
         run: |
-          git -C head diff -U0 -M "$BASE_SHA" "$HEAD_SHA" > changes.diff
-          sarasec run --manifest "base/$MANIFEST" --repo head \
+          git -C head diff --no-color -U0 -M "$BASE_SHA" "$HEAD_SHA" > changes.diff
+          sarasec run --manifest "base/$MANIFEST" --repo head --context pull_request \
             --baseline base-report.json --diff changes.diff \
             --base "$BASE_SHA" --head "$HEAD_SHA" --json > head-report.json
 

@@ -33,8 +33,9 @@ A proven violation wins over incompleteness: when both exist the run is `policy_
 ## Baselines
 
 ```bash
-sarasec run --manifest base/sarasec.yaml --repo base --head "$BASE_SHA" --json > base-report.json
-sarasec run --manifest base/sarasec.yaml --repo head \
+sarasec run --manifest base/sarasec.yaml --repo base --context pull_request \
+  --head "$BASE_SHA" --json > base-report.json
+sarasec run --manifest base/sarasec.yaml --repo head --context pull_request \
   --baseline base-report.json --base "$BASE_SHA" --head "$HEAD_SHA" \
   --diff changes.diff          # git diff --no-color -U0 -M BASE HEAD
 ```
@@ -160,6 +161,8 @@ sarasec export --run-id RUN_ID --format summary                       # standard
 
 Exports decide nothing; they read the stored verdict. Text that originates in findings is neutralised in Markdown output and the agent brief marks those fields as untrusted data. `proven` in the brief is true only when a finding's verification status is `verified`: a tool result is not a proven vulnerability. A run stored before policy evaluation has no verdict and cannot be exported except as JSON. Only the file named by `--out` is written; an existing file needs `--force`, a symbolic link or directory is refused.
 
+Pull-request reports include a re-check template for a manifest-based run. Check out the current base and head separately. Use the protected base manifest and regenerate its baseline report if the base changed. Substitute the checked-out revisions and generate a fresh zero-context diff for those revisions. The template uses the same workspace paths as the GitHub Actions example.
+
 ## Local SQLite state
 
 Use `sarasec state check` to verify the schema version, required schema objects, SQLite structure, and foreign-key references in the existing local database. It opens the database read-only and exits with code `3` if the database is absent, unreadable, or fails the check. SQLite may create `-wal` and `-shm` bookkeeping files and needs a writable directory if those files are absent. See [SQLite's read-only WAL behavior](https://sqlite.org/wal.html#read_only_databases).
@@ -219,6 +222,8 @@ Target manifests and plugin packages retain their recorded paths. Register them 
 `sarasec runs prune --target demo-app --keep 20` previews how many older entries would be removed. Add `--apply` to recalculate retention against the current local database and delete the older entries. Omit `--target` to keep the same number of runs per target. Retention counts finished attempts and any interrupted attempts that were recovered. Entries still marked `running` stay in the database until the run finishes or a subsequent scan recovers them. Deleting a run also removes its findings and triage records. Export any reports or stored baselines you need before applying retention.
 
 ## GitHub Actions
+
+With no `--context` flag, CLI planning and runs default to `pull_request` when the CI environment identifies a PR job. The example passes the context explicitly.
 
 [`examples/ci/github-actions.yml`](../examples/ci/github-actions.yml) is a pull request workflow: it scans the base revision, scans the head against that baseline with the rename list, exports reports and uploads them. With `integrations.github_feedback: {mode: "on"}` the run appends its verdict to the job summary. In GitHub Actions it also emits up to ten inline errors for policy blockers with a usable file and line in the matching repository checkout. Pass `--head` with the Actions revision or the pull request head. Git 2.46 or newer verifies the checkout and matches each source file to its committed blob before annotation. Annotations contain the file, line range, and a fixed message. Both outputs are best effort and leave the verdict and JSON stdout intact. [GitHub Actions workflow commands](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-error-message) The workflow is read-only, runs untrusted code without privileges, never uses `pull_request_target`, and takes policy and waivers from the base revision. It is an example you adapt, not a published action; pin every action to a commit SHA.
 

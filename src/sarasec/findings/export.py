@@ -15,6 +15,7 @@ from enum import StrEnum
 from typing import Any
 from urllib.parse import quote
 
+from sarasec.core.planner import Context
 from sarasec.core.text import safe_text
 from sarasec.findings.models import (
     BaselineRelation,
@@ -32,6 +33,13 @@ MAX_TABLE_ROWS = 200
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>()#+!|~&$@:])")
 _WS = re.compile(r"\s+")
 _UNSAFE_PATH = "<unsafe-path>"
+_RECHECK_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_PR_RECHECK_HINT = (
+    "Check out the current base and head in separate directories. Use the protected base manifest "
+    "and regenerate its baseline report if the base changed. Substitute the checked-out revisions "
+    "for BASE_SHA and HEAD_SHA. Generate the zero-context diff for those revisions and adjust the "
+    "example paths to match your workspace."
+)
 
 
 class ExportFormat(StrEnum):
@@ -67,7 +75,22 @@ def _verdict(record: RunRecord) -> Verdict:
 
 
 def recheck_command(record: RunRecord) -> str:
-    return f"sarasec run --target {record.target_id} --profile {record.profile}"
+    profile = record.profile if _RECHECK_ID.fullmatch(record.profile) else "PROFILE"
+    if record.context == Context.PULL_REQUEST.value:
+        return (
+            f"sarasec run --manifest base/sarasec.yaml --repo head --profile {profile} "
+            "--context pull_request --baseline base-report.json --diff changes.diff "
+            "--base BASE_SHA --head HEAD_SHA"
+        )
+    target = record.target_id if _RECHECK_ID.fullmatch(record.target_id) else "TARGET_ID"
+    return f"sarasec run --target {target} --profile {profile}"
+
+
+def _recheck_markdown(record: RunRecord) -> str:
+    command = code(recheck_command(record))
+    if record.context == Context.PULL_REQUEST.value:
+        return f"Re-check template {command}. {_PR_RECHECK_HINT}"
+    return f"Re-check with {command}."
 
 
 # ---- JSON -----------------------------------------------------------------------------------
@@ -137,7 +160,7 @@ def summary_markdown(record: RunRecord) -> str:
     if unavailable:
         lines += ["", "### Waivers not in force", ""]
         lines += [f"- {code(w.id)} {w.state}, expires {w.expires}" for w in unavailable]
-    lines += ["", f"Re-check with {code(recheck_command(record))}.", ""]
+    lines += ["", _recheck_markdown(record), ""]
     return "\n".join(lines)
 
 
@@ -208,7 +231,7 @@ def to_markdown(record: RunRecord) -> str:
     versions = ", ".join(f"{md(k)} {md(val)}" for k, val in record.scanner_versions.items())
     lines += ["## Provenance", "", f"Scanner versions: {versions or 'none recorded'}.", ""]
     lines += [f"Manifest {code(record.manifest_digest[:16])}, policy {code(v.policy_digest[:16])}."]
-    lines += [f"Re-check with {code(recheck_command(record))}.", ""]
+    lines += [_recheck_markdown(record), ""]
     return "\n".join(lines)
 
 
@@ -307,6 +330,12 @@ def to_sarif(record: RunRecord) -> str:
 def _task(record: RunRecord, module: ModuleResult, f: Finding, reason: str) -> dict[str, Any]:
     recheck = recheck_command(record)
     proven = f.verification_status.value == "verified"
+    check = (
+        f"Re-run the PR check with fresh comparison evidence and confirm {f.finding_id} "
+        "no longer blocks and the check completed."
+        if record.context == Context.PULL_REQUEST.value
+        else f"{recheck} no longer lists {f.finding_id}"
+    )
     return {
         "finding_id": f.finding_id,
         "module": module.key,
@@ -322,7 +351,7 @@ def _task(record: RunRecord, module: ModuleResult, f: Finding, reason: str) -> d
         "expected_invariant": f"{module.key} reports no {f.rule_id} finding for this location",
         "suggested_investigation": f.remediation_guidance
         or "Open the location, confirm the reported behaviour and fix its cause.",
-        "acceptance": [f"{recheck} no longer lists {f.finding_id}", "existing tests still pass"],
+        "acceptance": [check, "existing tests still pass"],
         "recheck_command": recheck,
         "proven": proven,
     }
@@ -356,6 +385,7 @@ def to_agent_json(record: RunRecord) -> str:
             "a finding is a tool result; `proven` is true only when its verification status"
             " is verified",
             "the verdict is decided by SaraSec policy, not by this brief",
+            *([_PR_RECHECK_HINT] if record.context == Context.PULL_REQUEST.value else []),
         ],
     }
     return json.dumps(brief, indent=2, sort_keys=True) + "\n"

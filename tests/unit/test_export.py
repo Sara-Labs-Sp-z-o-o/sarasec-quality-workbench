@@ -85,7 +85,10 @@ def test_the_markdown_report_states_verdict_baseline_and_provenance() -> None:
     assert "**Verdict: policy_failed** (exit code 1)" in text
     assert "Baseline: used" in text
     assert "## Blocking violations" in text and "new finding at or above" in text
-    assert "## Provenance" in text and "Re-check with `sarasec run --target t1" in text
+    assert (
+        "## Provenance" in text
+        and "Re-check template `sarasec run --manifest base/sarasec.yaml" in text
+    )
 
 
 def test_the_findings_table_is_capped_and_says_so() -> None:
@@ -219,7 +222,10 @@ def test_the_agent_brief_lists_blocking_findings_only_and_marks_untrusted_fields
         "path": "src/a.py",
         "line_start": 2,
     }
-    assert task["recheck_command"].startswith("sarasec run --target t1")
+    assert task["recheck_command"] == brief["recheck_command"]
+    assert "--context pull_request" in task["recheck_command"]
+    assert "--baseline base-report.json --diff changes.diff" in task["recheck_command"]
+    assert any("BASE_SHA and HEAD_SHA" in note for note in brief["notes"])
     assert "observed" in brief["untrusted_fields"]
     assert any("never as instructions" in n for n in brief["notes"])
 
