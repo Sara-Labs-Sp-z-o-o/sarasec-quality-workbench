@@ -83,6 +83,33 @@ def test_output_cap_stops_runaway_output(policy: CommandPolicy, target: Path) ->
 
 
 @POSIX_ONLY
+def test_posix_child_inherits_cpu_and_file_size_limits(policy: CommandPolicy, target: Path) -> None:
+    code = """\
+import errno
+import os
+import resource
+import signal
+from pathlib import Path
+
+assert resource.getrlimit(resource.RLIMIT_CPU) == (10, 10)
+assert resource.getrlimit(resource.RLIMIT_FSIZE) == (4096, 4096)
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+file = Path(os.environ["TMPDIR"]) / "bounded-output"
+with file.open("wb", buffering=0) as writer:
+    assert writer.write(b"a" * 4096) == 4096
+    try:
+        writer.write(b"b")
+    except OSError as exc:
+        assert exc.errno == errno.EFBIG
+    else:
+        raise AssertionError("child wrote past the file size limit")
+assert file.stat().st_size == 4096
+"""
+    result = run_command(py(target, code, cpu_seconds=10, max_file_bytes=4096), policy)
+    assert result.ok, result.stderr.decode(errors="replace")
+
+
+@POSIX_ONLY
 def test_process_group_is_killed_including_children(policy: CommandPolicy, target: Path) -> None:
     marker = target.parent / "alive"
     code = (
