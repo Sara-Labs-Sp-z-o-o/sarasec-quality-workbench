@@ -99,6 +99,7 @@ def run_key(
     dynamic: dict[str, Any] | None = None,
     sandbox: bool = False,
     cancel: threading.Event | None = None,
+    head_sha: str | None = None,
 ) -> RunRecord:
     registry = registry or registry_with_bundle(tmp_path)
     m = manifest(key, settings, mode=mode, ingest=ingest, dynamic=dynamic)
@@ -116,6 +117,7 @@ def run_key(
         policy=policy,
         clock=CLOCK,
         cancel=cancel,
+        head_sha=head_sha,
     )
 
 

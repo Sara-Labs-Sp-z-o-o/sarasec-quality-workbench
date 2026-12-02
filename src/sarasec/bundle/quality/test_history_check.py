@@ -23,7 +23,7 @@ def _literal_path(path: object) -> str:
     return _bundle.safe_relative(path).removeprefix("./")
 
 
-def _indexed_reports(index: Artifact) -> list[str]:
+def _indexed_reports(index: Artifact) -> tuple[str, list[str]]:
     data = _bundle.parse_json(index)
     if (
         not isinstance(data, dict)
@@ -54,7 +54,7 @@ def _indexed_reports(index: Artifact) -> list[str]:
             raise CheckError("history entries require distinct report paths")
         ids.add(identifier)
         reports.add(path)
-    return sorted(reports)
+    return revision, sorted(reports)
 
 
 def run(config: dict[str, Any]) -> Result:
@@ -65,7 +65,16 @@ def run(config: dict[str, Any]) -> Result:
     if not index.found:
         return Result(unit="test cases", detail=_bundle.unreadable(index.missing, "history index"))
     (index_file,) = index.found
-    artifacts = _bundle.find_artifacts(_indexed_reports(index_file))
+    revision, report_paths = _indexed_reports(index_file)
+    versions = {"junit-history-index": index.fingerprint(), "junit-history-revision": revision}
+    head = os.environ.get("SARASEC_RUN_HEAD_SHA")
+    if head is not None and revision != head:
+        return Result(
+            unit="test cases",
+            detail="JUnit history revision differs from the run head",
+            versions=versions,
+        )
+    artifacts = _bundle.find_artifacts(report_paths)
     identities: set[tuple[int, int]] = set()
     for artifact in artifacts.found:
         info = Path(artifact.path).stat()
@@ -73,7 +82,6 @@ def run(config: dict[str, Any]) -> Result:
         if info.st_ino and identity in identities:
             raise CheckError("history entries must reference distinct report files")
         identities.add(identity)
-    versions = {"junit-history-index": index.fingerprint()}
     if artifacts.found:
         versions["junit-history-reports"] = artifacts.fingerprint()
     outcomes: dict[tuple[str, str, str | None], list[str]] = {}

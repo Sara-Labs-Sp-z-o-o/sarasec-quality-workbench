@@ -274,7 +274,19 @@ plugin_checks:
     assert added.exit_code == 0, added.output
     before = {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
     result = runner.invoke(
-        app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+        app,
+        [
+            "run",
+            "--manifest",
+            str(manifest),
+            "--repo",
+            str(repo),
+            "--profile",
+            "p",
+            "--head",
+            "a" * 40,
+            "--json",
+        ],
     )
     assert result.exit_code == 0, result.output
     record = json.loads(result.output)
