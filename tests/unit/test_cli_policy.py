@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -332,21 +335,78 @@ class TestGithubSummary:
         assert invoke(manifest, repo).exit_code == 0
 
     @pytest.mark.parametrize(
-        ("mode", "repository", "annotations"),
-        [("on", "o/r", True), ("off", "o/r", False), ("on", "other/repo", False)],
+        ("mode", "repository", "case", "annotations"),
+        [
+            ("on", "o/r", "head", True),
+            ("on", "o/r", "event_head", True),
+            ("off", "o/r", "head", False),
+            ("on", "other/repo", "head", False),
+            ("on", "o/r", "wrong_head", False),
+            ("on", "o/r", "wrong_checkout", False),
+            ("on", "o/r", "out_of_bounds", False),
+            ("on", "o/r", "untracked", False),
+            ("on", "o/r", "dirty", False),
+            ("on", "o/r", "redacted", False),
+        ],
     )
     def test_inline_annotations_keep_json_stdout_and_use_safe_properties(  # type: ignore[no-untyped-def]
-        self, scan, manifest, repo, tmp_path, monkeypatch, mode, repository, annotations
+        self, scan, manifest, repo, tmp_path, monkeypatch, mode, repository, case, annotations
     ) -> None:
+        if shutil.which("git") is None:
+            pytest.skip("Git is unavailable")
+
+        def git(*args: str) -> bytes:
+            return subprocess.check_output(
+                ["git", "-c", "user.name=CI test", "-c", "user.email=ci@example.test", *args],
+                cwd=repo,
+            )
+
+        version = re.match(rb"git version (\d+)\.(\d+)", git("version"))
+        if version is None or (int(version[1]), int(version[2])) < (2, 46):
+            pytest.skip("Git 2.46 or newer is required for annotations")
+        git("init", "-q")
+        scan.path = "src/a,%name.py"
+        source = repo / scan.path
+        source.write_text("value = 1\n", encoding="utf-8")
+        if case == "redacted":
+            # The candidate is a regular committed file, but the raw name did not survive.
+            scan.path = "src/alice@example.com.py"
+            (repo / "src/[REDACTED]").write_text("value = 1\n", encoding="utf-8")
+        if case != "untracked":
+            git("add", ".")
+        git("-c", "commit.gpgsign=false", "commit", "-qm", "test", "--allow-empty")
+        revision = git("rev-parse", "HEAD").decode("ascii").strip()
+        if case == "dirty":
+            source.write_text("value = 2\n", encoding="utf-8")
+
         self.enable(manifest, mode)
         base = export(tmp_path, invoke(manifest, repo, "--head", BASE).stdout)
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
         monkeypatch.setenv("GITHUB_REPOSITORY", repository)
         monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
-        scan.path = "src/a,%name.py"
-        (repo / scan.path).write_text("value = 1\n", encoding="utf-8")
+        if case == "wrong_checkout":
+            revision = "0" * 40
+        if case == "out_of_bounds":
+            scan.line = 100
+        monkeypatch.setenv(
+            "GITHUB_SHA",
+            revision if case in {"head", "wrong_checkout", "out_of_bounds"} else "f" * 40,
+        )
+        if case in {"event_head", "untracked", "dirty", "redacted"}:
+            event = tmp_path / "event.json"
+            event.write_text(
+                json.dumps(
+                    {
+                        "repository": {"full_name": "o/r"},
+                        "pull_request": {"head": {"sha": revision}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+            monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
         scan.findings = ("E1",)
-        result = invoke(manifest, repo, "--baseline", str(base), "--base", BASE, "--head", HEAD)
+        result = invoke(manifest, repo, "--baseline", str(base), "--base", BASE, "--head", revision)
         assert result.exit_code == 1, result.output
         record = RunRecord.model_validate_json(result.stdout)
         assert record.verdict and len(record.verdict.blocking) == 1
