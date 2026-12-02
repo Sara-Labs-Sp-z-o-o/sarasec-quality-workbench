@@ -309,14 +309,17 @@ def test_scanner_version_drift_is_incomplete_never_new_or_clean() -> None:
         (module("quality.mypy"), "no result for this module"),
     ],
 )
-def test_clean_gate_requires_an_explicit_baseline_to_be_compatible(
-    base_module: ModuleResult, reason: str
+@pytest.mark.parametrize("severity", [None, Severity.INFO, Severity.HIGH])
+def test_completed_gate_requires_an_explicit_baseline_to_be_compatible(
+    base_module: ModuleResult, reason: str, severity: Severity | None
 ) -> None:
     baseline = sealed(record(base_module, head=BASE, base=None))
-    head = sealed(record(module(version="2.0"), base=BASE))
+    findings = (finding(severity=severity),) if severity is not None else ()
+    head = sealed(record(module(version="2.0", findings=findings), base=BASE))
     result = run(head, baseline)
     assert result.status is RunStatus.INCOMPLETE and result.verdict
-    assert reason in result.verdict.incomplete[0]
+    (detail,) = result.verdict.incomplete
+    assert reason in detail
     assert result.modules == head.modules
 
 
