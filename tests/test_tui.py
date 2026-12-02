@@ -5,11 +5,16 @@ import json
 import os
 import re
 import runpy
+import select
 import shutil
+import socket
 import subprocess
 import sys
+import sysconfig
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from time import monotonic, sleep
 
 import pytest
 from rich.console import Group
@@ -101,6 +106,105 @@ def register_demo(tmp_path: Path) -> tuple[Store, Path]:
         loaded.manifest.target.id, loaded.manifest.target.repository, manifest, loaded.digest
     )
     return store, manifest
+
+
+def _wait_for_terminal_frame(fd: int | socket.socket, read: Callable[[], bytes]) -> None:
+    deadline = monotonic() + 15
+    output = bytearray()
+    while monotonic() < deadline:
+        readable, _, _ = select.select([fd], [], [], 0.1)
+        if not readable:
+            continue
+        try:
+            data = read()
+        except OSError:
+            break
+        if not data:
+            break
+        output.extend(data)
+        if b"SaraSec Quality Workbench" in output and b"Quit" in output:
+            return
+        if len(output) > 160_000:
+            break
+    pytest.fail(f"the installed TUI did not render its first screen: {bytes(output[-900:])!r}")
+
+
+def _wait_for_terminal_exit(
+    fd: int | socket.socket, read: Callable[[], bytes], running: Callable[[], bool]
+) -> None:
+    deadline = monotonic() + 10
+    while running() and monotonic() < deadline:
+        readable, _, _ = select.select([fd], [], [], 0.1)
+        if readable:
+            try:
+                if read():
+                    continue
+            except OSError:
+                pass
+            sleep(0.05)
+    assert not running(), "Ctrl+Q did not close the installed TUI"
+
+
+def test_installed_tui_launches_in_a_terminal() -> None:
+    name = "sarasec.exe" if sys.platform == "win32" else "sarasec"
+    entrypoint = Path(sysconfig.get_path("scripts")) / name
+    assert entrypoint.is_file(), f"missing installed entry point: {entrypoint}"
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not (key == "TEXTUAL" or key.startswith("TEXTUAL_"))
+    }
+    env["TERM"] = "xterm-256color"
+    if sys.platform == "win32":
+        import importlib
+
+        winpty = importlib.import_module("winpty")
+        console = winpty.PTY(100, 24, backend=winpty.Backend.ConPTY)
+        env_block = "\0".join(f"{key}={value}" for key, value in env.items()) + "\0"
+        # ConPTY joins the executable and arguments into a Windows command line.
+        executable = subprocess.list2cmdline([str(entrypoint)])
+        assert console.spawn(executable, cmdline="tui", env=env_block)
+        terminal = winpty.PtyProcess(console)
+        try:
+            # The pinned PtyProcess forwards console bytes through this local socket.
+            output = terminal.fileobj
+            _wait_for_terminal_frame(output, lambda: bytes(output.recv(8192)))
+            terminal.write("\x11")  # Ctrl+Q
+            _wait_for_terminal_exit(output, lambda: bytes(output.recv(8192)), console.isalive)
+            assert terminal.exitstatus == 0
+        finally:
+            terminal.close(force=True)
+        return
+
+    import fcntl
+    import pty
+    import struct
+    import termios
+
+    master, slave = pty.openpty()
+    try:
+        with os.fdopen(slave, "r+b", buffering=0) as child_terminal:
+            fcntl.ioctl(child_terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+            child = subprocess.Popen(
+                [str(entrypoint), "tui"],
+                stdin=child_terminal,
+                stdout=child_terminal,
+                stderr=child_terminal,
+                env=env,
+            )
+        with child as process:
+            try:
+                _wait_for_terminal_frame(master, lambda: os.read(master, 8192))
+                os.write(master, b"\x11")  # Ctrl+Q
+                _wait_for_terminal_exit(
+                    master, lambda: os.read(master, 8192), lambda: process.poll() is None
+                )
+                assert process.returncode == 0
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    finally:
+        os.close(master)
 
 
 async def test_empty_registry(tmp_path: Path) -> None:
