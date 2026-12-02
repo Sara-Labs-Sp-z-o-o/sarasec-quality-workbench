@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable, Collection
 
 from rich.console import Group
+from rich.table import Table
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
@@ -18,8 +20,9 @@ from textual.widgets.option_list import Option
 
 from sarasec.config.schema import Manifest
 from sarasec.core.planner import Context, Plan, PlanError, PlanStatus
+from sarasec.findings.redaction import redact
 from sarasec.tui.footer import ShortcutFooter
-from sarasec.tui.tables import report_table
+from sarasec.tui.tables import ResponsiveTable, report_table
 
 
 def _safe(value: object) -> str:
@@ -126,6 +129,102 @@ def render_plan(
     return Group(overview, table, details)
 
 
+def render_plan_configuration(plan: Plan, manifest: Manifest) -> Group:
+    """Explain configured inputs and plan provenance without inspecting the checkout."""
+    target = manifest.target
+    network = manifest.network_tests
+    overview = Text(overflow="fold")
+    overview.append("PLAN CONFIGURATION\n", style="bold cyan")
+    overview.append(f"{_safe(plan.target_id)} · {_safe(plan.profile)} · {_safe(plan.context)}\n")
+    inputs = Text(overflow="fold")
+    languages = ", ".join(language.value for language in target.languages)
+    inputs.append(f"Languages: {_safe(languages)}\n")
+    for label, paths in (("Component", target.components), ("Artifact", target.artifacts)):
+        for name, path in sorted(paths.items()):
+            inputs.append(f"{label} {_safe(redact(name))}: {_safe(redact(path))}\n")
+    inputs.append("Measured coverage is available after a run.\n", style="dim")
+    inputs.append(
+        f"Network ceilings: {network.max_requests} requests · "
+        f"{network.max_duration_seconds} s · {network.max_concurrency} concurrent\n"
+    )
+    inputs.append("Configured limits apply when the runtime permits network access.\n", style="dim")
+
+    def build(compact: bool) -> Table:
+        table = report_table()
+        table.add_column("Check" if not compact else "Check configuration", overflow="fold")
+        if not compact:
+            table.add_column("Planner and configuration", ratio=3, overflow="fold")
+        for entry in plan.entries:
+            key = Text(_safe(entry.key), style="bold")
+            data = Text(f"{_safe(entry.mode)} ({_safe(entry.mode_source)}) · {_safe(entry.status)}")
+            if entry.engine:
+                data.append(f"\nEngine: {_safe(entry.engine)}")
+            if entry.mode == "gate":
+                threshold = manifest.policy.threshold_for(entry.key)
+                data.append(
+                    f"\nGate threshold: {_safe(threshold.min_severity.value)} severity · "
+                    f"{_safe(threshold.min_confidence.value)} confidence"
+                )
+            if entry.plugin is not None:
+                data.append(
+                    f"\nPlugin version: {_safe(entry.plugin.plugin_version)}"
+                    f"\nConfiguration digest: {_safe(entry.plugin.config_digest)}"
+                )
+            override = manifest.plugin_checks.get(entry.engine or entry.key)
+            if override is not None and override.settings:
+                data.append("\nConfigured overrides (redacted):", style="bold")
+                for name, setting in sorted(override.settings.items()):
+                    display = f"{name} = {json.dumps(setting, ensure_ascii=False, default=str)}"
+                    data.append(f"\n  {_safe(redact(display))}")
+            spec_group, _, spec_name = entry.key.partition(".")
+            builtin = manifest.checks.get(spec_group, {}).get(spec_name)
+            if builtin is not None:
+                for label, value in (("Source", builtin.source), ("Provider", builtin.provider)):
+                    if value is not None:
+                        data.append(f"\n{label}: {_safe(redact(value))}")
+            if compact:
+                key.append("\n")
+                key.append_text(data)
+                table.add_row(key)
+            else:
+                table.add_row(key, data)
+        return table
+
+    checks = (
+        ResponsiveTable(build)
+        if plan.entries
+        else Text("This profile contains no checks.", style="dim")
+    )
+    return Group(overview, inputs, checks)
+
+
+class PlanConfigurationScreen(Screen[None]):
+    AUTO_FOCUS = "#plan-configuration"
+    BINDINGS = [Binding("escape", "back", "Back")]
+    CSS = """
+    #plan-configuration { height: 1fr; padding: 0 1; }
+    #plan-configuration Static { height: auto; }
+    """
+
+    def __init__(self, plan: Plan, manifest: Manifest) -> None:
+        super().__init__()
+        self.plan = plan
+        self.manifest = manifest
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with VerticalScroll(id="plan-configuration"):
+            yield Static(
+                render_plan_configuration(self.plan, self.manifest),
+                id="plan-configuration-report",
+                markup=False,
+            )
+        yield ShortcutFooter(include_app_navigation=False, include_palette=True)
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+
 class PlanContextScreen(ModalScreen[Context | None]):
     AUTO_FOCUS = "#plan-context-options"
     BINDINGS = [Binding("escape", "dismiss", "Back")]
@@ -167,6 +266,7 @@ class PlanScreen(Screen[None]):
         Binding("q", "back", "Back"),
         Binding("r", "launch", "Run"),
         Binding("c", "choose_context", "Context"),
+        Binding("d", "configuration", "Config"),
     ]
     CSS = """
     #plan-content { height: 1fr; padding: 0 1; }
@@ -228,7 +328,13 @@ class PlanScreen(Screen[None]):
             )
         if action == "choose_context":
             return self.build_context is not None and not self.loading_context
+        if action == "configuration":
+            return not self.loading_context
         return True
+
+    def action_configuration(self) -> None:
+        if not self.loading_context:
+            self.app.push_screen(PlanConfigurationScreen(self.plan, self.manifest))
 
     def action_choose_context(self) -> None:
         if self.build_context is not None and not self.loading_context:

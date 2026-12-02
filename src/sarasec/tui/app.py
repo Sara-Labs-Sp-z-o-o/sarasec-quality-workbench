@@ -49,7 +49,7 @@ from sarasec.tui.modules import (
     RevisionScreen,
 )
 from sarasec.tui.overview import TargetOverviewScreen
-from sarasec.tui.plan import PlanContextScreen, PlanScreen
+from sarasec.tui.plan import PlanConfigurationScreen, PlanContextScreen, PlanScreen
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.posthog import PostHogPreviewScreen
 from sarasec.tui.request_preview import RequestPreviewScreen
@@ -122,6 +122,7 @@ class HelpScreen(ModalScreen[None]):
                     ("M / P", "Open Modules / Plan from Settings"),
                     ("F5", "Refresh effective settings when Settings is open"),
                     ("C", "Choose preview context from Plan"),
+                    ("D", "Inspect configured inputs and check versions from Plan"),
                     ("R", "Open run setup from a Local plan"),
                 ),
             )
@@ -248,6 +249,7 @@ class WorkbenchApp(App[None]):
             HealthConfirmationScreen,
             HistoryScreen,
             ModulesScreen,
+            PlanConfigurationScreen,
             PlanContextScreen,
             PlanScreen,
             PluginFieldsScreen,
@@ -489,6 +491,7 @@ class WorkbenchApp(App[None]):
                 AdvicePreviewScreen,
                 CoordinatorPreviewScreen,
                 FindingLocationScreen,
+                PlanConfigurationScreen,
                 PostHogPreviewScreen,
                 ProfileChecksScreen,
                 ProfileDefinitionScreen,
