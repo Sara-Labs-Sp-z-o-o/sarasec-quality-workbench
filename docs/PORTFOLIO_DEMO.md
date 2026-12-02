@@ -1,19 +1,21 @@
 # Portfolio demo
 
-The static site in [`site/`](../site/) explains the TUI using a synthetic project with two stored runs. The Portfolio demo workflow captures the plan, comparison, finding and export preview from the real Textual app. The demo uses a temporary store and invokes no scanners.
+The static site in [`site/`](../site/) shows real SaraSec output on synthetic fixtures. An audit run reads JUnit and LCOV. A second run compares a new JUnit failure with a passing baseline and writes a GitHub Actions job summary. The demo checks for the expected exit code 1. In a required CI step, the same code blocks a pull request.
 
 ## Preview
 
-Download the `sarasec-portfolio` artifact from a Portfolio demo workflow run. Extract the complete archive and open `index.html`. The site runs offline and includes the images it needs. Each capture opens at full size.
+Download the `sarasec-portfolio` artifact from a Portfolio demo workflow run. Extract the archive and open `index.html`. The output is embedded, so the page works offline. The CI section links to the Actions run that generated it.
 
-To preview from a checkout on macOS or Linux, install `rsvg-convert` and run the following from the repository root:
+To rebuild from a checkout on macOS or Linux, install `rsvg-convert` and use a supported sandbox. On Linux, install bubblewrap. Run these commands from the repository root:
 
 ```bash
 uv sync --locked
+bash examples/demo_portfolio_cli.sh portfolio-output
 mkdir -p portfolio-preview
 cp -R site/. portfolio-preview/
 env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
   --review-set --screenshots portfolio-preview/captures
+uv run --locked python examples/build_portfolio.py portfolio-preview portfolio-output
 ```
 
 Open `portfolio-preview/index.html`.

@@ -109,7 +109,7 @@ Registering the bundle does not enable checks by itself. See the [bundle guide](
 
 ## Screenshots
 
-Follow the [portfolio demo guide](docs/PORTFOLIO_DEMO.md) for a browser walkthrough of the same synthetic project, including run comparison and report export.
+Follow the [portfolio demo guide](docs/PORTFOLIO_DEMO.md) to see real CLI output, a GitHub Actions quality gate, and the TUI used for configuration.
 
 The screenshots show the synthetic demo target and a seeded example run.
 

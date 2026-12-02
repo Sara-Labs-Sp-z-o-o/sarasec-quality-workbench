@@ -6,6 +6,8 @@ on:
     paths:
       - "site/**"
       - "examples/demo_tui_findings.py"
+      - "examples/demo_portfolio_cli.sh"
+      - "examples/build_portfolio.py"
       - ".github/workflows/portfolio-pages.yml"
   push:
     branches: [main]
@@ -29,9 +31,14 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
         with:
           python-version: "3.12"
-      - name: Install PNG rasterizer
-        run: sudo apt-get update && sudo apt-get install -y librsvg2-bin
+      - name: Install the Linux sandbox and PNG rasterizer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap librsvg2-bin
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: uv sync --locked
+      - name: Run SaraSec locally and in pull request mode
+        run: bash examples/demo_portfolio_cli.sh "$RUNNER_TEMP/sarasec-portfolio-output"
       - name: Build site with real synthetic-demo captures
         run: |
           site_dir="$RUNNER_TEMP/sarasec-portfolio"
@@ -40,9 +47,11 @@ jobs:
           cp -R site/. "$site_dir/"
           env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
             --review-set --screenshots "$captures_dir"
-          for image in 03-run 10-plan-configuration 13-compare 05-finding-detail 06-export-preview; do
+          for image in 02-modules 10-plan-configuration; do
             install -m 644 "$captures_dir/$image.png" "$site_dir/captures/$image.png"
           done
+          uv run --locked python examples/build_portfolio.py \
+            "$site_dir" "$RUNNER_TEMP/sarasec-portfolio-output"
           node --check "$site_dir/demo.js"
       - name: Upload downloadable site
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -60,7 +69,9 @@ jobs:
             --window-size=1440,1200 --screenshot="$preview/desktop.png" "$site"
           google-chrome --headless --disable-dev-shm-usage --no-first-run \
             --window-size=390,1000 --screenshot="$preview/mobile.png" "$site"
-          file "$preview/desktop.png" "$preview/mobile.png"
+          google-chrome --headless --disable-dev-shm-usage --no-first-run \
+            --window-size=1440,1000 --screenshot="$preview/ci.png" "$site#ci"
+          file "$preview/desktop.png" "$preview/mobile.png" "$preview/ci.png"
       - name: Upload browser captures
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
