@@ -229,7 +229,7 @@ Target manifests and plugin packages retain their recorded paths. Register them 
 - Without `--diff`, one occurrence that is replaced by a textually identical finding elsewhere in the same file cannot be told from a move. Supply the line diff (the example does) to close that. The fingerprint is not built from source text, because the bundled checks report none.
 - Rename mapping needs the git diff or rename list; without it a moved file's findings are `new`.
 - A plugin check that reports 1000 findings, the most the host accepts, is `incomplete` because it may have been cut. It cannot pass, and it cannot serve as a baseline for that module. Reduce the findings at the source. A check with exactly 1000 genuine findings is also treated this way.
-- Policy does not yet consume flaky-test history.
+- Flaky-test history is evaluated only when the profile selects the indexed JUnit history check.
 - No GitHub check runs or inline annotations are published.
 
 ## Shareable run summary

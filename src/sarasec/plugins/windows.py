@@ -18,6 +18,7 @@ _WINDOWS_BUNDLE_CHECKS = {
             "performance_budget",
             "ruff",
             "test_integrity",
+            "test_history",
             "tests",
             "typescript",
         }

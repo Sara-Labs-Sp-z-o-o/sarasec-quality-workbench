@@ -149,6 +149,27 @@ checks:
     resources: {timeout_s: 60, max_output_bytes: 4194304}
     permissions: {network: false, writable_output: false}
     entrypoint: {script: tests_check.py}
+  - id: test_history
+    title: Flaky-test history (CI reports)
+    description: Compares decisive JUnit outcomes across indexed runs for one revision and environment.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    config:
+      version: 1
+      options:
+        history_index:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative JSON index of comparable JUnit runs.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: test_history_check.py}
   - id: coverage
     title: Coverage (CI report)
     description: >-

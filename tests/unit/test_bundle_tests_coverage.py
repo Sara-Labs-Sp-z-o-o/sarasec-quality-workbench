@@ -239,6 +239,67 @@ def test_failure_text_is_redacted_by_the_host(tmp_path: Path, repo: Path) -> Non
     assert secret not in module.findings[0].message
 
 
+def _history_index(*reports: str) -> str:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "revision": "a" * 40,
+            "environment": "windows-py312",
+            "runs": [
+                {"id": f"job-{index}", "report": report} for index, report in enumerate(reports)
+            ],
+        }
+    )
+
+
+def test_test_history_finds_mixed_decisive_outcomes(tmp_path: Path, repo: Path) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("unstable"), case("stable"), case("setup")))
+    put(repo, second, junit(case("unstable", FAIL), case("stable"), case("setup", "<error/>")))
+    put(repo, "reports/history.json", _history_index(first, second))
+    record = run_key(
+        tmp_path,
+        repo,
+        "org.sarasec.quality/test_history",
+        {"history_index": "reports/history.json"},
+    )
+    result = module_of(record)
+    assert result.status is ModuleStatus.FINDINGS
+    assert result.coverage and result.coverage.analyzed == 2
+    assert [(item.rule_id, item.symbol) for item in result.findings] == [
+        ("test.history.flaky", "t.T::unstable")
+    ]
+    assert "junit-history-index" in record.scanner_versions
+    assert "junit-history-reports" in record.scanner_versions
+
+
+@pytest.mark.parametrize("kind", ["missing", "no_overlap", "duplicate_path", "contradictory"])
+def test_test_history_does_not_pass_without_comparable_evidence(
+    tmp_path: Path, repo: Path, kind: str
+) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    if kind == "no_overlap":
+        put(repo, second, junit(case("b")))
+    elif kind == "contradictory":
+        put(repo, second, junit(case("a"), suite='name="s" failures="1"'))
+    elif kind == "duplicate_path":
+        second = "./reports/first.xml"
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+        )
+    )
+    assert result.status is (
+        ModuleStatus.ERROR if kind == "duplicate_path" else ModuleStatus.INCOMPLETE
+    )
+    assert not result.findings
+
+
 # ---- coverage parsing ------------------------------------------------------------------
 
 COVERAGE_JSON = json.dumps(

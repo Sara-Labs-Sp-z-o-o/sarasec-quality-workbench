@@ -1,0 +1,125 @@
+"""Compare decisive JUnit outcomes across CI runs in one revision and environment."""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from typing import Any
+
+import _bundle
+from _bundle import Artifact, CheckError, Result
+from tests_check import parse_report
+
+_REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_MAX_RUNS = 16
+
+
+def _literal_path(path: object) -> str:
+    if not isinstance(path, str) or any(char in path for char in "*?[") or len(path) > 256:
+        raise CheckError("history reports require literal repository-relative paths")
+    return _bundle.safe_relative(path).removeprefix("./")
+
+
+def _indexed_reports(index: Artifact) -> list[str]:
+    data = _bundle.parse_json(index)
+    if (
+        not isinstance(data, dict)
+        or type(data.get("schema_version")) is not int
+        or data["schema_version"] != 1
+        or not isinstance(revision := data.get("revision"), str)
+        or not _REVISION.fullmatch(revision)
+        or not isinstance(environment := data.get("environment"), str)
+        or not _IDENTIFIER.fullmatch(environment)
+        or not isinstance(runs := data.get("runs"), list)
+        or not 2 <= len(runs) <= _MAX_RUNS
+    ):
+        raise CheckError(
+            "expected a version 1 JUnit history index with a revision, environment and runs"
+        )
+    ids: set[str] = set()
+    reports: set[str] = set()
+    for run in runs:
+        if (
+            not isinstance(run, dict)
+            or not isinstance(identifier := run.get("id"), str)
+            or not _IDENTIFIER.fullmatch(identifier)
+            or identifier in ids
+        ):
+            raise CheckError("history entries require distinct valid run IDs")
+        path = _literal_path(run.get("report"))
+        if path in reports:
+            raise CheckError("history entries require distinct report paths")
+        ids.add(identifier)
+        reports.add(path)
+    return sorted(reports)
+
+
+def run(config: dict[str, Any]) -> Result:
+    path = config.get("history_index", "")
+    if path == "":
+        return Result(unit="test cases", detail="set history_index to a JUnit history index")
+    index = _bundle.find_artifacts([_literal_path(path)])
+    if not index.found:
+        return Result(unit="test cases", detail=_bundle.unreadable(index.missing, "history index"))
+    (index_file,) = index.found
+    artifacts = _bundle.find_artifacts(_indexed_reports(index_file))
+    versions = {"junit-history-index": index.fingerprint()}
+    if artifacts.found:
+        versions["junit-history-reports"] = artifacts.fingerprint()
+    outcomes: dict[tuple[str, str, str | None], list[str]] = {}
+    incomplete: list[str] = []
+    root = os.getcwd()
+    for artifact in artifacts.found:
+        cases, suite_findings = parse_report(artifact, root)
+        if suite_findings:
+            incomplete.append(artifact.path)
+            continue
+        observed: dict[tuple[str, str, str | None], str | None] = {}
+        for case in cases:
+            if not case.name or not case.classname:
+                continue
+            identity = (case.classname, case.name, case.file)
+            verdict = case.verdict()
+            observed[identity] = (
+                verdict if identity not in observed and verdict in {"passed", "failed"} else None
+            )
+        for identity, outcome in observed.items():
+            if outcome is not None:
+                outcomes.setdefault(identity, []).append(outcome)
+    comparable = 0
+    findings: list[dict[str, Any]] = []
+    for (classname, name, file), statuses in outcomes.items():
+        if len(statuses) < 2:
+            continue
+        comparable += 1
+        if set(statuses) == {"passed", "failed"}:
+            identity = f"{classname}::{name}"
+            findings.append(
+                _bundle.finding(
+                    "test.history.flaky",
+                    "medium",
+                    file or index_file.path,
+                    f"test passed and failed in the indexed CI history: {identity}",
+                    symbol=identity,
+                )
+            )
+    analyzed = 0
+    if artifacts.missing:
+        detail = _bundle.unreadable(artifacts.missing, "JUnit history")
+    elif incomplete:
+        unavailable = ", ".join(incomplete)
+        detail = f"contradictory suite counts in JUnit history: {unavailable}"
+    elif not comparable:
+        detail = "no test has decisive outcomes in at least two indexed runs"
+    else:
+        analyzed = comparable
+        detail = f"{comparable} test case(s) compared across {len(artifacts.found)} indexed runs"
+    return Result(
+        findings=findings, analyzed=analyzed, unit="test cases", detail=detail, versions=versions
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(_bundle.main(run))
