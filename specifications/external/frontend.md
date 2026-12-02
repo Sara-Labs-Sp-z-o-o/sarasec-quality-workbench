@@ -125,7 +125,7 @@ Press `S` on Targets to see the effective settings and their source. The Setting
 
 ## 5. Profile selection and execution safety
 
-Press `C` in Plan to preview Local, Pull request, Scheduled, or Manual. Local includes saved local revisions and offers run setup. The other contexts use the repository manifest and are available as previews.
+Press `C` in Plan to preview Local, Pull request, Scheduled, or Manual. Local includes saved local revisions and offers run setup. The other contexts use the repository manifest and are available as previews. If a local revision prevents the Local plan from opening, Plan can show the repository preview with recovery details.
 
 **Fast:** quick changed-file lint, types, secrets and configured low-cost checks.  
 **Standard:** PR-quality determinism, tests, coverage, SAST and dependencies.  

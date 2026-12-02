@@ -170,7 +170,7 @@ class PlanScreen(Screen[None]):
     ]
     CSS = """
     #plan-content { height: 1fr; padding: 0 1; }
-    #plan-text { height: auto; }
+    #plan-text, #plan-context-error { height: auto; }
     #plan-context-status { height: auto; max-height: 3; padding: 0 1; }
     """
 
@@ -182,7 +182,7 @@ class PlanScreen(Screen[None]):
         launch: Callable[[], None] | None = None,
         build_context: Callable[[Context], tuple[Plan, Manifest, Collection[str]]] | None = None,
         *,
-        notice: str = "",
+        notice: tuple[str, str] | None = None,
     ) -> None:
         super().__init__()
         self.plan = plan
@@ -196,10 +196,16 @@ class PlanScreen(Screen[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        status = Static(Text(self.notice, style="yellow"), id="plan-context-status", markup=False)
-        status.display = bool(self.notice)
+        status_message, detail = self.notice or ("", "")
+        status = Static(
+            Text(status_message, style="yellow"), id="plan-context-status", markup=False
+        )
+        status.display = bool(status_message)
         yield status
         with VerticalScroll(id="plan-content"):
+            error = Static(Text(detail, style="yellow"), id="plan-context-error", markup=False)
+            error.display = bool(detail)
+            yield error
             yield Static(self.preview, id="plan-text", markup=False)
         yield ShortcutFooter(include_app_navigation=False, include_palette=True)
 
@@ -238,6 +244,9 @@ class PlanScreen(Screen[None]):
     async def _change_context(self, context: Context) -> None:
         assert self.build_context is not None
         status = self.query_one("#plan-context-status", Static)
+        error = self.query_one("#plan-context-error", Static)
+        content = self.query_one("#plan-content", VerticalScroll)
+        error.display = False
         status.display = True
         status.update(f"Preparing {context.value} preview…")
         try:
@@ -245,12 +254,14 @@ class PlanScreen(Screen[None]):
                 self.build_context, context
             )
         except PlanError as exc:
-            status.update(Text(f"Cannot preview {context.value}: {_safe(exc)}", style="red"))
+            status.update(Text(f"Cannot preview {context.value}.", style="red"))
+            error.update(Text(_safe(exc), style="red", overflow="fold"))
+            error.display = True
         else:
             status.display = False
             self._refresh_preview(self.size.width)
-            self.query_one("#plan-content", VerticalScroll).scroll_home(animate=False)
         finally:
+            content.scroll_home(animate=False)
             self.loading_context = False
             self.refresh_bindings()
 

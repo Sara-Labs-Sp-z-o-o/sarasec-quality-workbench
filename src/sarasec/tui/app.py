@@ -289,7 +289,17 @@ class WorkbenchApp(App[None]):
                 markup=False,
             )
             yield Button("Run selected target", id="run-target", disabled=True)
-        yield ShortcutFooter()
+        yield ShortcutFooter(
+            compact_actions={
+                "plan",
+                "run",
+                "overview",
+                "settings",
+                "help",
+                "quit",
+                "command_palette",
+            }
+        )
 
     async def on_mount(self) -> None:
         await self._refresh_targets()
@@ -599,7 +609,9 @@ class WorkbenchApp(App[None]):
 
         def build_context(context: Context) -> tuple[Plan, Manifest, tuple[str, ...]]:
             if context is Context.LOCAL and state.recovery_reason:
-                raise PlanError(f"{state.recovery_reason} Open Modules to restore a revision.")
+                raise PlanError(
+                    f"Open Modules to restore a local revision. {state.recovery_reason}"
+                )
             loaded = state.effective if context is Context.LOCAL else state.base
             preview = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
             available = tuple(
@@ -624,7 +636,7 @@ class WorkbenchApp(App[None]):
                     manifest,
                     available,
                     build_context=build_context,
-                    notice=f"Local plan unavailable: {safe_text(str(exc))}",
+                    notice=("Local plan unavailable.", safe_text(str(exc))),
                 )
             )
             return

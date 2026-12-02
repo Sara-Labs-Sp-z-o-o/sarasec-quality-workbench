@@ -818,12 +818,12 @@ async def test_target_registration_survives_a_failed_list_refresh(
         field.value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
         button = screen.query_one("#register-target", Button)
         async with asyncio.timeout(5):
-            while screen.focused is not field:
+            while not field.has_focus:
                 await pilot.pause(0.02)
         broken = True
         await pilot.press("enter")
         async with asyncio.timeout(5):
-            while screen.focused is not button:
+            while not button.has_focus:
                 await pilot.pause(0.02)
         await pilot.press("enter")
         status = app.query_one("#status", Static)
@@ -972,8 +972,23 @@ async def test_settings_inspects_effective_config_and_reaches_existing_editors(
     store, path = register_demo(tmp_path)
     original = path.read_bytes()
     app = WorkbenchApp(RegistryTargetSource(store))
-    async with app.run_test(size=(80, 12)) as pilot:
-        await pilot.press("down", "enter", "s")
+    async with app.run_test(size=(36, 12)) as pilot:
+        await pilot.press("down", "enter")
+        target_footer = app.screen.query_one(ShortcutFooter)
+        async with asyncio.timeout(5):
+            while True:
+                keys = target_footer.query(ShortcutKey)
+                navigation = {
+                    key.active.binding.action: key
+                    for key in keys
+                    if key.active.binding.action in {"overview", "settings"}
+                }
+                if len(navigation) == 2 and all(key.region.area for key in navigation.values()):
+                    break
+                await pilot.pause(0.02)
+        for key in navigation.values():
+            assert target_footer.region.contains_region(key.region)
+        await pilot.press("s")
         async with asyncio.timeout(5):
             while True:
                 settings = app.screen
@@ -988,6 +1003,7 @@ async def test_settings_inspects_effective_config_and_reaches_existing_editors(
         assert "Repository manifest" in text and "Local store" in text
         assert "NETWORK CONFIGURATION" in text and "denied" in text
         assert "CI artifact ingestion" in text and "PostHog signals" in text
+        await pilot.resize_terminal(80, 12)
         await pilot.resize_terminal(36, 12)
         await pilot.press("end")
         viewport = settings.query_one(VerticalScroll)
@@ -1003,13 +1019,13 @@ async def test_settings_inspects_effective_config_and_reaches_existing_editors(
         assert isinstance(app.screen, ModulesScreen)
         await pilot.press("escape")
         async with asyncio.timeout(5):
-            while app.screen is not settings:
+            while not settings.is_active:
                 await pilot.pause(0.02)
         assert settings.focused is viewport
         await app.workers.wait_for_complete()
         await pilot.press("p")
-        assert isinstance(app.screen, PlanScreen)
+        assert isinstance(app.screen_stack[-1], PlanScreen)
         await pilot.press("escape")
-        assert app.screen is settings
+        assert settings.is_active
     assert path.read_bytes() == original
     assert not store.list_runs(target_id="demo-app")

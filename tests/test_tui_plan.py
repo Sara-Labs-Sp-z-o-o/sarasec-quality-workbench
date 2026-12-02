@@ -157,6 +157,9 @@ async def test_context_preview_uses_repository_configuration_and_cannot_launch(
         assert isinstance(screen, PlanScreen)
         assert screen.manifest.checks["security"]["secrets"].mode == "off"
 
+        def showing(context: Context) -> bool:
+            return screen.plan.context is context and not screen.loading_context
+
         await pilot.press("c")
         async with asyncio.timeout(5):
             while not (
@@ -165,7 +168,7 @@ async def test_context_preview_uses_repository_configuration_and_cannot_launch(
                 await pilot.pause(0.02)
         await pilot.press("down", "enter")
         async with asyncio.timeout(5):
-            while screen.plan.context is not Context.PULL_REQUEST or screen.loading_context:
+            while not showing(Context.PULL_REQUEST):
                 await pilot.pause(0.02)
 
         assert screen.manifest == state.base.manifest
@@ -183,7 +186,7 @@ async def test_context_preview_uses_repository_configuration_and_cannot_launch(
                 await pilot.pause(0.02)
         await pilot.press("up", "enter")
         async with asyncio.timeout(5):
-            while screen.plan.context is not Context.LOCAL or screen.loading_context:
+            while not showing(Context.LOCAL):
                 await pilot.pause(0.02)
         assert screen.manifest.checks["security"]["secrets"].mode == "off"
         assert screen.check_action("launch", ())
@@ -208,6 +211,9 @@ async def test_repository_preview_survives_an_unusable_local_revision(tmp_path: 
         assert "r" not in screen.active_bindings
         status = screen.query_one("#plan-context-status", Static)
         assert "Local plan unavailable" in str(status.content)
+        detail = screen.query_one("#plan-context-error", Static)
+        assert detail.display
+        assert "Open Modules to restore a local revision" in str(detail.content)
 
         footer = screen.query_one(ShortcutFooter)
         async with asyncio.timeout(5):
@@ -225,9 +231,10 @@ async def test_repository_preview_survives_an_unusable_local_revision(tmp_path: 
         async with asyncio.timeout(5):
             while not status.region.area or "Cannot preview local" not in str(status.content):
                 await pilot.pause(0.02)
-        assert status.display
+        assert status.display and detail.display
+        assert "Open Modules to restore a local revision" in str(detail.content)
         assert screen.plan.context is Context.PULL_REQUEST
         await pilot.press("r")
-        assert app.screen is screen
+        assert screen.is_active
     assert path.read_bytes() == original
     assert not store.list_runs(target_id="demo-app")
