@@ -264,18 +264,27 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
         assert json.loads(preview.content.code) == summarize(run).model_dump(mode="json")
         field = app.screen.query_one("#coordinator-origin", Input)
         status = app.screen.query_one("#coordinator-destination", Static)
+        await until(pilot, lambda: field.has_focus, "coordinator origin focus")
         field.insert_text_at_cursor("https://coordinator.example\x1b[31m")
         assert not field.value
         field.value = "https://secret@coordinator.example"
         await pilot.press("enter")
-        assert "credentials" in str(status.content)
+        await until(pilot, lambda: "credentials" in str(status.content), "credential validation")
         assert "secret" not in str(status.content)
         field.value = " https://coordinator.example "
+        await until(pilot, lambda: not str(status.content), "previous validation to clear")
         await pilot.press("enter")
-        assert "Enter an HTTPS origin" in str(status.content)
+        await until(
+            pilot, lambda: "Enter an HTTPS origin" in str(status.content), "whitespace validation"
+        )
         field.value = "https://coordinator.example"
+        await until(pilot, lambda: not str(status.content), "invalid origin to clear")
         await pilot.press("enter")
-        assert "https://coordinator.example:443" in str(status.content)
+        await until(
+            pilot,
+            lambda: "https://coordinator.example:443" in str(status.content),
+            "normalized coordinator destination",
+        )
         await pilot.press("escape")
         assert isinstance(app.screen, ResultsScreen)
 
