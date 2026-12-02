@@ -236,15 +236,16 @@ class PluginCheckAdapter:
             "SARASEC_CHECK_ID": check.id,
             "SARASEC_CHECK_CONFIG": self.config_json,
         }
+        expected_head = None
         if self.registered.check_id == "org.sarasec.quality/test_history" and (
             ctx.head_sha is not None or ctx.entry.mode == Mode.GATE.value
         ):
-            head = (ctx.head_sha or "").lower()
-            if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", head):
+            expected_head = ctx.head_sha or ""
+            if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", expected_head):
                 return AdapterResult(
-                    incomplete_reason="JUnit history requires a full head commit ID"
+                    incomplete_reason="JUnit history requires a full lowercase head commit ID"
                 )
-            env["SARASEC_RUN_HEAD_SHA"] = head
+            env["SARASEC_RUN_HEAD_SHA"] = expected_head
         if self.grant is not None:
             env[GRANT_VARIABLE] = self.grant.to_json()
         spec = CommandSpec(
@@ -284,6 +285,12 @@ class PluginCheckAdapter:
         if isinstance(parsed, str):
             return _failure(parsed)
         reasons = []
+        if (
+            expected_head is not None
+            and parsed.coverage.analyzed > 0
+            and parsed.scanner_versions.get("junit-history-revision") != expected_head
+        ):
+            reasons.append("JUnit history did not report the run head. Upgrade the quality bundle.")
         if len(parsed.findings) >= MAX_FINDINGS:
             reasons.append(
                 f"finding limit of {MAX_FINDINGS} reached; findings beyond it may be missing"

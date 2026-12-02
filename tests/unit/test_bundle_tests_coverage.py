@@ -12,10 +12,20 @@ import coverage_check
 import pytest
 import tests_check
 from _bundle import Artifact, CheckError
-from bundle_support import PLUGIN_ID, manifest, module_of, registry_with_bundle, run_key
+from bundle_support import (
+    PLUGIN_ID,
+    QUALITY_DIR,
+    manifest,
+    module_of,
+    registry_with_bundle,
+    run_key,
+)
 
 from sarasec.core.planner import Context, PlanError, build_plan
+from sarasec.core.store import Store
 from sarasec.findings.models import ModuleStatus, RunStatus
+from sarasec.plugins.package import copy_package, package_digest
+from sarasec.plugins.registry import load_registry, register_package
 
 JUNIT = """\
 <?xml version="1.0" encoding="utf-8"?>
@@ -348,9 +358,10 @@ def test_test_history_does_not_pass_without_comparable_evidence(
     [
         ("audit", None, ModuleStatus.PASSED, None),
         ("audit", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
-        ("gate", "A" * 40, ModuleStatus.PASSED, None),
-        ("gate", None, ModuleStatus.INCOMPLETE, "requires a full head commit ID"),
-        ("gate", "aaaa", ModuleStatus.INCOMPLETE, "requires a full head commit ID"),
+        ("gate", "a" * 40, ModuleStatus.PASSED, None),
+        ("gate", "A" * 40, ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", None, ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
+        ("gate", "aaaa", ModuleStatus.INCOMPLETE, "requires a full lowercase head"),
         ("gate", "b" * 40, ModuleStatus.INCOMPLETE, "differs from the run head"),
     ],
 )
@@ -379,6 +390,37 @@ def test_test_history_matches_the_scan_head_when_required(
     assert result.status is status
     if reason is not None:
         assert reason in (result.reason or "")
+
+
+def test_test_history_old_package_cannot_pass_a_head_gate(tmp_path: Path, repo: Path) -> None:
+    package = tmp_path / "old-quality"
+    copy_package(QUALITY_DIR, package)
+    script = package / "test_history_check.py"
+    old_script = (
+        script.read_text(encoding="utf-8")
+        .replace('head = os.environ.get("SARASEC_RUN_HEAD_SHA")', "head = None")
+        .replace(', "junit-history-revision": revision', "")
+    )
+    script.write_text(old_script, encoding="utf-8")
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    put(repo, second, junit(case("a")))
+    put(repo, "reports/history.json", _history_index(first, second))
+    result = module_of(
+        run_key(
+            tmp_path,
+            repo,
+            "org.sarasec.quality/test_history",
+            {"history_index": "reports/history.json"},
+            mode="gate",
+            head_sha="b" * 40,
+            registry=load_registry(store),
+        )
+    )
+    assert result.status is ModuleStatus.INCOMPLETE
+    assert "Upgrade the quality bundle" in (result.reason or "")
 
 
 def test_test_history_keeps_distinct_case_sensitive_paths(tmp_path: Path, repo: Path) -> None:

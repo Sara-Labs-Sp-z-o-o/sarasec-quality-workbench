@@ -66,7 +66,7 @@ def run(config: dict[str, Any]) -> Result:
         return Result(unit="test cases", detail=_bundle.unreadable(index.missing, "history index"))
     (index_file,) = index.found
     revision, report_paths = _indexed_reports(index_file)
-    versions = {"junit-history-index": index.fingerprint()}
+    versions = {"junit-history-index": index.fingerprint(), "junit-history-revision": revision}
     head = os.environ.get("SARASEC_RUN_HEAD_SHA")
     if head is not None and revision != head:
         return Result(
