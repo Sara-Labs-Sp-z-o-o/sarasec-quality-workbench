@@ -8,7 +8,8 @@ Rules, in order of precedence:
 * a pre-existing critical gate finding blocks while ``critical_legacy_policy`` is
   ``explicit_approval_required``, unless an active waiver records its approval
 * a gate-mode finding that could not be compared with a baseline makes the run incomplete
-* a module that errored, was incomplete or was not configured makes the run incomplete
+* a check that errored, was incomplete or was not configured makes the run incomplete
+* advisory modules affect completeness only in standalone advisory runs outside pull requests
 * audit-mode findings and findings that need review are reported and never block
 * a run in which nothing was verified is incomplete
 
@@ -28,6 +29,8 @@ from sarasec.baseline.load import unusable_reason
 from sarasec.config.loader import canonical_json, sha256_hex
 from sarasec.config.schema import Manifest, Waiver
 from sarasec.core.modules import Mode
+from sarasec.core.planner import Context
+from sarasec.core.runner import CHECKOUT_CHANGED, CHECKOUT_VERIFICATION_FAILED
 from sarasec.findings.models import (
     BaselineRelation,
     BaselineSummary,
@@ -203,11 +206,22 @@ def evaluate(
     review: list[FindingRef] = []
     incomplete: list[str] = []
 
+    checks = tuple(m for m in classified.modules if m.mode != Mode.ADVISORY.value)
+    check_modes = {Mode.AUDIT.value, Mode.GATE.value}
+    omitted = {ModuleStatus.DISABLED, ModuleStatus.NOT_APPLICABLE, ModuleStatus.SKIPPED}
+    pull_request = record.context == Context.PULL_REQUEST.value
+    use_checks = pull_request or any(
+        m.mode in check_modes and m.status not in omitted for m in checks
+    )
+    required_results = checks if use_checks else classified.modules
     for module in classified.modules:
-        if module.status in _INCOMPLETE:
-            incomplete.append(
-                f"{module.key}: {module.status.value} ({module.reason or 'no reason'})"
-            )
+        reason = module.reason or "no reason"
+        checkout_failure = module.status is ModuleStatus.ERROR and reason.startswith(
+            (CHECKOUT_CHANGED, CHECKOUT_VERIFICATION_FAILED)
+        )
+        included = not use_checks or module.mode != Mode.ADVISORY.value
+        if module.status in _INCOMPLETE and (included or checkout_failure):
+            incomplete.append(f"{module.key}: {module.status.value} ({reason})")
         if module.mode != Mode.GATE.value or module.status is not ModuleStatus.FINDINGS:
             continue
         b, w, r, why = _evaluate_gate(
@@ -225,11 +239,17 @@ def evaluate(
         review += r
         incomplete += why
 
-    statuses = {m.status for m in classified.modules}
-    if not statuses & {ModuleStatus.PASSED, ModuleStatus.FINDINGS}:
-        incomplete.append("no module produced a verified result")
+    evidence = (m for m in required_results if not pull_request or m.mode in check_modes)
+    if not any(m.status in {ModuleStatus.PASSED, ModuleStatus.FINDINGS} for m in evidence):
+        incomplete.append(
+            "no audit or gate check produced a verified result"
+            if pull_request
+            else "no module produced a verified result"
+        )
 
-    if ModuleStatus.CANCELLED in statuses or record.status is RunStatus.CANCELLED:
+    if record.status is RunStatus.CANCELLED or any(
+        m.status is ModuleStatus.CANCELLED for m in classified.modules
+    ):
         status = RunStatus.CANCELLED
     elif blocking:
         status = RunStatus.POLICY_FAILED
