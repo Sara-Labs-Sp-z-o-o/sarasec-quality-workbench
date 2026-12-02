@@ -814,10 +814,18 @@ async def test_target_registration_survives_a_failed_list_refresh(
         await pilot.press("a")
         screen = app.screen
         assert isinstance(screen, TargetRegistrationScreen)
-        screen.query_one(Input).value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        field = screen.query_one(Input)
+        field.value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        button = screen.query_one("#register-target", Button)
+        async with asyncio.timeout(5):
+            while screen.focused is not field:
+                await pilot.pause(0.02)
         broken = True
-        await pilot.press("enter", "enter")
-        await app.workers.wait_for_complete()
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while screen.focused is not button:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
         status = app.query_one("#status", Static)
         async with asyncio.timeout(5):
             while "Press F5 to retry" not in str(status.content):
@@ -983,9 +991,14 @@ async def test_settings_inspects_effective_config_and_reaches_existing_editors(
         await pilot.resize_terminal(36, 12)
         await pilot.press("end")
         viewport = settings.query_one(VerticalScroll)
+        footer = settings.query_one(ShortcutFooter)
         async with asyncio.timeout(5):
-            while viewport.scroll_y <= 0:
+            while viewport.scroll_y <= 0 or footer.region.width != 36:
                 await pilot.pause(0.02)
+            while len(footer.query(ShortcutKey)) < 6:
+                await pilot.pause(0.02)
+        for key in footer.query(ShortcutKey):
+            assert key.region.area and footer.region.contains_region(key.region)
         await pilot.press("m")
         assert isinstance(app.screen, ModulesScreen)
         await pilot.press("escape")

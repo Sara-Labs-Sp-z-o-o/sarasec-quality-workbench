@@ -14,7 +14,7 @@ from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Header, Label, ListItem, ListView, Select, Static
 
-from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
+from sarasec.config.loader import ConfigError, load_manifest
 from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.module_config import ModuleConfiguration, ModuleConfigurationState
@@ -115,6 +115,7 @@ class HelpScreen(ModalScreen[None]):
                 "Settings and Plan",
                 (
                     ("M / P", "Open Modules / Plan from Settings"),
+                    ("F5", "Refresh effective settings when Settings is open"),
                     ("C", "Choose preview context from Plan"),
                     ("R", "Open run setup from a Local plan"),
                 ),
@@ -559,7 +560,7 @@ class WorkbenchApp(App[None]):
             self._show_selection_error("Select a valid target first.")
             return None
         try:
-            return self._load_configuration(target, history=destination == "modules")
+            return self._load_configuration(target, history=destination in {"modules", "plan"})
         except (ConfigError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
             verb = (
                 "prepare" if isinstance(exc, RegistryError) and destination != "modules" else "open"
@@ -587,25 +588,56 @@ class WorkbenchApp(App[None]):
         return state, registry, plan
 
     def action_plan(self) -> None:
-        selected = self._selected_plan("plan")
+        selected = self._selected_configuration("plan")
         if selected is None:
             return
-        state, registry, plan = selected
-        loaded = state.effective
-        adapters = tuple(merged_adapters(default_adapters(), plan, loaded.manifest, registry))
-
-        def launch() -> None:
-            self.push_screen(RunScreen(plan, loaded.manifest, registry, self.store))
+        state, registry, _ = selected
+        profile = self.screen_stack[0].query_one("#profile", Select).value
+        if not isinstance(profile, str):
+            self._show_selection_error("Select a profile first.")
+            return
 
         def build_context(context: Context) -> tuple[Plan, Manifest, tuple[str, ...]]:
-            if context is Context.LOCAL:
-                return plan, loaded.manifest, adapters
-            base = state.base
-            preview = build_plan(base.manifest, base.digest, plan.profile, context, registry)
-            available = tuple(merged_adapters(default_adapters(), preview, base.manifest, registry))
-            return preview, base.manifest, available
+            if context is Context.LOCAL and state.recovery_reason:
+                raise PlanError(f"{state.recovery_reason} Open Modules to restore a revision.")
+            loaded = state.effective if context is Context.LOCAL else state.base
+            preview = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
+            available = tuple(
+                merged_adapters(default_adapters(), preview, loaded.manifest, registry)
+            )
+            return preview, loaded.manifest, available
 
-        self.push_screen(PlanScreen(plan, loaded.manifest, adapters, launch, build_context))
+        try:
+            local, manifest, available = build_context(Context.LOCAL)
+        except PlanError as exc:
+            try:
+                preview, manifest, available = build_context(Context.PULL_REQUEST)
+            except PlanError as repository_error:
+                self._show_selection_error(
+                    f"Cannot prepare plan. Local: {safe_text(str(exc))}. "
+                    f"Pull request: {safe_text(str(repository_error))}"
+                )
+                return
+            self.push_screen(
+                PlanScreen(
+                    preview,
+                    manifest,
+                    available,
+                    build_context=build_context,
+                    notice=f"Local plan unavailable: {safe_text(str(exc))}",
+                )
+            )
+            return
+
+        def launch() -> None:
+            self.push_screen(RunScreen(local, manifest, registry, self.store))
+
+        def select_context(context: Context) -> tuple[Plan, Manifest, tuple[str, ...]]:
+            if context is Context.LOCAL:
+                return local, manifest, available
+            return build_context(context)
+
+        self.push_screen(PlanScreen(local, manifest, available, launch, select_context))
 
     def action_run(self) -> None:
         selected = self._selected_plan("run")

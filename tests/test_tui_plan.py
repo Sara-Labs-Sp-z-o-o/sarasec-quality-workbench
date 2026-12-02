@@ -16,6 +16,7 @@ from sarasec.core.module_config import ModuleConfiguration
 from sarasec.core.planner import Context, PlanStatus, build_plan
 from sarasec.core.store import Store
 from sarasec.tui.app import WorkbenchApp
+from sarasec.tui.footer import ShortcutFooter, ShortcutKey
 from sarasec.tui.models import RegistryTargetSource
 from sarasec.tui.plan import PlanContextScreen, PlanScreen, render_plan
 
@@ -186,5 +187,47 @@ async def test_context_preview_uses_repository_configuration_and_cannot_launch(
                 await pilot.pause(0.02)
         assert screen.manifest.checks["security"]["secrets"].mode == "off"
         assert screen.check_action("launch", ())
+    assert path.read_bytes() == original
+    assert not store.list_runs(target_id="demo-app")
+
+
+async def test_repository_preview_survives_an_unusable_local_revision(tmp_path: Path) -> None:
+    store, path = registered_target(tmp_path)
+    registered = store.get_target("demo-app")
+    assert registered is not None
+    original = path.read_bytes()
+    store.append_module_revision(registered, load_manifest(path).digest, None, '{"target": {}}')
+    app = WorkbenchApp(RegistryTargetSource(store))
+
+    async with app.run_test(size=(36, 12)) as pilot:
+        await pilot.press("down", "enter", "p")
+        screen = app.screen
+        assert isinstance(screen, PlanScreen)
+        assert screen.plan.context is Context.PULL_REQUEST
+        assert not screen.check_action("launch", ())
+        assert "r" not in screen.active_bindings
+        status = screen.query_one("#plan-context-status", Static)
+        assert "Local plan unavailable" in str(status.content)
+
+        footer = screen.query_one(ShortcutFooter)
+        async with asyncio.timeout(5):
+            while len(footer.query(ShortcutKey)) < 5:
+                await pilot.pause(0.02)
+        for key in footer.query(ShortcutKey):
+            assert key.region.area and footer.region.contains_region(key.region)
+        await pilot.press("end", "c")
+        async with asyncio.timeout(5):
+            while not (
+                isinstance(app.screen, PlanContextScreen) and isinstance(app.focused, OptionList)
+            ):
+                await pilot.pause(0.02)
+        await pilot.press("up", "enter")
+        async with asyncio.timeout(5):
+            while not status.region.area or "Cannot preview local" not in str(status.content):
+                await pilot.pause(0.02)
+        assert status.display
+        assert screen.plan.context is Context.PULL_REQUEST
+        await pilot.press("r")
+        assert app.screen is screen
     assert path.read_bytes() == original
     assert not store.list_runs(target_id="demo-app")

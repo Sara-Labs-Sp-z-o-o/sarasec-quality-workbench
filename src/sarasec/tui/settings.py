@@ -120,7 +120,7 @@ class TargetSettingsScreen(Screen[None]):
         Binding("escape", "back", "Back"),
         Binding("m", "edit_modules", "Modules"),
         Binding("p", "preview_plan", "Plan"),
-        Binding("f5", "reload_settings", "Refresh"),
+        Binding("f5", "reload_settings", show=False),
     ]
     CSS = """
     #target-settings { height: 1fr; padding: 0 1; }
