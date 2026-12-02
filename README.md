@@ -109,6 +109,8 @@ Registering the bundle does not enable checks by itself. See the [bundle guide](
 
 ## Screenshots
 
+Follow the [portfolio demo guide](docs/PORTFOLIO_DEMO.md) for a browser walkthrough of the same synthetic project, including run comparison and report export.
+
 The screenshots show the synthetic demo target and a seeded example run.
 
 The **Modules** table above shows checks, modes and where their settings come from.

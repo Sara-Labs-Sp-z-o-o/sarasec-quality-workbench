@@ -28,6 +28,7 @@ from sarasec.findings.models import (
 )
 from sarasec.policy.engine import evaluate
 from sarasec.tui.app import WorkbenchApp
+from sarasec.tui.export import ExportScreen, ReportPreviewScreen
 from sarasec.tui.findings import (
     ComparisonChangesScreen,
     ComparisonScreen,
@@ -134,6 +135,16 @@ async def capture_screenshots(
         if not isinstance(app.screen_stack[-1], FindingScreen):
             raise RuntimeError("Could not open a finding")
         capture("05-finding-detail.png")
+        if review_set:
+            await pilot.press("e")
+            if not isinstance(app.screen_stack[-1], ExportScreen):
+                raise RuntimeError("Could not open the report export")
+            await pilot.click("#export-preview")
+            async with asyncio.timeout(10):
+                while not isinstance(app.screen_stack[-1], ReportPreviewScreen):
+                    await pilot.pause(0.02)
+            await pilot.pause()
+            capture("06-export-preview.png")
 
 
 def main() -> None:

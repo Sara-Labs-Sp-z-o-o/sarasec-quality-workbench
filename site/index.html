@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A guided demo of SaraSec Quality Workbench, from planning checks to reviewing and exporting findings.">
+  <meta name="color-scheme" content="dark">
+  <title>SaraSec Quality Workbench · Demo</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="demo.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#walkthrough">Skip to the walkthrough</a>
+  <header class="masthead wrap">
+    <a class="wordmark" href="#top">SaraSec<span> / </span>Quality Workbench</a>
+    <a class="repo" href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">Source on GitHub</a>
+  </header>
+  <main id="top">
+    <section class="hero wrap" aria-labelledby="title">
+      <div>
+        <p class="product">Sara Labs</p>
+        <h1 id="title">Verify fast-moving,<br>AI-assisted code.</h1>
+        <p class="lead">SaraSec brings repeatable quality and security checks into local development and CI. See what the plan covers, compare results with a baseline, and inspect what needs human review.</p>
+        <div class="hero-links">
+          <a class="primary" href="#walkthrough">Explore the walkthrough</a>
+          <a href="#run-it">Try it locally</a>
+        </div>
+      </div>
+      <figure class="hero-capture">
+        <a href="captures/03-run.png" aria-label="Open the full-size plan preview capture">
+          <img src="captures/03-run.png" alt="SaraSec's real terminal plan preview with check modes, planner decisions and adapter availability">
+        </a>
+        <figcaption>Plan preview in the SaraSec terminal interface</figcaption>
+      </figure>
+    </section>
+    <section class="walkthrough" id="walkthrough" aria-labelledby="walkthrough-title">
+      <div class="wrap">
+        <h2 id="walkthrough-title">From a plan to a reviewable report</h2>
+        <p class="intro">Follow a synthetic project through the terminal interface. Each image is captured from SaraSec and opens at full size.</p>
+        <nav class="step-nav" aria-label="Walkthrough steps">
+          <a href="#plan">Plan checks</a>
+          <a href="#comparison">Compare runs</a>
+          <a href="#finding">Inspect a finding</a>
+          <a href="#export">Preview an export</a>
+        </nav>
+        <article class="step" id="plan" aria-labelledby="plan-title">
+          <div class="step-copy">
+            <h3 id="plan-title">See what will be checked</h3>
+            <p>Open the plan to see which checks the profile selects and which adapters are available. Configuration shows where each mode comes from and the thresholds used by gate checks.</p>
+            <p class="keys"><kbd>P</kbd> Plan <span>then</span> <kbd>D</kbd> Configuration</p>
+          </div>
+          <figure>
+            <a href="captures/10-plan-configuration.png" aria-label="Open the full-size Plan Configuration capture"><img src="captures/10-plan-configuration.png" alt="Plan Configuration lists checks with a mode, planner decision and settings such as the gate threshold"></a>
+          </figure>
+        </article>
+        <article class="step" id="comparison" aria-labelledby="comparison-title">
+          <div class="step-copy">
+            <h3 id="comparison-title">Compare with a reference run</h3>
+            <p>Set an earlier run as the reference, then compare it with a later run. Compare recorded verdicts and coverage side by side, and check which scanner versions or configuration values changed.</p>
+            <p class="keys"><kbd>H</kbd> History <span>then</span> <kbd>B</kbd> Set reference <span>and</span> <kbd>C</kbd> Compare</p>
+          </div>
+          <figure>
+            <a href="captures/13-compare.png" aria-label="Open the full-size run comparison capture"><img src="captures/13-compare.png" alt="Two stored synthetic runs compared side by side, including their recorded results and findings counts" loading="lazy"></a>
+          </figure>
+        </article>
+        <article class="step" id="finding" aria-labelledby="finding-title">
+          <div class="step-copy">
+            <h3 id="finding-title">Inspect the evidence</h3>
+            <p>Open a finding to see the file and line, why the check flagged it, and suggested remediation. The example flags an authorization check for human review.</p>
+            <p class="keys"><kbd>Enter</kbd> Open the selected finding</p>
+          </div>
+          <figure>
+            <a href="captures/05-finding-detail.png" aria-label="Open the full-size Finding Detail capture"><img src="captures/05-finding-detail.png" alt="A synthetic authorization finding with a file location, example evidence and remediation guidance" loading="lazy"></a>
+          </figure>
+        </article>
+        <article class="step" id="export" aria-labelledby="export-title">
+          <div class="step-copy">
+            <h3 id="export-title">Preview the stored report</h3>
+            <p>Export the full run from Results or Finding Detail. Preview the Markdown report before saving, or select a format such as JSON or SARIF for downstream tooling.</p>
+            <p class="keys"><kbd>E</kbd> Export run <span>then</span> choose Preview</p>
+          </div>
+          <figure>
+            <a href="captures/06-export-preview.png" aria-label="Open the full-size report preview capture"><img src="captures/06-export-preview.png" alt="Rendered Markdown export preview for the synthetic report, showing its recorded policy verdict and finding details" loading="lazy"></a>
+          </figure>
+        </article>
+      </div>
+    </section>
+    <section class="local wrap" id="run-it" aria-labelledby="run-title">
+      <div>
+        <h2 id="run-title">Try the same demo locally</h2>
+        <p>From the repository checkout, with Python 3.12+ and uv installed, run the demo to seed two synthetic reports in a temporary store. The demo runs without invoking scanners.</p>
+      </div>
+      <div class="command">
+        <button type="button" class="copy" hidden>Copy commands</button>
+        <pre><code>uv sync --locked
+uv run --locked python examples/demo_tui_findings.py --compare</code></pre>
+        <p class="copy-status" role="status"></p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <span>SaraSec Quality Workbench · Sara Labs</span>
+    <a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/LICENSE">MIT License</a>
+  </footer>
+</body>
+</html>

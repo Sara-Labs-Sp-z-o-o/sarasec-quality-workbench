@@ -1,0 +1,73 @@
+name: Portfolio demo
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - "site/**"
+      - "examples/demo_tui_findings.py"
+      - ".github/workflows/portfolio-pages.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portfolio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          python-version: "3.12"
+      - name: Install PNG rasterizer
+        run: sudo apt-get update && sudo apt-get install -y librsvg2-bin
+      - run: uv sync --locked
+      - name: Build site with real synthetic-demo captures
+        run: |
+          site_dir="$RUNNER_TEMP/sarasec-portfolio"
+          captures_dir="$RUNNER_TEMP/sarasec-portfolio-captures"
+          mkdir -p "$site_dir/captures"
+          cp -R site/. "$site_dir/"
+          env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
+            --review-set --screenshots "$captures_dir"
+          for image in 03-run 10-plan-configuration 13-compare 05-finding-detail 06-export-preview; do
+            install -m 644 "$captures_dir/$image.png" "$site_dir/captures/$image.png"
+          done
+          node --check "$site_dir/demo.js"
+      - name: Upload downloadable site
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sarasec-portfolio
+          path: ${{ runner.temp }}/sarasec-portfolio
+          if-no-files-found: error
+      - name: Package for GitHub Pages
+        if: github.ref == 'refs/heads/main' && !github.event.repository.private
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: ${{ runner.temp }}/sarasec-portfolio
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
