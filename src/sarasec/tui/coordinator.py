@@ -25,6 +25,7 @@ class CoordinatorPreviewScreen(Screen[None]):
     BINDINGS = [
         Binding("escape", "back", "Back"),
         Binding("down", "focus_report", show=False, priority=True),
+        Binding("up", "focus_origin", show=False, priority=True),
         Binding("v", "toggle_view", "JSON / summary"),
     ]
     CSS = """
@@ -50,7 +51,7 @@ class CoordinatorPreviewScreen(Screen[None]):
                 restrict=r"[ -~]*",
                 id="coordinator-origin",
             )
-            yield Static("Enter validates the origin · Down focuses the preview", markup=False)
+            yield Static("Enter validates the origin · Tab moves between fields", markup=False)
             yield Static(id="coordinator-destination", markup=False)
             yield Static("Checking the stored run…", id="coordinator-summary", markup=False)
         yield ShortcutFooter(include_app_navigation=False, include_palette=True)
@@ -70,14 +71,19 @@ class CoordinatorPreviewScreen(Screen[None]):
             self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action in {"focus_report", "toggle_view"}:
+        if action in {"focus_origin", "focus_report", "toggle_view"}:
             field = next(iter(self.query("#coordinator-origin").results(Input)), None)
             if field is None:
                 return False
             if action == "focus_report":
                 return field.has_focus
+            if action == "focus_origin":
+                return isinstance(self.focused, VerticalScroll) and self.focused.scroll_y == 0
             return self.summary is not None and not field.has_focus
         return True
+
+    def action_focus_origin(self) -> None:
+        self.query_one("#coordinator-origin", Input).focus()
 
     def action_focus_report(self) -> None:
         self.query_one("#coordinator-content", VerticalScroll).focus()
@@ -109,6 +115,7 @@ class CoordinatorPreviewScreen(Screen[None]):
     def action_toggle_view(self) -> None:
         self.show_json = not self.show_json
         self._show_summary()
+        self.query_one("#coordinator-content", VerticalScroll).scroll_home(animate=False)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         self.query_one("#coordinator-destination", Static).update("")

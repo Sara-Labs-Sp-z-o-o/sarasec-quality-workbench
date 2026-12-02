@@ -497,7 +497,7 @@ class WorkbenchApp(App[None]):
                 TargetSettingsScreen,
             ),
         ):
-            return action in {"command_palette", "help", "quit"}
+            return action in {"command_palette", "focus_next", "focus_previous", "help", "quit"}
         if action == "overview":
             return self.selected_target is not None and not any(
                 isinstance(screen, TargetOverviewScreen) for screen in self.screen_stack

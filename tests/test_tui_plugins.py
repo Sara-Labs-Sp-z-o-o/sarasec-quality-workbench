@@ -669,6 +669,12 @@ async def test_advice_preview_uses_the_cli_request_without_sending(
             text = render_text(summary.content)
             assert "Provider" in text and "openai" in text
             assert "Approval configured" in text and "Cost ceiling" in text
+            assert "Confirmation" in text
+            await pilot.resize_terminal(36, 12)
+            narrow = render_text(summary.content, width=36)
+            assert "Details" in narrow and "Value" not in narrow
+            assert "Data scope" in narrow and "openai" in narrow
+            await pilot.resize_terminal(80, 10)
             assert ("Redacted patch" in text) is include_diff
             assert "private-value" not in text
             await pilot.press("v")
@@ -793,3 +799,35 @@ async def test_posthog_request_preview_from_plugin_draft(
         await pilot.press("escape")
         await wait_for(lambda: app.screen is editor)
         assert editor.settings == {}
+
+
+def test_advice_summary_distinguishes_approval_from_ci_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sarasec.tui.advice import _request_facts
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    rows = dict(
+        _request_facts(
+            {
+                "provider": "openai",
+                "model": "synthetic-model",
+                "origin": "https://api.openai.com",
+                "sends_source": False,
+                "selected_findings": 2,
+                "retain_advice": False,
+                "allow_cloud_review": True,
+                "preview_digest": "synthetic-digest",
+                "limits": {
+                    "max_input_tokens": 1024,
+                    "max_output_tokens": 512,
+                    "max_total_tokens": 1536,
+                    "timeout_s": 30,
+                    "max_cost_micro_usd": 1000,
+                },
+            }
+        )
+    )
+    assert rows["Approval configured"] == "Yes"
+    assert rows["Dispatch restriction"] == "Cloud requests are disabled in CI."
+    assert "confirmation digest" in str(rows["Confirmation"])

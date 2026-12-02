@@ -14,6 +14,7 @@ from textual.widgets import Button, Checkbox, Header, Label, Static
 from sarasec.advisory import ollama
 from sarasec.advisory.contract import AdviceError
 from sarasec.config.loader import LoadedManifest
+from sarasec.core.netgrant import ci_network_restriction, in_ci_job
 from sarasec.core.text import safe_text
 from sarasec.plugins.config import CheckConfigError
 from sarasec.plugins.descriptor import DescriptorError
@@ -27,7 +28,7 @@ def _request_facts(result: dict[str, Any]) -> tuple[tuple[str, object], ...]:
     limits = result["limits"]
     source = "Redacted patch and diagnostic metadata" if result["sends_source"] else "Metadata only"
     approval = result.get("allow_cloud_review", result.get("allow_local_review"))
-    facts = (
+    facts: tuple[tuple[str, object], ...] = (
         ("Provider", result["provider"]),
         ("Model", result["model"]),
         ("Destination", result["origin"]),
@@ -41,7 +42,14 @@ def _request_facts(result: dict[str, Any]) -> tuple[tuple[str, object], ...]:
         ("Retain advice", "Yes" if result["retain_advice"] else "No"),
     )
     if "max_cost_micro_usd" in limits:
-        return (*facts, ("Cost ceiling (µUSD)", limits["max_cost_micro_usd"]))
+        facts = (*facts, ("Cost ceiling (µUSD)", limits["max_cost_micro_usd"]))
+        restriction = "Cloud requests are disabled in CI." if in_ci_job() else None
+    else:
+        restriction = ci_network_restriction()
+    if restriction:
+        facts = (*facts, ("Dispatch restriction", restriction))
+    if "preview_digest" in result:
+        facts = (*facts, ("Confirmation", "Sending requires this preview's confirmation digest."))
     return facts
 
 

@@ -264,6 +264,8 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
         assert sensitive_path not in render_text(preview.content)
         field = app.screen.query_one("#coordinator-origin", Input)
         await until(pilot, lambda: field.has_focus, "coordinator origin focus")
+        await pilot.press("down", "up")
+        await until(pilot, lambda: field.has_focus, "focus returns from the top of the preview")
         await pilot.press("down", "v")
         await until(pilot, lambda: isinstance(preview.content, Syntax), "the JSON preview")
         assert isinstance(preview.content, Syntax)
@@ -292,9 +294,18 @@ async def test_coordinator_preview_shows_only_the_run_summary(tmp_path: Path) ->
             lambda: "https://coordinator.example:443" in str(status.content),
             "normalized coordinator destination",
         )
+        await pilot.resize_terminal(36, 12)
+        viewport = app.screen.query_one("#coordinator-content", VerticalScroll)
+        await pilot.press("end")
+        await until(pilot, lambda: viewport.scroll_y > 0, "scrolled JSON")
         await pilot.press("v")
         await until(
-            pilot, lambda: "Run metadata and counts only" in render_text(preview.content), "summary"
+            pilot,
+            lambda: (
+                viewport.scroll_y == 0
+                and "Run metadata and counts only" in render_text(preview.content)
+            ),
+            "summary at top",
         )
         await pilot.press("escape")
         assert isinstance(app.screen, ResultsScreen)

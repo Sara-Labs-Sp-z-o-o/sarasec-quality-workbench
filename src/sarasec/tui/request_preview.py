@@ -12,16 +12,35 @@ from textual.widgets import Header, Static
 from sarasec.core.text import safe_text
 from sarasec.findings.redaction import redact
 from sarasec.tui.footer import ShortcutFooter
-from sarasec.tui.tables import report_table
+from sarasec.tui.tables import ResponsiveTable, report_table
 
 
-def render_request_summary(facts: tuple[tuple[str, object], ...]) -> Table:
-    table = report_table()
-    table.add_column("Field", ratio=4, overflow="fold", style="bold")
-    table.add_column("Value", ratio=6, overflow="fold")
-    for label, value in facts:
-        table.add_row(Text(label), Text(safe_text(redact(str(value), 1000)), overflow="fold"))
-    return table
+def render_request_summary(facts: tuple[tuple[str, object], ...]) -> ResponsiveTable:
+    def build(compact: bool) -> Table:
+        table = report_table()
+        if compact:
+            table.add_column("Details", overflow="fold")
+        else:
+            table.add_column("Field", ratio=4, overflow="fold", style="bold")
+            table.add_column("Value", ratio=6, overflow="fold")
+        for label, value in facts:
+            display = safe_text(redact(str(value), 1000))
+            if compact:
+                item = Text(f"{label}\n", style="bold", overflow="fold")
+                item.append(display, style="not bold")
+                table.add_row(item)
+            else:
+                table.add_row(
+                    Text(label),
+                    Text(
+                        display,
+                        justify="right" if isinstance(value, int) else "left",
+                        overflow="fold",
+                    ),
+                )
+        return table
+
+    return ResponsiveTable(build)
 
 
 class RequestPreviewScreen(Screen[None]):
