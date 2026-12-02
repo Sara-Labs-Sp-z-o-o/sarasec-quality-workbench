@@ -1,14 +1,15 @@
 name: TUI visual review
 
 on:
-  push:
-    branches: [feat/tui-visual-review]
+  pull_request:
+    branches: [dev]
 
 permissions:
   contents: read
 
 jobs:
   visual:
+    if: github.head_ref == 'feat/tui-visual-review'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
