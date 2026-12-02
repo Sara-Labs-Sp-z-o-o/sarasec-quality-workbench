@@ -1234,24 +1234,46 @@ async def test_service_health_requires_a_destination_confirmation(
         await _until(pilot, lambda: screen.ready, "service health run setup")
         screen.query_one("#run-repo", Input).value = str(tmp_path)
         await pilot.press("ctrl+enter")
+        await _until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, HealthConfirmationScreen)
+                and bool(app.screen.query("#health-details"))
+            ),
+            "destination confirmation",
+        )
         confirmation = app.screen
         assert isinstance(confirmation, HealthConfirmationScreen)
         details = confirmation.query_one("#health-details", VerticalScroll)
+        await _until(
+            pilot,
+            lambda: confirmation.focused is details and details.max_scroll_y > 0,
+            "confirmation focus and layout",
+        )
         assert confirmation.focused is details and details.scroll_y == 0
         assert details.max_scroll_y > 0
         displayed = str(confirmation.query_one("#health-scope", Static).render())
         assert displayed.startswith(f"GET http://{host}:8080/health")
         assert "isolated_test" in displayed and "1 requests" in displayed
         await pilot.press("pagedown")
-        await pilot.pause(0.25)
-        assert details.scroll_y > 0
+        await _until(pilot, lambda: details.scroll_y > 0, "confirmation scrolling")
         assert not approved
         await pilot.press("escape")
-        assert app.screen_stack[-1] is screen and not approved
+        await _until(
+            pilot, lambda: not screen.preparing and app.screen is screen, "dismissed confirmation"
+        )
+        assert not approved
         await pilot.press("ctrl+enter")
-        assert isinstance(app.screen, HealthConfirmationScreen)
+        await _until(
+            pilot,
+            lambda: (
+                isinstance(app.screen, HealthConfirmationScreen)
+                and bool(app.screen.query("#confirm-health"))
+            ),
+            "reopened destination confirmation",
+        )
         await pilot.click("#confirm-health")
-        assert approved == [plan.digest]
+        await _until(pilot, lambda: approved == [plan.digest], "confirmed plan launch")
 
 
 async def test_run_screen_shows_runner_failure_without_claiming_success(
