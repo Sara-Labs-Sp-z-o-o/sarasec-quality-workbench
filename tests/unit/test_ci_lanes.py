@@ -21,6 +21,8 @@ LANES = runpy.run_path(str(REPO / ".github/scripts/ci_lanes.py"))
         (["src/sarasec/tui/app.py", "tests/test_tui_run.py", "docs/TUI_DESIGN.md"], "tui"),
         (["examples/demo_tui_findings.py"], "tui"),
         (["specifications/external/frontend.md"], "docs"),
+        (["specifications/external/backend.md"], "docs"),
+        (["specifications/external/backend.md", "src/sarasec/core/runner.py"], "full"),
         (["src/sarasec/tui/app.py", "src/sarasec/core/executor.py"], "full"),
         (["src/sarasec/bundle/security/_bundle.py"], "full"),
         (["tests/conftest.py", "README.md"], "full"),
@@ -147,17 +149,25 @@ def test_repository_default_can_enable_targeted_selection(
     assert LANES["select_lane"]()[0] == "full"
 
 
-@pytest.mark.parametrize("mode", ["120000", "160000"])
-@pytest.mark.parametrize("status", ["A", "M"])
-def test_nonregular_entries_require_the_full_suite(
-    mode: str, status: str, merge_event: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("old_mode", "new_mode", "status"),
+    [
+        ("000000", "120000", "A"),
+        ("000000", "160000", "A"),
+        ("120000", "120000", "M"),
+        ("160000", "160000", "M"),
+        ("100644", "100755", "M"),
+        ("100755", "100644", "M"),
+    ],
+)
+def test_nonregular_entries_and_mode_changes_require_the_full_suite(
+    old_mode: str, new_mode: str, status: str, merge_event: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     original_git: Callable[..., bytes] = LANES["git"]
-    old_mode = "000000" if status == "A" else mode
 
     def git(*args: str) -> bytes:
         if args[0] == "diff":
-            return f":{old_mode} {mode} 0000000 1111111 {status}\0docs/guide.md\0".encode()
+            return f":{old_mode} {new_mode} 0000000 1111111 {status}\0docs/guide.md\0".encode()
         return original_git(*args)
 
     monkeypatch.setitem(LANES["merge_diff"].__globals__, "git", git)

@@ -56,6 +56,10 @@ For TUI runs, the head revision is declared metadata. The report also records th
 
 In **Modules**, recorded outcomes come from the target’s latest attempt. Its profile and declared revision appear above the table. The result is historical and can differ from the current availability or draft mode. Press `F5` to refresh it. An attempt without a stored report leaves the result column empty.
 
+On Targets, press `S` to see effective target settings, including the configuration source, profiles, network limits, and integrations. From Settings, `M` opens the typed module editors and `P` opens the plan. In Plan, press `C` to switch among Local, Pull request, Scheduled, and Manual. The latter three preview the repository manifest and cannot launch a run. Local includes saved local revisions and offers `R` for run setup.
+
+In Modules, press `U` to create an empty local profile or choose the local default. Press `B` to add checks to a new profile, then review and save the draft. Saved local profiles appear on Targets and are used by local commands that reference the registered target. The repository manifest supplies CI profiles and defaults.
+
 Select a profile on Targets, then open Modules and press `B` to edit its check membership. Use Space to toggle checks and `Ctrl+Enter` to apply the list to the draft. Review it with `D` and save with `Ctrl+S`. The revision applies to local plans. CI continues to use the repository manifest. Adding an active gate prompts for an owner, and network check membership stays in the repository manifest.
 
 Press Enter on a plugin-backed module and use `Ctrl+F` to edit its declared fields. Turn on **Override default** for settings you want to set explicitly. Apply the fields to the module draft, then use `Ctrl+S` in Modules to save a local revision.

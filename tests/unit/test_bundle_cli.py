@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -115,7 +117,9 @@ target: {id: demo, repository: example-org/demo, languages: [python, typescript]
 profiles:
   p: [quality.tests, quality.coverage, quality.eslint, quality.typescript]
 plugin_checks:
-  org.sarasec.quality/tests: {mode: audit, settings: {reports: [reports/junit.xml]}}
+  org.sarasec.quality/tests:
+    mode: audit
+    settings: {reports: [reports/junit.xml], required_suites: [s]}
   org.sarasec.quality/coverage: {mode: gate, settings: {reports: [reports/lcov.info]}}
   org.sarasec.quality/eslint: {mode: audit, settings: {reports: [reports/eslint.json]}}
   org.sarasec.quality/typescript: {mode: audit, settings: {reports: [reports/tsc.txt]}}
@@ -143,12 +147,27 @@ def test_documented_offline_artifact_demo() -> None:
     target = Path("examples/targets/artifact-demo").resolve()
     manifest = ["--manifest", str(target / "sarasec.yaml")]
     before = {path.name: path.read_bytes() for path in target.iterdir()}
-    added = runner.invoke(app, ["plugins", "bundle", "add"])
-    assert added.exit_code == 0, added.output
-    planned = runner.invoke(app, ["plan", *manifest, "--profile", "fast", "--dry-run"])
-    assert planned.exit_code == 0, planned.output
-    assert "network denied" in planned.output and "adapter registered" in planned.output
-    assert "quality.tests" in planned.output and "quality.coverage" not in planned.output
+    name = "sarasec.exe" if sys.platform == "win32" else "sarasec"
+    entrypoint = Path(sysconfig.get_path("scripts")) / name
+    assert entrypoint.is_file(), f"missing installed entry point: {entrypoint}"
+
+    def invoke(*args: str) -> str:
+        result = subprocess.run(
+            [str(entrypoint), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    invoke("plugins", "bundle", "add")
+    planned = invoke("plan", *manifest, "--profile", "fast", "--dry-run")
+    assert "network denied" in planned and "adapter registered" in planned
+    assert "quality.tests" in planned and "quality.coverage" not in planned
 
     expected_rules = {
         "fast": {"test.failed"},
@@ -156,12 +175,9 @@ def test_documented_offline_artifact_demo() -> None:
     }
     run_id = ""
     for profile, rules in expected_rules.items():
-        result = runner.invoke(
-            app,
-            ["run", *manifest, "--repo", str(target), "--profile", profile, "--json"],
+        record = json.loads(
+            invoke("run", *manifest, "--repo", str(target), "--profile", profile, "--json")
         )
-        assert result.exit_code == 0, result.output
-        record = json.loads(result.output)
         run_id = record["run_id"]
         assert record["profile"] == profile
         assert record["verdict"]["status"] == "passed"
@@ -170,10 +186,9 @@ def test_documented_offline_artifact_demo() -> None:
             item["rule_id"] for module in record["modules"] for item in module["findings"]
         } == rules
 
-    report = runner.invoke(app, ["export", "--run-id", run_id, "--format", "markdown"])
-    assert report.exit_code == 0, report.output
-    assert all(rule in report.output for rule in expected_rules["standard"])
-    assert "75.0%" in report.output and "50.0%" in report.output
+    report = invoke("export", "--run-id", run_id, "--format", "markdown")
+    assert all(rule in report for rule in expected_rules["standard"])
+    assert "75.0%" in report and "50.0%" in report
     assert {path.name: path.read_bytes() for path in target.iterdir()} == before
 
 
@@ -274,7 +289,19 @@ plugin_checks:
     assert added.exit_code == 0, added.output
     before = {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
     result = runner.invoke(
-        app, ["run", "--manifest", str(manifest), "--repo", str(repo), "--profile", "p", "--json"]
+        app,
+        [
+            "run",
+            "--manifest",
+            str(manifest),
+            "--repo",
+            str(repo),
+            "--profile",
+            "p",
+            "--head",
+            "a" * 40,
+            "--json",
+        ],
     )
     assert result.exit_code == 0, result.output
     record = json.loads(result.output)

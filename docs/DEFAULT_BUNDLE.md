@@ -287,11 +287,13 @@ Each failing operation is one finding, rule `api_contract/<check name>` (for exa
 
 Settings go in the manifest under `plugin_checks`, keyed by `<plugin-id>/<check-id>`. They are validated against the descriptor when a plan is built (invalid values are exit code 3).
 
+For `quality.tests`, use `required_suites` to name JUnit suites that must run. Every matching `<testsuite>` must have at least one direct `<testcase>` with a pass or failure. A missing, empty, skipped or setup-error-only required suite makes the check incomplete even when another suite passes. Leave the list empty to use aggregate JUnit coverage.
+
 ```yaml
 plugin_checks:
   org.sarasec.quality/tests:
     mode: gate
-    settings: {reports: [reports/junit.xml]}
+    settings: {reports: [reports/junit.xml], required_suites: [unit, integration]}
   org.sarasec.quality/coverage:
     mode: audit
     settings:
@@ -358,7 +360,7 @@ Select `org.sarasec.quality/test_history` in a profile and set its `history_inde
 }
 ```
 
-Include 2 to 16 runs with distinct IDs and report paths. A comparable test has the same class, test name and available source path and has passed or failed in at least two indexed runs. Opposite outcomes produce a `test.history.flaky` finding. Skips, execution errors, ambiguous duplicates, unmappable reported paths and within-run retries are outside this comparison. The check is incomplete if a report is missing, a suite declares contradictory failures, or there are no comparable cases. A gate should use an index produced by the trusted CI job for the revision being evaluated. The check reads the declared revision and environment as grouping metadata. SaraSec records fingerprints of the index and reports.
+Include 2 to 16 runs with distinct IDs and report paths. A comparable test has the same class, test name and available source path and has passed or failed in at least two indexed runs. Opposite outcomes produce a `test.history.flaky` finding. Skips, execution errors, ambiguous duplicates, unmappable reported paths and within-run retries are outside this comparison. The check is incomplete if a report is missing, a suite declares contradictory failures, or there are no comparable cases. A gate requires a full lowercase SHA-1 or SHA-256 head commit ID. Pass it with `sarasec run --head COMMIT` in CI. The index revision must match the recorded run head. Upgrade an older registered quality bundle if it does not report the matched revision. An audit can evaluate historical reports when the run omits its head. CI supplies the revision and environment claims and SaraSec records fingerprints of the index and reports.
 
 ## Changed-line coverage floor
 

@@ -12,6 +12,7 @@ from sarasec.config.schema import Manifest
 from sarasec.findings.models import (
     BaselineRelation,
     Confidence,
+    ModuleResult,
     ModuleStatus,
     RunRecord,
     RunStatus,
@@ -298,6 +299,28 @@ def test_scanner_version_drift_is_incomplete_never_new_or_clean() -> None:
     assert out.verdict.baseline.uncompared == {
         "quality.ruff": "engine version changed (1.0 -> 2.0)"
     }
+
+
+@pytest.mark.parametrize(
+    ("base_module", "reason"),
+    [
+        (module(version="1.0"), "engine version changed"),
+        (module(status=ModuleStatus.INCOMPLETE, analyzed=0), "is incomplete"),
+        (module("quality.mypy"), "no result for this module"),
+    ],
+)
+@pytest.mark.parametrize("severity", [None, Severity.INFO, Severity.HIGH])
+def test_completed_gate_requires_an_explicit_baseline_to_be_compatible(
+    base_module: ModuleResult, reason: str, severity: Severity | None
+) -> None:
+    baseline = sealed(record(base_module, head=BASE, base=None))
+    findings = (finding(severity=severity),) if severity is not None else ()
+    head = sealed(record(module(version="2.0", findings=findings), base=BASE))
+    result = run(head, baseline)
+    assert result.status is RunStatus.INCOMPLETE and result.verdict
+    (detail,) = result.verdict.incomplete
+    assert reason in detail
+    assert result.modules == head.modules
 
 
 def test_plugin_package_drift_is_incomplete() -> None:

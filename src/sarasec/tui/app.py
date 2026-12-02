@@ -2,9 +2,11 @@
 
 import asyncio
 import sqlite3
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 
+from rich.console import Group
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
@@ -13,7 +15,8 @@ from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Header, Label, ListItem, ListView, Select, Static
 
-from sarasec.config.loader import ConfigError, LoadedManifest, load_manifest
+from sarasec.config.loader import ConfigError, load_manifest
+from sarasec.config.schema import Manifest
 from sarasec.core.adapter import default_adapters
 from sarasec.core.module_config import ModuleConfiguration, ModuleConfigurationState
 from sarasec.core.planner import Context, Plan, PlanError, build_plan
@@ -41,12 +44,14 @@ from sarasec.tui.modules import (
     GateConfirmationScreen,
     ModulesScreen,
     ProfileChecksScreen,
+    ProfileDefinitionScreen,
     RevisionScreen,
 )
 from sarasec.tui.overview import TargetOverviewScreen
-from sarasec.tui.plan import PlanScreen
+from sarasec.tui.plan import PlanContextScreen, PlanScreen
 from sarasec.tui.plugin_fields import PluginFieldsScreen
 from sarasec.tui.run import RunScreen
+from sarasec.tui.settings import TargetSettingsScreen, render_settings
 from sarasec.tui.source_preview import SourcePreviewScreen
 from sarasec.tui.tables import table_headings, table_row
 from sarasec.tui.target_registration import TargetRegistrationScreen
@@ -100,6 +105,7 @@ class HelpScreen(ModalScreen[None]):
                 (
                     ("M / P", "Modules / plan preview"),
                     ("O / H", "Target overview / run history"),
+                    ("S", "Inspect effective target settings"),
                     ("A", "Add an existing target manifest"),
                     ("F5", "Refresh the target registry"),
                     ("R", "Run selected target"),
@@ -108,11 +114,21 @@ class HelpScreen(ModalScreen[None]):
                 ),
             )
             yield self._shortcuts(
+                "Settings and Plan",
+                (
+                    ("M / P", "Open Modules / Plan from Settings"),
+                    ("F5", "Refresh effective settings when Settings is open"),
+                    ("C", "Choose preview context from Plan"),
+                    ("R", "Open run setup from a Local plan"),
+                ),
+            )
+            yield self._shortcuts(
                 "Modules",
                 (
                     ("D / V", "Preview and validate draft changes"),
                     ("F5", "Refresh recorded outcomes"),
                     ("B", "Edit checks in the selected profile"),
+                    ("U", "Create a local profile or set the local default"),
                     ("Ctrl+S", "Save draft as a local revision"),
                     ("R", "Restore an earlier revision or discard the draft"),
                 ),
@@ -183,6 +199,7 @@ class WorkbenchApp(App[None]):
         Binding("r", "run", "Run"),
         Binding("h", "history", "History"),
         Binding("o", "overview", "Overview"),
+        Binding("s", "settings", "Settings"),
         Binding("f2", "diagnostics", "Diagnostics"),
         Binding("a", "add_target", "Add target"),
         Binding("f5", "refresh_targets", "Refresh"),
@@ -221,9 +238,11 @@ class WorkbenchApp(App[None]):
             HealthConfirmationScreen,
             HistoryScreen,
             ModulesScreen,
+            PlanContextScreen,
             PlanScreen,
             PluginFieldsScreen,
             ProfileChecksScreen,
+            ProfileDefinitionScreen,
             ReportPreviewScreen,
             ResultsScreen,
             RevisionScreen,
@@ -231,6 +250,7 @@ class WorkbenchApp(App[None]):
             SourcePreviewScreen,
             TargetOverviewScreen,
             TargetRegistrationScreen,
+            TargetSettingsScreen,
             TriageScreen,
             WaiverProposalScreen,
         )
@@ -273,7 +293,17 @@ class WorkbenchApp(App[None]):
                 markup=False,
             )
             yield Button("Run selected target", id="run-target", disabled=True)
-        yield ShortcutFooter()
+        yield ShortcutFooter(
+            compact_actions={
+                "plan",
+                "run",
+                "overview",
+                "settings",
+                "help",
+                "quit",
+                "command_palette",
+            }
+        )
 
     async def on_mount(self) -> None:
         await self._refresh_targets()
@@ -285,7 +315,7 @@ class WorkbenchApp(App[None]):
         status.update("Reading the target registry…")
         try:
             targets = await asyncio.to_thread(self.target_source.list_targets)
-        except (OSError, sqlite3.Error, StoreError) as exc:
+        except (OSError, RegistryError, sqlite3.Error, StoreError) as exc:
             prefix = f"Registered {safe_text(registered_id)}. " if registered_id else ""
             status.update(
                 f"{prefix}Unable to load target registry: {safe_text(str(exc))}. Press F5 to retry."
@@ -410,11 +440,26 @@ class WorkbenchApp(App[None]):
         if isinstance(self.screen, TargetRegistrationScreen) and self.screen.busy:
             if action in {"help", "command_palette"}:
                 return False
+        if self._targets_refreshing and action in {
+            "history",
+            "modules",
+            "overview",
+            "plan",
+            "run",
+            "settings",
+        }:
+            return False
         if action in {"add_target", "refresh_targets"}:
             return (
                 self.screen is self.screen_stack[0]
                 and not self._targets_refreshing
                 and (action != "add_target" or self._can_add_target())
+            )
+        if action == "settings":
+            return (
+                self.screen is self.screen_stack[0]
+                and self.selected_target is not None
+                and not self.selected_target.error
             )
         if action == "diagnostics":
             return self.screen is self.screen_stack[0]
@@ -427,13 +472,22 @@ class WorkbenchApp(App[None]):
         }:
             return False
         if isinstance(
-            self.screen, (FindingLocationScreen, ProfileChecksScreen, SourcePreviewScreen)
+            self.screen,
+            (
+                FindingLocationScreen,
+                ProfileChecksScreen,
+                ProfileDefinitionScreen,
+                SourcePreviewScreen,
+                TargetSettingsScreen,
+            ),
         ):
             return action in {"command_palette", "help", "quit"}
         if action == "overview":
             return self.selected_target is not None and not any(
                 isinstance(screen, TargetOverviewScreen) for screen in self.screen_stack
             )
+        if action == "run" and isinstance(self.screen, PlanScreen):
+            return False
         if action == "history" and isinstance(self.screen, HistoryScreen):
             return False
         profile = next(iter(self.query("#profile").results(Select)), None)
@@ -464,12 +518,37 @@ class WorkbenchApp(App[None]):
     def action_focus_profile(self) -> None:
         self.query_one("#profile", Select).focus()
 
+    def _show_selection_error(self, message: str) -> None:
+        home = self.screen_stack[0]
+        if self.screen is home:
+            home.query_one("#selection", Static).update(message)
+        else:
+            self.notify(message, severity="error")
+
+    def action_settings(self) -> None:
+        target = self.selected_target
+        if target is None or target.error:
+            self._show_selection_error("Select a valid target first.")
+            return
+
+        def selected_profile() -> str | None:
+            value = self.screen_stack[0].query_one("#profile", Select).value
+            return value if isinstance(value, str) else None
+
+        def report(profile: str | None) -> Group:
+            state, registry, _ = self._load_configuration(target, history=True)
+            return render_settings(state, registry, self.store.path, profile)
+
+        self.push_screen(
+            TargetSettingsScreen(report, self.action_modules, self.action_plan, selected_profile)
+        )
+
     def action_modules(self) -> None:
         selected = self._selected_configuration("modules")
         if selected is not None:
             state, registry, config = selected
             local = (config, state) if config is not None and config.local else None
-            profile = self.query_one("#profile", Select).value
+            profile = self.screen_stack[0].query_one("#profile", Select).value
             self.push_screen(
                 ModulesScreen(
                     state.effective.manifest,
@@ -478,79 +557,165 @@ class WorkbenchApp(App[None]):
                     repository_manifest=state.base,
                     store=self.store,
                     profile=profile if isinstance(profile, str) else None,
+                    on_saved=self._apply_profile_selection,
                 )
             )
+
+    def _apply_profile_selection(self, manifest: Manifest) -> None:
+        target = self.selected_target
+        if target is None or target.id != manifest.target.id:
+            return
+        updated = replace(
+            target,
+            profiles=tuple(sorted(manifest.effective_profiles())),
+            default_profile=manifest.execution.default_profile,
+        )
+        if updated == target:
+            return
+        self.targets = [updated if entry.id == target.id else entry for entry in self.targets]
+        self.selected_target = updated
+        select = self.screen_stack[0].query_one("#profile", Select)
+        previous = select.value
+        select.set_options([(safe_text(name), name) for name in updated.profiles])
+        select.value = (
+            previous
+            if previous in updated.profiles and previous != target.default_profile
+            else updated.default_profile
+        )
+
+    def _load_configuration(
+        self, target: Target, *, history: bool, recover: bool = False
+    ) -> tuple[ModuleConfigurationState, PluginRegistry, ModuleConfiguration | None]:
+        registry = load_registry(self.store)
+        if isinstance(self.target_source, RegistryTargetSource):
+            config = ModuleConfiguration(self.store, target.id, registry)
+            state = config.load(history=history, recover=recover)
+            if (state.base.manifest.target.repository, state.base.path) != (
+                target.repository,
+                Path(target.manifest_path).resolve(),
+            ):
+                raise ConfigError("Target registration changed. Press F5 on Targets.")
+            return state, registry, config
+        loaded = load_manifest(Path(target.manifest_path))
+        if (loaded.manifest.target.id, loaded.manifest.target.repository) != (
+            target.id,
+            target.repository,
+        ):
+            raise ConfigError("Target identity changed; register this manifest again.")
+        return ModuleConfigurationState(loaded, loaded, []), registry, None
 
     def _selected_configuration(
         self, destination: str
     ) -> tuple[ModuleConfigurationState, PluginRegistry, ModuleConfiguration | None] | None:
         target = self.selected_target
         if target is None or target.error:
-            self.query_one("#selection", Static).update("Select a valid target first.")
+            self._show_selection_error("Select a valid target first.")
             return None
         try:
-            registry = load_registry(self.store)
-            if isinstance(self.target_source, RegistryTargetSource):
-                config = ModuleConfiguration(self.store, target.id, registry)
-                state = config.load(history=destination == "modules")
-                if (state.base.manifest.target.repository, state.base.path) != (
-                    target.repository,
-                    Path(target.manifest_path).resolve(),
-                ):
-                    raise ConfigError("Target registration changed. Press F5 on Targets.")
-                return state, registry, config
-            loaded = load_manifest(Path(target.manifest_path))
-            if (loaded.manifest.target.id, loaded.manifest.target.repository) != (
-                target.id,
-                target.repository,
-            ):
-                raise ConfigError("Target identity changed; register this manifest again.")
+            return self._load_configuration(
+                target, history=destination == "modules", recover=destination == "plan"
+            )
         except (ConfigError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
             verb = (
                 "prepare" if isinstance(exc, RegistryError) and destination != "modules" else "open"
             )
-            self.query_one("#selection", Static).update(
-                f"Cannot {verb} {destination}: {safe_text(str(exc))}"
-            )
+            self._show_selection_error(f"Cannot {verb} {destination}: {safe_text(str(exc))}")
             return None
-        return ModuleConfigurationState(loaded, loaded, []), registry, None
 
     def _selected_plan(
         self, destination: str
-    ) -> tuple[LoadedManifest, PluginRegistry, Plan] | None:
+    ) -> tuple[ModuleConfigurationState, PluginRegistry, Plan] | None:
         selected = self._selected_configuration(destination)
         if selected is None:
             return None
         state, registry, _ = selected
         loaded = state.effective
-        profile = self.query_one("#profile", Select).value
+        profile = self.screen_stack[0].query_one("#profile", Select).value
         if not isinstance(profile, str):
-            self.query_one("#selection", Static).update("Select a profile first.")
+            self._show_selection_error("Select a profile first.")
+            return None
+        if profile not in loaded.manifest.effective_profiles():
+            self._show_selection_error("Profile no longer available. Press F5 on Targets.")
             return None
         try:
             plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
         except PlanError as exc:
-            self.query_one("#selection", Static).update(
-                f"Cannot prepare {destination}: {safe_text(str(exc))}"
-            )
+            self._show_selection_error(f"Cannot prepare {destination}: {safe_text(str(exc))}")
             return None
-        return loaded, registry, plan
+        return state, registry, plan
 
     def action_plan(self) -> None:
-        selected = self._selected_plan("plan")
+        selected = self._selected_configuration("plan")
         if selected is None:
             return
-        loaded, registry, plan = selected
-        adapters = merged_adapters(default_adapters(), plan, loaded.manifest, registry)
+        state, registry, _ = selected
+        profile = self.screen_stack[0].query_one("#profile", Select).value
+        if not isinstance(profile, str):
+            self._show_selection_error("Select a profile first.")
+            return
+
+        if (
+            not state.recovery_reason
+            and profile not in state.effective.manifest.effective_profiles()
+        ):
+            self._show_selection_error("Profile no longer available. Press F5 on Targets.")
+            return
+
+        def build_context(context: Context) -> tuple[Plan, Manifest, tuple[str, ...]]:
+            if context is Context.LOCAL and state.recovery_reason:
+                raise PlanError(
+                    f"Open Modules to restore a local revision. {state.recovery_reason}"
+                )
+            loaded = state.effective if context is Context.LOCAL else state.base
+            if context is not Context.LOCAL and profile not in loaded.manifest.effective_profiles():
+                raise PlanError(
+                    f"Profile {profile!r} is unavailable in the repository manifest. "
+                    "Choose a repository profile on Targets."
+                )
+            preview = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
+            available = tuple(
+                merged_adapters(default_adapters(), preview, loaded.manifest, registry)
+            )
+            return preview, loaded.manifest, available
+
+        try:
+            local, manifest, available = build_context(Context.LOCAL)
+        except PlanError as exc:
+            try:
+                preview, manifest, available = build_context(Context.PULL_REQUEST)
+            except PlanError as repository_error:
+                self._show_selection_error(
+                    f"Cannot prepare plan. Local: {safe_text(str(exc))}. "
+                    f"Pull request: {safe_text(str(repository_error))}"
+                )
+                return
+            self.push_screen(
+                PlanScreen(
+                    preview,
+                    manifest,
+                    available,
+                    build_context=build_context,
+                    notice=("Local plan unavailable.", safe_text(str(exc))),
+                )
+            )
+            return
 
         def launch() -> None:
-            self.push_screen(RunScreen(plan, loaded.manifest, registry, self.store))
+            self.push_screen(RunScreen(local, manifest, registry, self.store))
 
-        self.push_screen(PlanScreen(plan, loaded.manifest, adapters.keys(), launch))
+        def select_context(context: Context) -> tuple[Plan, Manifest, tuple[str, ...]]:
+            if context is Context.LOCAL:
+                return local, manifest, available
+            return build_context(context)
+
+        self.push_screen(PlanScreen(local, manifest, available, launch, select_context))
 
     def action_run(self) -> None:
+        if self._targets_refreshing:
+            self._show_selection_error("Wait for Targets to finish refreshing.")
+            return
         selected = self._selected_plan("run")
         if selected is None:
             return
-        loaded, registry, plan = selected
-        self.push_screen(RunScreen(plan, loaded.manifest, registry, self.store))
+        state, registry, plan = selected
+        self.push_screen(RunScreen(plan, state.effective.manifest, registry, self.store))
