@@ -217,10 +217,13 @@ async def test_repository_preview_survives_an_unusable_local_revision(tmp_path: 
 
         footer = screen.query_one(ShortcutFooter)
         async with asyncio.timeout(5):
-            while len(footer.query(ShortcutKey)) < 5:
+            while True:
+                shortcuts = list(footer.query(ShortcutKey))
+                if len(shortcuts) >= 5 and all(key.region.area for key in shortcuts):
+                    break
                 await pilot.pause(0.02)
-        for key in footer.query(ShortcutKey):
-            assert key.region.area and footer.region.contains_region(key.region)
+        for key in shortcuts:
+            assert footer.region.contains_region(key.region)
         await pilot.press("end", "c")
         async with asyncio.timeout(5):
             while not (

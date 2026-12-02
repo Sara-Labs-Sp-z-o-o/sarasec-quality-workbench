@@ -555,7 +555,7 @@ async def test_modules_recovers_an_incompatible_saved_revision(
     bad_revision = store.append_module_revision(record, base.digest, None, '{"target": {}}')
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press("down", "enter", "p")
+        await pilot.press("down", "enter", "r")
         assert "cannot be applied" in str(app.query_one("#selection", Static).render())
         await pilot.press("m")
         async with asyncio.timeout(5):
@@ -1116,10 +1116,13 @@ async def test_settings_inspects_effective_config_and_reaches_existing_editors(
         async with asyncio.timeout(5):
             while viewport.scroll_y <= 0 or footer.region.width != 36:
                 await pilot.pause(0.02)
-            while len(footer.query(ShortcutKey)) < 6:
+            while True:
+                shortcuts = list(footer.query(ShortcutKey))
+                if len(shortcuts) >= 6 and all(key.region.area for key in shortcuts):
+                    break
                 await pilot.pause(0.02)
-        for key in footer.query(ShortcutKey):
-            assert key.region.area and footer.region.contains_region(key.region)
+        for key in shortcuts:
+            assert footer.region.contains_region(key.region)
         await pilot.press("m")
         assert isinstance(app.screen, ModulesScreen)
         await pilot.press("escape")
