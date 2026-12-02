@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import http.client
+import http.server
 import json
-import socket
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import _net
 import pytest
@@ -286,12 +287,18 @@ def test_the_proxy_never_invents_a_reply_when_the_target_is_down() -> None:
 
 
 def test_the_local_proxy_uses_the_port_the_host_reserved(monkeypatch: pytest.MonkeyPatch) -> None:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = 31415
     monkeypatch.setenv(_net.LOCAL_PORT_VARIABLE, str(port))
-    with serve() as api, guarded(api) as g, _net.Proxy(g) as proxy:
-        assert proxy.url.endswith(f":{port}")
+    server = http.server.ThreadingHTTPServer
+    with serve() as api, guarded(api) as g:
+        # Capture the requested address without claiming a previously released socket.
+        with patch.object(
+            http.server,
+            "ThreadingHTTPServer",
+            side_effect=lambda address, handler: server((address[0], 0), handler),
+        ) as bind:
+            with _net.Proxy(g):
+                assert bind.call_args.args[0] == ("127.0.0.1", port)
     monkeypatch.setenv(_net.LOCAL_PORT_VARIABLE, "not-a-port")
     with serve() as api, guarded(api) as g, pytest.raises(CheckError, match="local proxy"):
         _net.Proxy(g)
