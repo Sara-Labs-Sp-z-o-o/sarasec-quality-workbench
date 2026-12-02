@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 
@@ -43,6 +44,7 @@ from sarasec.tui.modules import (
     GateConfirmationScreen,
     ModulesScreen,
     ProfileChecksScreen,
+    ProfileDefinitionScreen,
     RevisionScreen,
 )
 from sarasec.tui.overview import TargetOverviewScreen
@@ -126,6 +128,7 @@ class HelpScreen(ModalScreen[None]):
                     ("D / V", "Preview and validate draft changes"),
                     ("F5", "Refresh recorded outcomes"),
                     ("B", "Edit checks in the selected profile"),
+                    ("U", "Create a local profile or set the local default"),
                     ("Ctrl+S", "Save draft as a local revision"),
                     ("R", "Restore an earlier revision or discard the draft"),
                 ),
@@ -239,6 +242,7 @@ class WorkbenchApp(App[None]):
             PlanScreen,
             PluginFieldsScreen,
             ProfileChecksScreen,
+            ProfileDefinitionScreen,
             ReportPreviewScreen,
             ResultsScreen,
             RevisionScreen,
@@ -311,7 +315,7 @@ class WorkbenchApp(App[None]):
         status.update("Reading the target registry…")
         try:
             targets = await asyncio.to_thread(self.target_source.list_targets)
-        except (OSError, sqlite3.Error, StoreError) as exc:
+        except (OSError, RegistryError, sqlite3.Error, StoreError) as exc:
             prefix = f"Registered {safe_text(registered_id)}. " if registered_id else ""
             status.update(
                 f"{prefix}Unable to load target registry: {safe_text(str(exc))}. Press F5 to retry."
@@ -436,6 +440,15 @@ class WorkbenchApp(App[None]):
         if isinstance(self.screen, TargetRegistrationScreen) and self.screen.busy:
             if action in {"help", "command_palette"}:
                 return False
+        if self._targets_refreshing and action in {
+            "history",
+            "modules",
+            "overview",
+            "plan",
+            "run",
+            "settings",
+        }:
+            return False
         if action in {"add_target", "refresh_targets"}:
             return (
                 self.screen is self.screen_stack[0]
@@ -460,7 +473,13 @@ class WorkbenchApp(App[None]):
             return False
         if isinstance(
             self.screen,
-            (FindingLocationScreen, ProfileChecksScreen, SourcePreviewScreen, TargetSettingsScreen),
+            (
+                FindingLocationScreen,
+                ProfileChecksScreen,
+                ProfileDefinitionScreen,
+                SourcePreviewScreen,
+                TargetSettingsScreen,
+            ),
         ):
             return action in {"command_palette", "help", "quit"}
         if action == "overview":
@@ -511,18 +530,18 @@ class WorkbenchApp(App[None]):
         if target is None or target.error:
             self._show_selection_error("Select a valid target first.")
             return
-        profile = self.screen_stack[0].query_one("#profile", Select).value
 
-        def report() -> Group:
+        def selected_profile() -> str | None:
+            value = self.screen_stack[0].query_one("#profile", Select).value
+            return value if isinstance(value, str) else None
+
+        def report(profile: str | None) -> Group:
             state, registry, _ = self._load_configuration(target, history=True)
-            selected_profile = (
-                profile
-                if isinstance(profile, str)
-                else state.effective.manifest.execution.default_profile
-            )
-            return render_settings(state, registry, self.store.path, selected_profile)
+            return render_settings(state, registry, self.store.path, profile)
 
-        self.push_screen(TargetSettingsScreen(report, self.action_modules, self.action_plan))
+        self.push_screen(
+            TargetSettingsScreen(report, self.action_modules, self.action_plan, selected_profile)
+        )
 
     def action_modules(self) -> None:
         selected = self._selected_configuration("modules")
@@ -538,16 +557,39 @@ class WorkbenchApp(App[None]):
                     repository_manifest=state.base,
                     store=self.store,
                     profile=profile if isinstance(profile, str) else None,
+                    on_saved=self._apply_profile_selection,
                 )
             )
 
+    def _apply_profile_selection(self, manifest: Manifest) -> None:
+        target = self.selected_target
+        if target is None or target.id != manifest.target.id:
+            return
+        updated = replace(
+            target,
+            profiles=tuple(sorted(manifest.effective_profiles())),
+            default_profile=manifest.execution.default_profile,
+        )
+        if updated == target:
+            return
+        self.targets = [updated if entry.id == target.id else entry for entry in self.targets]
+        self.selected_target = updated
+        select = self.screen_stack[0].query_one("#profile", Select)
+        previous = select.value
+        select.set_options([(safe_text(name), name) for name in updated.profiles])
+        select.value = (
+            previous
+            if previous in updated.profiles and previous != target.default_profile
+            else updated.default_profile
+        )
+
     def _load_configuration(
-        self, target: Target, *, history: bool
+        self, target: Target, *, history: bool, recover: bool = False
     ) -> tuple[ModuleConfigurationState, PluginRegistry, ModuleConfiguration | None]:
         registry = load_registry(self.store)
         if isinstance(self.target_source, RegistryTargetSource):
             config = ModuleConfiguration(self.store, target.id, registry)
-            state = config.load(history=history)
+            state = config.load(history=history, recover=recover)
             if (state.base.manifest.target.repository, state.base.path) != (
                 target.repository,
                 Path(target.manifest_path).resolve(),
@@ -570,7 +612,9 @@ class WorkbenchApp(App[None]):
             self._show_selection_error("Select a valid target first.")
             return None
         try:
-            return self._load_configuration(target, history=destination in {"modules", "plan"})
+            return self._load_configuration(
+                target, history=destination == "modules", recover=destination == "plan"
+            )
         except (ConfigError, RegistryError, StoreError, OSError, sqlite3.Error) as exc:
             verb = (
                 "prepare" if isinstance(exc, RegistryError) and destination != "modules" else "open"
@@ -590,6 +634,9 @@ class WorkbenchApp(App[None]):
         if not isinstance(profile, str):
             self._show_selection_error("Select a profile first.")
             return None
+        if profile not in loaded.manifest.effective_profiles():
+            self._show_selection_error("Profile no longer available. Press F5 on Targets.")
+            return None
         try:
             plan = build_plan(loaded.manifest, loaded.digest, profile, Context.LOCAL, registry)
         except PlanError as exc:
@@ -607,12 +654,24 @@ class WorkbenchApp(App[None]):
             self._show_selection_error("Select a profile first.")
             return
 
+        if (
+            not state.recovery_reason
+            and profile not in state.effective.manifest.effective_profiles()
+        ):
+            self._show_selection_error("Profile no longer available. Press F5 on Targets.")
+            return
+
         def build_context(context: Context) -> tuple[Plan, Manifest, tuple[str, ...]]:
             if context is Context.LOCAL and state.recovery_reason:
                 raise PlanError(
                     f"Open Modules to restore a local revision. {state.recovery_reason}"
                 )
             loaded = state.effective if context is Context.LOCAL else state.base
+            if context is not Context.LOCAL and profile not in loaded.manifest.effective_profiles():
+                raise PlanError(
+                    f"Profile {profile!r} is unavailable in the repository manifest. "
+                    "Choose a repository profile on Targets."
+                )
             preview = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
             available = tuple(
                 merged_adapters(default_adapters(), preview, loaded.manifest, registry)
@@ -652,6 +711,9 @@ class WorkbenchApp(App[None]):
         self.push_screen(PlanScreen(local, manifest, available, launch, select_context))
 
     def action_run(self) -> None:
+        if self._targets_refreshing:
+            self._show_selection_error("Wait for Targets to finish refreshing.")
+            return
         selected = self._selected_plan("run")
         if selected is None:
             return

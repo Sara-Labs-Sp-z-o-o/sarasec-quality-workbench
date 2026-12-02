@@ -45,6 +45,7 @@ _NAVIGATION_ACTIONS = {
     "page_details",
     "plan",
     "preview_plan",
+    "profile_settings",
     "previous_history",
     "previous_page",
     "preview_source",

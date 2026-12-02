@@ -28,7 +28,7 @@ from sarasec.core.store import ModuleRevision, Store
 from sarasec.plugins.config import CheckConfigError, effective_check_config
 from sarasec.plugins.registry import PluginRegistry, load_registry
 
-_MODULE_FIELDS = frozenset({"checks", "plugin_checks", "integrations", "profiles"})
+_MODULE_FIELDS = frozenset({"checks", "plugin_checks", "integrations", "profiles", "execution"})
 
 
 def validate_module_configuration(
@@ -56,26 +56,35 @@ def validate_module_configuration(
             raise ConfigError(f"{profile}: {exc}") from exc
 
 
+def _profile_network_check(
+    key: str, base: Manifest, updated: Manifest, registry: PluginRegistry
+) -> bool:
+    registered = registry.check(key)
+    if registered is not None and registered.check.permissions.network:
+        return True
+    spec = MODULES_BY_KEY.get(key)
+    return spec is not None and (
+        spec.network_active
+        or any(effective_module(manifest, spec)[3] == "cloud" for manifest in (base, updated))
+    )
+
+
 def _check_profile_changes(base: Manifest, updated: Manifest, registry: PluginRegistry) -> None:
     original = base.effective_profiles()
     profiles = updated.effective_profiles()
-    if profiles.keys() != original.keys():
-        raise ConfigError("Local revisions can only edit existing profile definitions.")
+    if original.keys() - profiles.keys():
+        raise ConfigError("Local revisions cannot remove repository profiles.")
     for profile, members in profiles.items():
-        for key in sorted(set(members) ^ set(original[profile])):
-            registered = registry.check(key)
-            spec = MODULES_BY_KEY.get(key)
-            if (registered is not None and registered.check.permissions.network) or (
-                spec is not None
-                and (
-                    spec.network_active
-                    or any(
-                        effective_module(manifest, spec)[3] == "cloud"
-                        for manifest in (base, updated)
-                    )
-                )
-            ):
+        for key in sorted(set(members) ^ set(original.get(profile, ()))):
+            if _profile_network_check(key, base, updated, registry):
                 raise ConfigError(f"{profile}: configure network check membership in the manifest")
+    default = updated.execution.default_profile
+    if (
+        default != base.execution.default_profile
+        and base.execution.network == "allowed"
+        and any(_profile_network_check(key, base, updated, registry) for key in profiles[default])
+    ):
+        raise ConfigError("Set the default for a network check profile in the manifest.")
 
 
 def _check_network_changes(base: Manifest, updated: Manifest, registry: PluginRegistry) -> None:
@@ -150,7 +159,7 @@ class ModuleConfiguration:
     def local(self) -> bool:
         return self.context is Context.LOCAL and not in_ci_job()
 
-    def load(self, *, history: bool = False) -> ModuleConfigurationState:
+    def load(self, *, history: bool = False, recover: bool = False) -> ModuleConfigurationState:
         record = self.store.get_target(self.target)
         if record is None:
             raise ConfigError(
@@ -171,7 +180,7 @@ class ModuleConfiguration:
             effective = self.effective(base, revisions[0]) if revisions else base
         except ConfigError as exc:
             message = f"Saved module revision {revisions[0].id} cannot be applied. {exc}"
-            if history:
+            if history or recover:
                 return ModuleConfigurationState(base, base, revisions, message)
             raise ConfigError(f"{message} Open Modules to restore a previous revision.") from exc
         return ModuleConfigurationState(base, effective, revisions)
@@ -188,15 +197,24 @@ class ModuleConfiguration:
             fields = json.loads(settings_json)
             if not isinstance(fields, dict) or fields.keys() - _MODULE_FIELDS:
                 raise ValueError
+            if "execution" in fields:
+                execution = fields["execution"]
+                if not isinstance(execution, dict) or set(execution) != {"default_profile"}:
+                    raise ValueError
+                fields["execution"] = {
+                    **base.manifest.execution.model_dump(mode="json", exclude_unset=True),
+                    **execution,
+                }
             updated = Manifest.model_validate(
                 {**base.manifest.model_dump(mode="json", exclude_unset=True), **fields}
             )
         except ValueError as exc:
             raise ConfigError(f"{label} is invalid") from exc
         network_allowed = base.manifest.execution.network != "denied"
-        if "profiles" in fields or network_allowed:
+        profile_changes = bool({"profiles", "execution"} & fields.keys())
+        if profile_changes or network_allowed:
             registry = self.registry or load_registry(self.store)
-            if "profiles" in fields:
+            if profile_changes:
                 _check_profile_changes(base.manifest, updated, registry)
             if network_allowed:
                 _check_network_changes(base.manifest, updated, registry)
@@ -250,11 +268,18 @@ class ModuleConfiguration:
         draft_json = draft.model_dump(mode="json")
         if any(base_json[key] != draft_json[key] for key in base_json.keys() - _MODULE_FIELDS):
             raise ConfigError(
-                "A module revision can only change checks, plugin checks, integrations or profiles."
+                "A module revision can only change module settings, integrations or profiles."
             )
         settings = {
             key: draft_json[key] for key in _MODULE_FIELDS if base_json[key] != draft_json[key]
         }
+        if "execution" in settings:
+            default = draft.execution.default_profile
+            if draft.execution != base.manifest.execution.model_copy(
+                update={"default_profile": default}
+            ):
+                raise ConfigError("A local revision may only set the default profile in execution.")
+            settings["execution"] = {"default_profile": default}
         if "integrations" in settings:
             settings["integrations"] = {
                 key: value

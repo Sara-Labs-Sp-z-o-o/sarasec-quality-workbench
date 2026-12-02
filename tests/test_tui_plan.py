@@ -125,7 +125,15 @@ async def test_plan_refuses_stale_profile(tmp_path: Path) -> None:
         path.write_text(yaml.safe_dump(data), encoding="utf-8")
         await pilot.press("p")
         assert not isinstance(app.screen, PlanScreen)
-        assert "unknown profile" in str(app.query_one("#selection", Static).render())
+        selection = app.query_one("#selection", Static)
+        assert "Profile no longer available. Press F5 on Targets." in str(selection.content)
+        await pilot.press("f5")
+        await app.workers.wait_for_complete()
+        await pilot.press("enter", "p")
+        plan = app.screen_stack[-1]
+        assert isinstance(plan, PlanScreen)
+        assert plan.plan.profile == "standard"
+    assert not store.list_runs(target_id="demo-app")
 
 
 async def test_plan_refuses_manifest_that_becomes_invalid(tmp_path: Path) -> None:
