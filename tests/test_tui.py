@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
@@ -20,7 +21,7 @@ from textual.geometry import Offset
 from textual.pilot import Pilot
 from textual.screen import Screen
 from textual.widgets import Button, Input, ListItem, ListView, Select, Static
-from tui_render_support import quit_with_ctrl_q
+from tui_render_support import quit_with_ctrl_q, render_text
 from typer.testing import CliRunner
 
 from sarasec.cli.app import app as cli_app
@@ -554,7 +555,7 @@ async def test_modules_recovers_an_incompatible_saved_revision(
     bad_revision = store.append_module_revision(record, base.digest, None, '{"target": {}}')
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press("down", "enter", "p")
+        await pilot.press("down", "enter", "r")
         assert "cannot be applied" in str(app.query_one("#selection", Static).render())
         await pilot.press("m")
         async with asyncio.timeout(5):
@@ -685,10 +686,10 @@ async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> 
         await check_footer(2, ["Navigation", "Actions", "More"])
 
         await pilot.press("escape", "p")
-        plan = await check_footer(2, ["Navigation", "More"])
+        plan = await check_footer(2, ["Navigation", "Actions", "More"])
         assert plan is not targets
         await pilot.resize_terminal(one_row, 24)
-        await check_footer(1, ["Navigation", "More"])
+        await check_footer(1, ["Navigation", "Actions", "More"])
         await pilot.press("escape")
         assert await check_footer(1, ["Navigation", "Actions", "More"]) is targets
 
@@ -918,10 +919,18 @@ async def test_target_registration_survives_a_failed_list_refresh(
         await pilot.press("a")
         screen = app.screen
         assert isinstance(screen, TargetRegistrationScreen)
-        screen.query_one(Input).value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        field = screen.query_one(Input)
+        field.value = str(Path("examples/targets/demo/sarasec.yaml").resolve())
+        button = screen.query_one("#register-target", Button)
+        async with asyncio.timeout(5):
+            while not field.has_focus:
+                await pilot.pause(0.02)
         broken = True
-        await pilot.press("enter", "enter")
-        await app.workers.wait_for_complete()
+        await pilot.press("enter")
+        async with asyncio.timeout(5):
+            while not button.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("enter")
         status = app.query_one("#status", Static)
         async with asyncio.timeout(5):
             while "Press F5 to retry" not in str(status.content):
@@ -1056,3 +1065,75 @@ def test_profile_added_gate_requires_owner_and_remains_local(tmp_path: Path) -> 
     assert "security.sast" in config.load().effective.manifest.effective_profiles()["pre-commit"]
     ci = ModuleConfiguration(store, "demo-app", PluginRegistry(), context=Context.PULL_REQUEST)
     assert ci.load().effective == load_manifest(path)
+
+
+async def test_settings_inspects_effective_config_and_reaches_existing_editors(
+    tmp_path: Path,
+) -> None:
+    from sarasec.tui.modules import ModulesScreen
+    from sarasec.tui.plan import PlanScreen
+    from sarasec.tui.settings import TargetSettingsScreen
+
+    store, path = register_demo(tmp_path)
+    original = path.read_bytes()
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(36, 12)) as pilot:
+        await pilot.press("down", "enter")
+        target_footer = app.screen.query_one(ShortcutFooter)
+        async with asyncio.timeout(5):
+            while True:
+                keys = target_footer.query(ShortcutKey)
+                navigation = {
+                    key.active.binding.action: key
+                    for key in keys
+                    if key.active.binding.action in {"overview", "settings"}
+                }
+                if len(navigation) == 2 and all(key.region.area for key in navigation.values()):
+                    break
+                await pilot.pause(0.02)
+        for key in navigation.values():
+            assert target_footer.region.contains_region(key.region)
+        await pilot.press("s")
+        async with asyncio.timeout(5):
+            while True:
+                settings = app.screen
+                if isinstance(settings, TargetSettingsScreen):
+                    report = settings.query_one("#target-settings-report", Static)
+                    if isinstance(report.content, Group):
+                        break
+                await pilot.pause(0.02)
+        report = settings.query_one("#target-settings-report", Static)
+        text = render_text(report.content)
+        assert "TARGET SETTINGS" in text and "demo-app" in text
+        assert "Repository manifest" in text and "Local store" in text
+        assert "NETWORK CONFIGURATION" in text and "denied" in text
+        assert "CI artifact ingestion" in text and "PostHog signals" in text
+        await pilot.resize_terminal(80, 12)
+        await pilot.resize_terminal(36, 12)
+        await pilot.press("end")
+        viewport = settings.query_one(VerticalScroll)
+        footer = settings.query_one(ShortcutFooter)
+        async with asyncio.timeout(5):
+            while viewport.scroll_y <= 0 or footer.region.width != 36:
+                await pilot.pause(0.02)
+            while True:
+                shortcuts = list(footer.query(ShortcutKey))
+                if len(shortcuts) >= 6 and all(key.region.area for key in shortcuts):
+                    break
+                await pilot.pause(0.02)
+        for key in shortcuts:
+            assert footer.region.contains_region(key.region)
+        await pilot.press("m")
+        assert isinstance(app.screen, ModulesScreen)
+        await pilot.press("escape")
+        async with asyncio.timeout(5):
+            while not settings.is_active:
+                await pilot.pause(0.02)
+        assert settings.focused is viewport
+        await app.workers.wait_for_complete()
+        await pilot.press("p")
+        assert isinstance(app.screen_stack[-1], PlanScreen)
+        await pilot.press("escape")
+        assert settings.is_active
+    assert path.read_bytes() == original
+    assert not store.list_runs(target_id="demo-app")

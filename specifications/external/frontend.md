@@ -121,7 +121,11 @@ Save local overrides per target as versioned revisions in the workbench's SQLite
 
 Select a profile on Targets, then open Modules and press `B` to edit its check membership. Use Space to toggle checks and `Ctrl+Enter` to apply the list to the draft. Review it with `D` and save with `Ctrl+S`. The revision applies to local plans. CI continues to use the repository manifest. Adding an active gate prompts for an owner, and network check membership stays in the repository manifest.
 
+Press `S` on Targets to see the effective settings and their source. The Settings view links to the existing typed editors in Modules and shows configured network ceilings and integration modes.
+
 ## 5. Profile selection and execution safety
+
+Press `C` in Plan to preview Local, Pull request, Scheduled, or Manual. Local includes saved local revisions and offers run setup. The other contexts use the repository manifest and are available as previews. If a local revision prevents the Local plan from opening, Plan can show the repository preview with recovery details.
 
 **Fast:** quick changed-file lint, types, secrets and configured low-cost checks.  
 **Standard:** PR-quality determinism, tests, coverage, SAST and dependencies.  
