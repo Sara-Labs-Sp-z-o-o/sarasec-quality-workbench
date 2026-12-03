@@ -4,7 +4,7 @@ Ruff runs from the host's PATH, so the target needs no second linter installatio
 the target's ``pyproject.toml`` or ``ruff.toml`` as written. No rule selection is added or
 overridden. Rule codes are reported exactly as Ruff prints them, and the files Ruff would check
 (``--show-files``) are the coverage: a run that checked nothing is not a pass. Ruff's cache is
-disabled because the checkout is read-only.
+disabled, and fixes are explicitly disabled even when enabled in the target configuration.
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ def run(config: dict[str, Any]) -> Result:
     if version.returncode != 0 or match is None:
         raise CheckError("cannot determine the ruff version")
 
-    base = [ruff, "check", "--no-cache"]
+    base = [ruff, "check", "--no-cache", "--no-fix", "--no-fix-only"]
     tail = ["--", *paths]
     listing = _bundle.run_tool([*base, "--show-files", *tail])
     if listing.returncode != 0:

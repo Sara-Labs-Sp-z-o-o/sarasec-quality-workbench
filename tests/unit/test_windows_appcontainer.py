@@ -413,6 +413,7 @@ def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> No
     checkout.mkdir()
     target = checkout / "app.py"
     target.write_bytes(b"import os\n")
+    (checkout / "ruff.toml").write_text("fix = true\nfix-only = true\n")
 
     # A checkout-local executable with the same name must not replace the approved scanner.
     (checkout / "ruff.exe").write_bytes(b"not the installed Ruff executable")

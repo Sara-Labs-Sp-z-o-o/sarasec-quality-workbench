@@ -6,7 +6,7 @@ Each check takes over an existing built-in module key through a registered alias
 
 | Check | Alias | Evidence | Coverage reported |
 |---|---|---|---|
-| `org.sarasec.quality/ruff` | `quality.ruff` | Runs Ruff from the host `PATH` with the target's own configuration | Files Ruff would check (`--show-files`) |
+| `org.sarasec.quality/ruff` | `quality.ruff` | Runs Ruff from the host `PATH` with the target's lint configuration and disables automatic fixes and caching | Files Ruff would check (`--show-files`) |
 | `org.sarasec.quality/mypy` | `quality.mypy` | Runs mypy with the target's own configuration | Source files mypy reports as checked |
 | `org.sarasec.quality/typescript` | `quality.typescript` | Ingests `tsc --noEmit --pretty false --listFiles` output | Project source files in the listing |
 | `org.sarasec.quality/eslint` | `quality.eslint` | Ingests `eslint --format json` output | Files ESLint reports as linted (ignored files excluded) |
