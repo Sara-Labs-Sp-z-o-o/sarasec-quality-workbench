@@ -288,7 +288,7 @@ def test_offline_artifacts_use_bounded_batches_and_keep_plan_order(
 ) -> None:
     from sarasec.core.snapshot import snapshot_tree as real
 
-    keys = ("tests", "coverage", "typescript", "eslint", "performance_budget")
+    keys = ("tests", "coverage_regression", "typescript", "eslint", "performance_budget")
     plan, manifest, adapters = _artifact_plan(demo_manifest, *keys)
     unlocked = replace(
         plan.entries[-1], plugin=plugin(check_id="org.sarasec.quality/performance_budget")
@@ -330,13 +330,13 @@ def test_offline_artifacts_use_bounded_batches_and_keep_plan_order(
     )
     assert record.status is RunStatus.PASSED
     assert tuple(module.key for module in record.modules) == keys
-    assert record.scanner_versions["shared"] == "coverage"
+    assert record.scanner_versions["shared"] == "coverage_regression"
     assert len(snapshots) == 5  # before, after the two-reader group, and after each serial check
     assert progress == [
         ("tests", False),
-        ("coverage", False),
+        ("coverage_regression", False),
         ("tests", True),
-        ("coverage", True),
+        ("coverage_regression", True),
         ("typescript", False),
         ("typescript", True),
         ("eslint", False),

@@ -156,6 +156,7 @@ _ARTIFACT_CHECKS = frozenset(
     for name in (
         "changed_coverage",
         "coverage",
+        "coverage_regression",
         "eslint",
         "performance_budget",
         "test_history",
