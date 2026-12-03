@@ -8,6 +8,7 @@ import sys
 import zlib
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
 
 TUI_PATHS = {
     "README.md",
@@ -40,6 +41,11 @@ SCREENSHOT_LINK = re.compile(
     r"|((?:\./)?docs/assets/screenshots/[^>\s)]+))"
     r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)"""
 )
+README_LINK = re.compile(
+    r"(?<!\\)\[[^\]\n]+\]\(\s*(?:<([^>\n]+)>|([^<>\s()]+))"
+    r"(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'))?\s*\)"
+)
+INLINE_CODE = re.compile(r"(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
 HTML_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.S)
 MARKDOWN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -182,6 +188,39 @@ def _readme_prose(text: str) -> str:
     return "\n".join(lines)
 
 
+def readme_link_errors(root: Path) -> list[str]:
+    """Check local file destinations in the README and documentation index."""
+    errors: list[str] = []
+    root = root.resolve()
+    for relative in (Path("README.md"), Path("docs/README.md")):
+        readme = root / relative
+        try:
+            if readme.is_symlink() or not readme.resolve().is_relative_to(root):
+                raise ValueError("README must be a regular file in the checkout")
+            prose = INLINE_CODE.sub("code", _readme_prose(readme.read_text(encoding="utf-8")))
+        except (OSError, ValueError, RuntimeError) as exc:
+            errors.append(f"Cannot check links in {relative.as_posix()}: {exc}")
+            continue
+        for angled, plain in README_LINK.findall(prose):
+            destination = angled or plain
+            try:
+                url = urlsplit(destination)
+                if url.scheme or url.netloc or not url.path:
+                    continue
+                path = unquote(url.path)
+                absolute = (
+                    (root / path.lstrip("/")) if path.startswith("/") else readme.parent / path
+                )
+                target = absolute.resolve()
+                if not target.is_relative_to(root) or not target.exists():
+                    raise ValueError("missing path in the checkout")
+            except (OSError, ValueError, RuntimeError) as exc:
+                errors.append(
+                    f"Invalid local link in {relative.as_posix()}: {destination!r} ({exc})"
+                )
+    return errors
+
+
 def _valid_png(path: Path) -> bool:
     with path.open("rb") as source:
         size = os.fstat(source.fileno()).st_size
@@ -262,8 +301,10 @@ def main() -> int:
             return 0
         case ["docs"]:
             return check_docs(Path(os.environ["GITHUB_EVENT_PATH"]), os.environ["GITHUB_SHA"])
-        case ["screenshots"]:
-            errors = screenshot_errors(Path.cwd())
+        case ["screenshots" | "readme-links" as check]:
+            errors = (screenshot_errors if check == "screenshots" else readme_link_errors)(
+                Path.cwd()
+            )
             for error in errors:
                 print(error, file=sys.stderr)
             return int(bool(errors))
@@ -273,7 +314,7 @@ def main() -> int:
                 print(error, file=sys.stderr)
             return int(bool(errors))
         case _:
-            sys.exit("Usage: ci_lanes.py {classify|docs|screenshots|required}")
+            sys.exit("Usage: ci_lanes.py {classify|docs|screenshots|readme-links|required}")
 
 
 if __name__ == "__main__":

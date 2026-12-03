@@ -52,6 +52,36 @@ def test_readme_screenshot_gallery_is_complete() -> None:
     assert not LANES["screenshot_errors"](REPO)
 
 
+def test_readme_local_links_exist() -> None:
+    assert not LANES["readme_link_errors"](REPO)
+
+
+def test_readme_link_check_ignores_external_links_and_examples(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide here.md").write_text("# Guide\n", encoding="utf-8")
+    (docs / "README.md").write_text("[Home](../README.md)\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text(
+        "\n".join(
+            (
+                "[Guide](<docs/guide here.md#guide>)",
+                '[Root](/docs/guide%20here.md "Guide")',
+                "[External](https://example.test/absent)",
+                "[Section](#anchor)",
+                "`[Inline example](file.md)`",
+                "<!-- [Hidden](file.md) -->",
+                "```markdown\n[Example](file.md)\n```",
+                "[`Missing`](docs/missing.md)",
+                "[Outside](../outside.md)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    errors = LANES["readme_link_errors"](tmp_path)
+    assert len(errors) == 2
+    assert "docs/missing.md" in errors[0] and "../outside.md" in errors[1]
+
+
 def test_screenshot_check_catches_absent_markdown_and_invalid_file(tmp_path: Path) -> None:
     gallery = tmp_path / LANES["GALLERY"]
     gallery.mkdir(parents=True)

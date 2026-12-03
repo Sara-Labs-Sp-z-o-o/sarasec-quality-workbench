@@ -46,9 +46,11 @@ jobs:
         with:
           python-version: ${{ env.CI_PYTHON_VERSION }}
       - &check-screenshots
-        name: Verify the README screenshot gallery
+        name: Verify README local links and the screenshot gallery
         if: runner.os == 'Linux'
-        run: python3 .github/scripts/ci_lanes.py screenshots
+        run: |
+          python3 .github/scripts/ci_lanes.py readme-links
+          python3 .github/scripts/ci_lanes.py screenshots
       - &install-bubblewrap
         name: Install bubblewrap (Linux sandbox)
         if: runner.os == 'Linux'
