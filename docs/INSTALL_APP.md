@@ -2,8 +2,8 @@
 
 Extract the entire archive to a folder you can write to. The archive includes the Python runtime, SaraSec and synthetic demo files. Keep the launcher next to the `runtime` and `demo` directories.
 
-- **Windows x64.** Open PowerShell in the extracted folder and run `.\sarasec.cmd`. You can also double-click `sarasec.cmd` to open the terminal app.
-- **Linux x64.** Extract the archive with `tar -xzf`, open the extracted folder and run `./sarasec`. Local checks need Bubblewrap with working unprivileged user namespaces.
+- **Windows x64.** Open PowerShell in the extracted folder and run `.\sarasec.cmd`. You can also double-click `sarasec.cmd` to open the terminal app. Use a local NTFS folder for AppContainer checks.
+- **Linux x64.** Extract the archive with `tar -xzf`, open the extracted folder and run `./sarasec`. Use a glibc-based distribution. Local checks need Bubblewrap with working unprivileged user namespaces.
 
 Run the same launcher with `--help` for CLI commands. The examples below use the Linux launcher. In PowerShell, substitute `.\sarasec.cmd` for `./sarasec`.
 
@@ -24,3 +24,9 @@ The standard profile reads the bundled JUnit and LCOV reports without network ac
 ```
 
 Open the terminal app through the launcher to select the demo target and inspect its run history. The first-party artifact readers work without separately installed scanner tools. Other checks may require external tools or additional configuration.
+
+## Move or upgrade the app
+
+From the new extracted folder, run `./sarasec plugins bundle add --upgrade` to update the bundled check registration. If you registered the included demo, run `./sarasec targets add demo/sarasec.yaml` again to update its location. On Windows, use `.\sarasec.cmd` for both commands. Run history is stored in your user profile.
+
+`BUILD-INFO.json` identifies the source commit, package version and bundled Python build.

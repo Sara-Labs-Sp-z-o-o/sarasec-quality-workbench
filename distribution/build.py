@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import platform
 import shutil
 import subprocess
@@ -46,21 +47,34 @@ def build(output: Path) -> Path:
     if sys.platform not in RUNTIMES or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise SystemExit("Portable preview packages build on x64 Linux or x64 Windows.")
     target, triple, digest, python_path, archive_format = RUNTIMES[sys.platform]
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
-        "version"
-    ]
-    name = f"sarasec-{version}-{target}"
     uv = shutil.which("uv")
     if uv is None:
         raise SystemExit("Install uv to build the portable app.")
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, encoding="ascii"
+    ).strip()
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
 
-    def run_uv(*args: str | Path) -> None:
-        subprocess.run([uv, *args], cwd=ROOT, check=True)
-
     with tempfile.TemporaryDirectory(prefix="sarasec-build-", dir=output) as temp:
         staging = Path(temp)
+        source = staging / "source"
+        source.mkdir()
+        source_archive = staging / "source.tar"
+        subprocess.run(
+            ["git", "archive", "--format=tar", "--output", source_archive, commit],
+            cwd=ROOT,
+            check=True,
+        )
+        with tarfile.open(source_archive, "r:") as snapshot:
+            snapshot.extractall(source, filter="data")
+        project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        version = project["version"]
+        name = f"sarasec-{version}-{target}"
+
+        def run_uv(*args: str | Path) -> None:
+            subprocess.run([uv, *args], cwd=source, check=True)
+
         archive = staging / "python.tar.gz"
         filename = f"cpython-{PYTHON_VERSION}%2B{PYTHON_BUILD}-{triple}-install_only.tar.gz"
         url = f"{PYTHON_RELEASE}/{filename}"
@@ -87,11 +101,20 @@ def build(output: Path) -> Path:
 
         launcher = "sarasec.cmd" if sys.platform == "win32" else "sarasec"
         launcher_path = app / launcher
-        shutil.copyfile(ROOT / "distribution" / launcher, launcher_path)
+        shutil.copyfile(source / "distribution" / launcher, launcher_path)
         launcher_path.chmod(0o755)
-        shutil.copytree(ROOT / "examples" / "targets" / "artifact-demo", app / "demo")
-        shutil.copyfile(ROOT / "LICENSE", app / "LICENSE")
-        shutil.copyfile(ROOT / "docs" / "INSTALL_APP.md", app / "README.md")
+        shutil.copytree(source / "examples" / "targets" / "artifact-demo", app / "demo")
+        shutil.copyfile(source / "LICENSE", app / "LICENSE")
+        shutil.copyfile(source / "docs" / "INSTALL_APP.md", app / "README.md")
+        info = {
+            "version": version,
+            "platform": target,
+            "source_commit": commit,
+            "python_version": PYTHON_VERSION,
+            "python_build": PYTHON_BUILD,
+            "python_archive_sha256": digest,
+        }
+        (app / "BUILD-INFO.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         packed = Path(shutil.make_archive(str(staging / name), archive_format, staging, name))
         result = output / packed.name
         packed.replace(result)

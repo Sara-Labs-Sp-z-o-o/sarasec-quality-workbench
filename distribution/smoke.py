@@ -29,6 +29,9 @@ def smoke(output: Path) -> None:
         else:
             shutil.unpack_archive(archive, root, filter="data")
         (app,) = root.iterdir()
+        build_info = json.loads((app / "BUILD-INFO.json").read_text(encoding="utf-8"))
+        if source := os.environ.get("GITHUB_SHA"):
+            assert build_info["source_commit"] == source, build_info
         work = root / "operator workspace"
         work.mkdir()
         target = app / "demo"
@@ -42,7 +45,9 @@ def smoke(output: Path) -> None:
         }
         env["SARASEC_HOME"] = str(root / "state")
         env["NO_COLOR"] = "1"
-        env["PATH"] = os.defpath
+        empty_path = root / "empty path"
+        empty_path.mkdir()
+        env["PATH"] = str(empty_path)
         if windows:
             system = Path(os.environ["SystemRoot"]) / "System32"
             env["PATH"] = str(system)
@@ -71,7 +76,16 @@ def smoke(output: Path) -> None:
             return result.stdout
 
         assert "tui" in invoke("--help")
+        assert invoke("version").strip() == build_info["version"], build_info
         invoke("plugins", "bundle", "add")
+        invoke("targets", "add", target / "sarasec.yaml")
+
+        # Registrations store absolute paths and are re-established after moving the app.
+        relocated = root / "moved SaraSec"
+        app.rename(relocated)
+        launcher = relocated / launcher.name
+        target = relocated / "demo"
+        invoke("plugins", "bundle", "add", "--upgrade")
         invoke("targets", "add", target / "sarasec.yaml")
         plan = invoke("plan", "--target", "artifact-demo", "--profile", "fast", "--dry-run")
         assert "network denied" in plan and "adapter registered" in plan, plan

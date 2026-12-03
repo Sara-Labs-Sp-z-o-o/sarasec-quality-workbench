@@ -1,5 +1,10 @@
 #!/bin/sh
-root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+case "$0" in
+    */*) directory=${0%/*} ;;
+    *) directory=. ;;
+esac
+root=$(CDPATH= cd -- "$directory" && pwd -P) || exit 1
+export PATH="$root/runtime/bin${PATH:+:$PATH}"
 if [ "$#" -eq 0 ]; then
     set -- tui
 fi
