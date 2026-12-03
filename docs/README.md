@@ -21,7 +21,7 @@ See the [terminal UI design guide](TUI_DESIGN.md) for layout, status, and keyboa
 | Task | Guide |
 |---|---|
 | Install and run the first demo | [Getting started](../README.md#getting-started), [keyboard walkthrough](../README.md#plan-and-run-from-the-tui), and [offline CLI walkthrough](DEFAULT_BUNDLE.md#try-the-offline-artifact-demo) |
-| Configure a target or change a profile | [Bundle modes and settings](DEFAULT_BUNDLE.md#configuration) and [policy and waivers](CI_AND_BASELINES.md#policy) |
+| Configure check modes and policy | [Bundle modes and settings](DEFAULT_BUNDLE.md#configuration) and [policy and waivers](CI_AND_BASELINES.md#policy) |
 | Find the scanners and their prerequisites | [Bundled checks](DEFAULT_BUNDLE.md) and [Windows scanner support](WINDOWS_SCANS.md) |
 | Understand what evidence is stored and shared | [Safety and data flow](DEFAULT_BUNDLE.md#safety-and-data-flow), [model advice consent and metadata](DEFAULT_BUNDLE.md#preview-then-explicitly-send-metadata), and [run retention](CI_AND_BASELINES.md#run-retention) |
 | Diagnose a failed or incomplete run | [Module outcomes](DEFAULT_BUNDLE.md#what-each-outcome-means), [CI exit codes](CI_AND_BASELINES.md#exit-codes), and [local state recovery](CI_AND_BASELINES.md#recover-local-state-from-a-backup) |
