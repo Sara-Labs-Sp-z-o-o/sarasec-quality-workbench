@@ -10,6 +10,7 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from textual.containers import VerticalScroll
 from textual.widgets import Collapsible, Input, ListView, Static
 
 from sarasec.config.loader import load_manifest
@@ -99,14 +100,31 @@ async def capture_screenshots(
             async with asyncio.timeout(10):
                 while not setup.ready:
                     await pilot.pause(0.02)
-            # Use the portable checkout argument and enter the synthetic revision.
+            # Keep the revision and the full comparison form in the same viewport.
+            await pilot.resize_terminal(size[0], 76)
             setup.query_one("#run-repo", Input).value = "."
-            setup.query_one("#run-head", Input).value = "b" * 40
-            setup.query_one("#run-comparison", Collapsible).collapsed = False
-            setup.query_one("#run-baseline-file", Input).focus()
+            revision = setup.query_one("#run-head", Input)
+            revision.value = "b" * 40
+            revision.cursor_position = 0
+            comparison = setup.query_one("#run-comparison", Collapsible)
+            comparison.collapsed = False
+            baseline = setup.query_one("#run-baseline-file", Input)
+            baseline.cursor_blink = False
+            baseline.focus(scroll_visible=False)
             await pilot.pause()
             await pilot.wait_for_scheduled_animations()
+            viewport = setup.query_one("#run-content", VerticalScroll)
+            viewport.scroll_home(animate=False, immediate=True)
+            async with asyncio.timeout(10):
+                while not (
+                    baseline.has_focus
+                    and viewport.content_region.contains_region(revision.region)
+                    and viewport.content_region.contains_region(comparison.region)
+                ):
+                    await pilot.pause(0.02)
+            await pilot.pause()
             capture("11-comparison-inputs.png")
+            await pilot.resize_terminal(*size)
             await pilot.press("escape", "h")
         else:
             await pilot.press("escape", "h")

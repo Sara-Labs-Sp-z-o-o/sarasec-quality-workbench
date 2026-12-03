@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 import yaml
@@ -112,9 +113,17 @@ def test_demo_capture_exports_the_expected_screens(
     assert "security.sast" in screens["02-modules.png"]
     assert "gate" in screens["02-modules.png"]
     if review_set:
-        setup = screens["11-comparison-inputs.png"]
-        assert "b" * 40 in setup
-        assert "Reading&#160;current&#160;checkout" not in setup
+        setup = ElementTree.fromstring(screens["11-comparison-inputs.png"])
+        rendered = "".join(
+            node.text or "" for node in setup.iter("{http://www.w3.org/2000/svg}text")
+        ).replace("\xa0", " ")
+        assert "b" * 40 in rendered
+        assert "Manually entered head is unverified" in rendered
+        assert "Exported baseline JSON instead of a stored run" in rendered
+        assert "Diff from git diff" in rendered
+        assert "Rename list from git diff" in rendered
+        assert "Path to a rename list" in rendered
+        assert "Reading current checkout" not in rendered
     assert "PLAN&#160;PREVIEW" in screens["03-run.png"]
     assert "regressed" in screens["04-findings.png"]
     assert "REMEDIATION" in screens["05-finding-detail.png"]
