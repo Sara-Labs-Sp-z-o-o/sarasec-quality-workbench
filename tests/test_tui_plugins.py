@@ -42,6 +42,40 @@ def test_plugin_draft_uses_descriptor_modes_and_validation(tmp_path: Path) -> No
     assert draft.diff() == ""
 
 
+async def test_modules_filter_by_registered_check_title(tmp_path: Path) -> None:
+    from textual.widgets import Input
+
+    from sarasec.bundle import BUNDLE_DIR
+    from sarasec.tui.app import WorkbenchApp
+    from sarasec.tui.models import RegistryTargetSource
+    from sarasec.tui.modules import ModulesScreen
+
+    package = BUNDLE_DIR / "quality"
+    store = Store(tmp_path / "state")
+    register_package(store, package, package_digest(package))
+    registry = load_registry(store)
+    manifest = load_manifest(Path("examples/targets/demo/sarasec.yaml")).manifest
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(80, 14)) as pilot:
+        screen = ModulesScreen(manifest, registry)
+        await app.push_screen(screen)
+        await pilot.press("slash")
+        query = screen.query_one("#module-filter", Input)
+        assert query.has_focus
+        query.value = "LINE COVERAGE REGRESSION"
+        async with asyncio.timeout(5):
+            while screen.visible_keys != ["org.sarasec.quality/coverage_regression"]:
+                await pilot.pause(0.02)
+
+        # An aliased check still opens its normal first-party row when searched by title.
+        check = registry.check("quality.ruff")
+        assert check is not None
+        query.value = check.check.title.upper()
+        async with asyncio.timeout(5):
+            while screen.visible_keys != ["quality.ruff"]:
+                await pilot.pause(0.02)
+
+
 @pytest.mark.parametrize("selected", [False, True])
 def test_editing_an_inherited_plugin_gate_is_not_a_promotion(
     tmp_path: Path, selected: bool

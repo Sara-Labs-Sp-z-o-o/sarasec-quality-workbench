@@ -89,6 +89,8 @@ This is an informational mockup; the UI must render actual state, not hardcoded 
 
 The Modules screen is an authoritative representation of **all installed workbench capabilities**. The list is generated from the common registry of default-bundle and independently installed plugin descriptors, not a handwritten second list. The host also displays a required but unavailable configured check as unavailable/incomplete; an absent optional package is not presented as an installed plugin. Plugin installation, modes and CI policy are separate concerns.
 
+Press `/` in Modules to filter by the check key, registered check ID, or display title.
+
 Each row shows at least: `key`, `display_name`, `category`, `current_mode`, `inherited_from`, `availability`, `last_result`, `last_run_sha`, `context_support`, `estimated_cost` and `requires_network`.
 
 Planned first-party module keys (identical to `backend.md`), preserved as aliases during migration to package-scoped plugin IDs:
