@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import runpy
 import subprocess
 from collections.abc import Callable
@@ -47,6 +48,21 @@ def test_tui_static_preserves_the_docs_diff_check() -> None:
     assert any(step.get("run") == command for step in docs)
     assert any(step.get("run") == command for step in tui)
     assert tui[0]["with"]["fetch-depth"] == 2
+
+
+def test_ci_external_actions_are_pinned_to_full_commits() -> None:
+    workflow = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    actions = {
+        step["uses"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if "uses" in step and not step["uses"].startswith("./")
+    }
+    assert actions
+    assert (
+        sorted(action for action in actions if not re.fullmatch(r"[^@]+@[0-9a-f]{40}", action))
+        == []
+    )
 
 
 def test_readme_screenshot_gallery_is_complete() -> None:
