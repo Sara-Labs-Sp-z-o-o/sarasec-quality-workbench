@@ -1657,10 +1657,11 @@ async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless
 
     def slow(screen: RunScreen) -> tuple[list[tuple[str, str]], dict[str, RunRecord], str]:
         started.set()
-        assert release.wait(10), "test did not release the baseline read"
-        result = original(screen)
-        finished.set()
-        return result
+        try:
+            assert release.wait(10), "test did not release the baseline read"
+            return original(screen)
+        finally:
+            finished.set()
 
     monkeypatch.setattr(RunScreen, "_read_baselines", slow)
     app = _demo_app(tmp_path)
@@ -1676,7 +1677,8 @@ async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless
             assert not finished.is_set()
         finally:
             release.set()
-        await _until(pilot, finished.is_set, "the detached screen's baseline read to finish")
+            if started.is_set():
+                await _until(pilot, finished.is_set, "the baseline read to finish")
         await pilot.pause()
         assert not screen.ready
 
