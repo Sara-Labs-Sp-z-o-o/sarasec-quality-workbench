@@ -17,6 +17,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 import pytest
+import yaml
 from rich.console import Group
 from rich.table import Table
 from rich.text import Text
@@ -764,6 +765,44 @@ async def test_modules_recovers_an_incompatible_saved_revision(
     state = ModuleConfiguration(store, "demo-app").load(history=True)
     assert state.effective.digest == base.digest
     assert len(state.revisions) == 2 and state.revisions[1] == bad_revision
+
+
+async def test_tui_rejects_production_scope_after_target_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, manifest = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+
+    def no_plan(*args: object, **kwargs: object) -> None:
+        pytest.fail("invalid target scope reached the planner")
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        home = app.screen
+        targets = app.query_one("#targets", ListView)
+        async with asyncio.timeout(10):
+            while not targets.children or not targets.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press("down", "enter")
+        async with asyncio.timeout(10):
+            while app.selected_target is None:
+                await pilot.pause(0.02)
+        assert not app.query_one("#run-target", Button).disabled
+
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["execution"]["network"] = "allowed"
+        data["network_tests"] = {
+            "allowed_environments": ["production"],
+            "allowed_hosts": ["service.example.invalid"],
+        }
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+        monkeypatch.setattr("sarasec.tui.app.build_plan", no_plan)
+
+        for key, action in (("p", "plan"), ("r", "run")):
+            await pilot.press(key)
+            assert app.screen is home
+            status = render_text(home.query_one("#selection", Static).content)
+            assert f"Cannot open {action}: manifest failed validation" in status
+    assert not store.list_runs()
 
 
 async def test_target_replacement_requires_the_tui_to_refresh(tmp_path: Path) -> None:
