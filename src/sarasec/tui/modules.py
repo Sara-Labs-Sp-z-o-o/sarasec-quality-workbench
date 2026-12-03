@@ -852,21 +852,35 @@ class ModulesScreen(Screen[None]):
         if self.store is not None:
             self.action_reload_results()
 
+    def _record_label(self) -> Static | None:
+        if (
+            not self.is_attached
+            or not self.query("#module-table")
+            or not self.query("#module-filter")
+        ):
+            return None
+        return next(iter(self.query("#modules-recorded-run").results(Static)), None)
+
     @work(exclusive=True)
     async def action_reload_results(self) -> None:
-        if self.store is None:
+        if self.store is None or (current := self._record_label()) is None:
             return
         self.record = None
-        current = self.query_one("#modules-recorded-run", Static)
         current.update("Loading latest attempt…")
         self.refresh_rows()
         target = self.draft.manifest().target
+        record = None
         try:
-            self.record, note = await asyncio.to_thread(
+            record, note = await asyncio.to_thread(
                 read_latest_attempt, self.store, target.id, target.repository
             )
         except (StoreError, OSError, sqlite3.Error, ValueError) as exc:
             note = Text(f"Cannot load latest attempt: {clean(exc)}", style="red", overflow="fold")
+        # Children can detach before the screen itself finishes closing.
+        current = self._record_label()
+        if current is None:
+            return
+        self.record = record
         if self.record is not None:
             note = Text(overflow="fold")
             note.append("LATEST ATTEMPT  ", style="bold cyan")
