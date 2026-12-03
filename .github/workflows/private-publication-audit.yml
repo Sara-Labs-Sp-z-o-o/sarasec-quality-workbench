@@ -65,4 +65,62 @@ jobs:
           identities = {s.lower() for s in raw_identities if s.strip()}
           other = {s for s in identities if not s.endswith("@users.noreply.github.com")}
           print("Distinct Git email addresses:", len(identities), "non-GitHub-noreply:", len(other))
+
+          def kind(address):
+              user, _, host = address.lower().partition("@")
+              if host == "users.noreply.github.com" or (user == "noreply" and host == "github.com"):
+                  return "GitHub relay or service"
+              if host in {"example.com", "example.org", "example.net", "localhost"} or host.endswith((".invalid", ".example", ".test", ".local")):
+                  return "reserved or local"
+              return "ordinary"
+
+          print("Git identity classifications:", dict(collections.Counter(map(kind, identities))))
+          represented = set()
+          for row in git("log", "--all", "--format=%H%x00%ae%x00%ce").decode("utf-8", "replace").splitlines():
+              commit, *addresses = row.split("\0")
+              for address in addresses:
+                  normalized = address.lower()
+                  if address and kind(address) == "ordinary" and normalized not in represented:
+                      represented.add(normalized)
+                      print("Ordinary-email commit metadata example:", commit[:12])
+
+          emails = re.compile(rb"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,63}", re.I)
+          intranet = re.compile(rb"https?://[A-Z0-9.-]+\.(?:internal|corp|local)(?=[/:?\s'\"]|$)", re.I)
+          candidates = collections.defaultdict(set)
+          objects = git("rev-list", "--all", "--objects").splitlines()
+          metadata = subprocess.check_output(
+              ["git", "cat-file", "--batch-check=%(objecttype) %(objectname) %(objectsize) %(rest)"],
+              input=b"\n".join(objects) + b"\n",
+          ).splitlines()
+          scanned = ignored_binary = ignored_large = 0
+          with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as blobs:
+              for row in metadata:
+                  entry = row.split(maxsplit=3)
+                  if len(entry) != 4 or entry[0] != b"blob":
+                      continue
+                  _, oid, size_bytes, path_bytes = entry
+                  size = int(size_bytes)
+                  if size > 2 * 1024 * 1024:
+                      ignored_large += 1
+                      continue
+                  blobs.stdin.write(oid + b"\n")
+                  blobs.stdin.flush()
+                  blobs.stdout.readline()
+                  data = blobs.stdout.read(size)
+                  blobs.stdout.read(1)
+                  if b"\0" in data:
+                      ignored_binary += 1
+                      continue
+                  scanned += 1
+                  path = path_bytes.decode("utf-8", "replace")
+                  if any(kind(match.group().decode()) == "ordinary" for match in emails.finditer(data)):
+                      candidates["email-like content"].add(path)
+                  if intranet.search(data):
+                      candidates["intranet-like URL"].add(path)
+              blobs.stdin.close()
+              if blobs.wait():
+                  raise SystemExit("Unable to read historical objects")
+          print("Historical text blob coverage:", scanned, "binary:", ignored_binary, "over 2 MiB:", ignored_large)
+          for label, paths in sorted(candidates.items()):
+              print("Privacy content candidates:", json.dumps([label, sorted(paths)]))
           PY
