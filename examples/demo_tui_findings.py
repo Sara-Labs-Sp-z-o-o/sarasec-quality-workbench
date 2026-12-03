@@ -73,9 +73,16 @@ async def capture_screenshots(
         await pilot.pause()
         capture("01-targets.png")
         await pilot.press("m")
-        if not isinstance(app.screen, ModulesScreen):
+        modules = app.screen
+        if not isinstance(modules, ModulesScreen):
             raise RuntimeError("Could not open Modules")
+        async with asyncio.timeout(10):
+            while modules.record is None:
+                await pilot.pause(0.02)
+        await pilot.resize_terminal(size[0], 62)
+        await pilot.pause()
         capture("02-modules.png")
+        await pilot.resize_terminal(*size)
         await pilot.press("escape", "p")
         if not isinstance(app.screen, PlanScreen):
             raise RuntimeError("Could not open the plan")
@@ -92,9 +99,9 @@ async def capture_screenshots(
             async with asyncio.timeout(10):
                 while not setup.ready:
                     await pilot.pause(0.02)
-            # Use the portable checkout argument and omit the host's current Git revision.
+            # Use the portable checkout argument and enter the synthetic revision.
             setup.query_one("#run-repo", Input).value = "."
-            setup.query_one("#run-head", Input).value = ""
+            setup.query_one("#run-head", Input).value = "b" * 40
             setup.query_one("#run-comparison", Collapsible).collapsed = False
             setup.query_one("#run-baseline-file", Input).focus()
             await pilot.pause()

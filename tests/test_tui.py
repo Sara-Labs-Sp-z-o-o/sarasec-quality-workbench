@@ -108,6 +108,12 @@ def test_demo_capture_exports_the_expected_screens(
     assert "examples/targets/demo/sarasec.yaml" in screens["01-targets.png"]
     assert all(str(repo).replace(" ", "&#160;") not in svg for svg in screens.values())
     assert "quality.ruff" in screens["02-modules.png"]
+    assert "security.sast" in screens["02-modules.png"]
+    assert "gate" in screens["02-modules.png"]
+    if review_set:
+        setup = screens["11-comparison-inputs.png"]
+        assert "b" * 40 in setup
+        assert "Reading&#160;current&#160;checkout" not in setup
     assert "PLAN&#160;PREVIEW" in screens["03-run.png"]
     assert "regressed" in screens["04-findings.png"]
     assert "REMEDIATION" in screens["05-finding-detail.png"]
