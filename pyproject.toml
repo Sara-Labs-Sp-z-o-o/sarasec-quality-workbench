@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sarasec-quality-workbench"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Deterministic quality and security verification for AI-assisted software development."
 license = "MIT"
 readme = "README.md"
