@@ -10,13 +10,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-from build import sha256
-from tui_terminal_support import verify_terminal
+from build import ROOT, sha256
 
 STANDARD_RULES = {"test.failed", "coverage.below-threshold", "coverage.branch-below-threshold"}
 
 
 def smoke(output: Path) -> None:
+    # Reuse the terminal driver used by the source-install smoke test.
+    sys.path.insert(0, str(ROOT / "tests"))
+    try:
+        from tui_terminal_support import verify_terminal
+    finally:
+        sys.path.pop(0)
+
     windows = sys.platform == "win32"
     (archive,) = output.glob("*.zip" if windows else "*.tar.gz")
     check = archive.with_name(archive.name + ".sha256").read_text(encoding="utf-8")
