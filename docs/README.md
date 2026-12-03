@@ -16,20 +16,16 @@ The repository's [root README](../README.md) is the landing page. This index kee
 
 See the [terminal UI design guide](TUI_DESIGN.md) for layout, status, and keyboard conventions.
 
-## Documentation deliverables as implementation progresses
+## Operator guides
 
-Add these focused guides when their underlying commands have been implemented and tested:
-
-| Guide | Must answer |
+| Task | Guide |
 |---|---|
-| Getting started | Windows/Linux install, prerequisites, first safe demo scan, uninstall |
-| Configuration | target manifests, profiles, effective config, toggles, local overrides versus version-controlled CI policy |
-| Scanners and capabilities | which binaries are needed, supported inputs, skipped/unavailable behavior, runtime budgets |
-| Architecture | typed contracts, adapters, runner isolation, SQLite lifecycle, plugin extensibility |
-| Safety and privacy | data classifications, no-source-writes rule, advisory AI sharing, staging test permissions |
-| Troubleshooting | missing scanners, invalid config, unavailable tool, offline behavior, crash/report recovery |
-
-Every guide should use copy-pasteable tested commands, a clear applicability/version statement, and links back to the relevant reference documentation. Do not add dead-end navigation entries for pages that do not yet exist.
+| Install and run the first demo | [Getting started](../README.md#getting-started), [keyboard walkthrough](../README.md#plan-and-run-from-the-tui), and [offline CLI walkthrough](DEFAULT_BUNDLE.md#try-the-offline-artifact-demo) |
+| Configure a target or change a profile | [Bundle modes and settings](DEFAULT_BUNDLE.md#configuration) and [policy and waivers](CI_AND_BASELINES.md#policy) |
+| Find the scanners and their prerequisites | [Bundled checks](DEFAULT_BUNDLE.md) and [Windows scanner support](WINDOWS_SCANS.md) |
+| Understand what evidence is stored and shared | [Safety and data flow](DEFAULT_BUNDLE.md#safety-and-data-flow), [model advice consent and metadata](DEFAULT_BUNDLE.md#preview-then-explicitly-send-metadata), and [run retention](CI_AND_BASELINES.md#run-retention) |
+| Diagnose a failed or incomplete run | [Module outcomes](DEFAULT_BUNDLE.md#what-each-outcome-means), [CI exit codes](CI_AND_BASELINES.md#exit-codes), and [local state recovery](CI_AND_BASELINES.md#recover-local-state-from-a-backup) |
+| Upgrade or remove the bundled checks | [Bundle lifecycle commands](DEFAULT_BUNDLE.md#install-upgrade-and-remove) |
 
 ## Repository presentation standards
 
