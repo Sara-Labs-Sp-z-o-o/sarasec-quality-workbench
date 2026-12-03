@@ -892,7 +892,10 @@ class ModulesScreen(Screen[None]):
             if query in key.casefold()
             or (
                 (registered := self.draft.registered(key)) is not None
-                and query in registered.check_id.casefold()
+                and (
+                    query in registered.check_id.casefold()
+                    or query in registered.check.title.casefold()
+                )
             )
         ]
         table.clear(columns=True)
