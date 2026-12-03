@@ -96,7 +96,9 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
                 while not condition():
                     await pilot.pause(0.02)
 
-        await pilot.press("down", "enter", "m")
+        await pilot.press("down", "enter")
+        await wait_for(lambda: app.selected_target is not None)
+        await pilot.press("m")
         await wait_for(
             lambda: (
                 isinstance(app.screen, ModulesScreen)
@@ -104,8 +106,9 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
                 and "quality.coverage" in app.screen.visible_keys
             )
         )
-        modules = app.screen
-        assert isinstance(modules, ModulesScreen)
+        active = app.screen
+        assert isinstance(active, ModulesScreen)
+        modules: ModulesScreen = active
         modules.query_one(DataTable).move_cursor(row=modules.visible_keys.index("quality.coverage"))
         await pilot.press("enter")
         await wait_for(
@@ -119,11 +122,15 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
         assert option.disabled and option.value == "0"
         override = screen.query_one("#override-min_line_percent", Checkbox)
         override.focus()
-        await pilot.press("space", "down")
-        assert screen.focused is option and not option.disabled
+        await wait_for(lambda: override.has_focus)
+        await pilot.press("space")
+        await wait_for(lambda: override.value and option.display and not option.disabled)
+        await pilot.press("down")
+        await wait_for(lambda: option.has_focus)
         option.value = "101"
         apply = screen.query_one("#apply-fields", Button)
         apply.focus()
+        await wait_for(lambda: apply.has_focus)
         await pilot.press("enter")
         status = screen.query_one("#plugin-field-status", Static)
         await wait_for(lambda: "outside [0, 100]" in str(status.render()))
@@ -135,6 +142,7 @@ async def test_typed_plugin_fields_validate_and_preserve_inherited_defaults(tmp_
         override.value = True
         await wait_for(lambda: not apply.has_class("-active") and option.display)
         apply.focus()
+        await wait_for(lambda: apply.has_focus)
         await pilot.press("enter")
 
         def settings_applied() -> bool:
