@@ -32,7 +32,7 @@ Do not add broken README image links before the corresponding images are committ
 The README's demo capture command generates all five core screenshots from the same synthetic run. It uses a 100-column terminal for readability at typical README width. Add `--review-set` for the wider comparison review screens.
 
 1. Start the documented demo workflow using the current tagged version of the application.
-2. Use a consistent terminal size for the selected capture set, a readable font size, and a high-contrast theme.
+2. Use a consistent terminal width for the selected capture set, a readable font size, and a high-contrast theme.
 3. Navigate using the same shortcuts documented in the README and Help screen.
 4. Capture the **actual window** as PNG, tightly cropped without cutting text or hiding important context. Textual-native SVG capture may also be retained as a source asset if supported by the implemented renderer.
 5. Check that every image is legible at the rendered width used on GitHub. Aim for modest file sizes without losing readable terminal text.
