@@ -9,7 +9,7 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 from textual.containers import VerticalScroll
-from textual.widgets import OptionList, Select, Static
+from textual.widgets import ListView, OptionList, Select, Static
 from tui_render_support import render_text
 
 from sarasec.bundle import BUNDLE_DIR
@@ -129,8 +129,16 @@ async def test_plan_refuses_stale_profile(tmp_path: Path) -> None:
     store, path = registered_target(tmp_path)
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 24)) as pilot:
+        targets = app.query_one("#targets", ListView)
+        async with asyncio.timeout(10):
+            while not targets.children or not targets.has_focus:
+                await pilot.pause(0.02)
         await pilot.press("down", "enter")
-        app.query_one("#profile", Select).value = "pre-commit"
+        async with asyncio.timeout(10):
+            while app.selected_target is None:
+                await pilot.pause(0.02)
+        profile = app.query_one("#profile", Select)
+        profile.value = "pre-commit"
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         del data["profiles"]["pre-commit"]
         path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -140,10 +148,21 @@ async def test_plan_refuses_stale_profile(tmp_path: Path) -> None:
         assert "Profile no longer available. Press F5 on Targets." in str(selection.content)
         await pilot.press("f5")
         await app.workers.wait_for_complete()
-        await pilot.press("enter", "p")
-        plan = app.screen_stack[-1]
+        await pilot.press("enter")
+        async with asyncio.timeout(10):
+            while app.selected_target is None or profile.value != "standard":
+                await pilot.pause(0.02)
+        await pilot.press("p")
+        plan = app.screen
         assert isinstance(plan, PlanScreen)
+        async with asyncio.timeout(10):
+            while not plan.is_mounted or app.focused is None or app.focused.id != "plan-content":
+                await pilot.pause(0.02)
         assert plan.plan.profile == "standard"
+        await pilot.press("escape")
+        async with asyncio.timeout(10):
+            while plan.is_attached:
+                await pilot.pause(0.02)
     assert not store.list_runs(target_id="demo-app")
 
 
