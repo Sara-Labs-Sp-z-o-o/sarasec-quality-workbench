@@ -1,0 +1,68 @@
+name: Private publication audit
+
+on:
+  push:
+    branches: [diag/prepublication-audit]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    if: github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Fetch pull request heads
+        run: git fetch --no-recurse-submodules --no-tags origin '+refs/pull/*/head:refs/remotes/pull/*'
+      - name: Audit history without reporting secret values
+        shell: bash
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          archive="$scratch/gitleaks.tar.gz"
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.0/gitleaks_8.30.0_linux_x64.tar.gz -o "$archive"
+          echo "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$scratch" gitleaks
+          printf '[extend]\nuseDefault = true\n' > "$scratch/scan.toml"
+          touch "$scratch/.gitleaksignore"
+          "$scratch/gitleaks" git --log-opts='--all --full-history' --config "$scratch/scan.toml" --gitleaks-ignore-path "$scratch" --ignore-gitleaks-allow --redact=100 --exit-code 0 --report-format json --report-path "$scratch/findings.json" --no-banner --log-level error .
+          python3 - "$scratch/findings.json" <<'PY'
+          import collections
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          refs = git("for-each-ref", "--format=%(refname)").decode().splitlines()
+          print("Refs:", len(refs), "PR heads:", sum(r.startswith("refs/remotes/pull/") for r in refs))
+          print("Reachable commits:", git("rev-list", "--all", "--count").decode().strip())
+          findings = json.loads(Path(sys.argv[1]).read_text())
+          groups = {}
+          counts = collections.Counter()
+          for f in findings or []:
+              key = (f["RuleID"], f["File"])
+              counts[key] += 1
+              groups[key] = (f["Commit"][:12], f["StartLine"])
+          print("Secret scanner matches:", sum(counts.values()))
+          for (rule, path), count in sorted(counts.items()):
+              commit, line = groups[rule, path]
+              print("Secret candidate:", json.dumps([rule, path, count, commit, line]))
+
+          paths = {p.decode("utf-8", "replace") for p in git("log", "--all", "--format=", "--name-only", "-z").split(b"\0") if p}
+          risky = re.compile(r"(^|/)(\.env(?:$|\.)|id_(?:rsa|ed25519)(?:$|\.)|\.?credentials(?:/|\.)|(?:exports?|dumps?|backups?)/)|\.(?:pem|p12|pfx|key|sqlite3?|db|bak|zip|7z|bundle|sql|csv)$", re.I)
+          for path in sorted(p for p in paths if risky.search(p)):
+              print("Private-data path candidate:", json.dumps(path))
+
+          raw_identities = git("log", "--all", "--format=%ae%n%ce").decode("utf-8", "replace").splitlines()
+          identities = {s.lower() for s in raw_identities if s.strip()}
+          other = {s for s in identities if not s.endswith("@users.noreply.github.com")}
+          print("Distinct Git email addresses:", len(identities), "non-GitHub-noreply:", len(other))
+          PY
