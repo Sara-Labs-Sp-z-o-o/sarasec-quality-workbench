@@ -15,6 +15,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from time import monotonic, sleep
+from typing import Any
 
 import pytest
 from rich.console import Group
@@ -62,20 +63,27 @@ def test_readme_screenshot_gallery_links_to_pngs() -> None:
         assert (repo / image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), image
 
 
+@pytest.mark.parametrize("review_set", (False, True))
 def test_demo_capture_exports_the_expected_screens(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_set: bool
 ) -> None:
-    demo = Path(__file__).resolve().parents[1] / "examples/demo_tui_findings.py"
-    monkeypatch.setattr(sys, "argv", [str(demo), "--screenshots", str(tmp_path)])
+    repo = Path(__file__).resolve().parents[1]
+    demo = repo / "examples/demo_tui_findings.py"
+    args = [str(demo), "--screenshots", str(tmp_path)]
+    if review_set:
+        args.append("--review-set")
+    monkeypatch.setattr(sys, "argv", args)
     original_which = shutil.which
     original_run = subprocess.run
     screens = {}
 
-    def render(args: list[str], *, input: bytes, check: bool) -> subprocess.CompletedProcess[bytes]:
+    def render(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes | str]:
         if args[0] != "mock-rsvg-convert":
-            return original_run(args, input=input, check=check)
+            return original_run(args, **kwargs)
         assert args[1] == "--output"
-        screens[Path(args[2]).name] = input.decode()
+        svg = kwargs["input"]
+        assert isinstance(svg, bytes)
+        screens[Path(args[2]).name] = svg.decode()
         return subprocess.CompletedProcess(args, 0)
 
     def find_rasterizer(command: str) -> str | None:
@@ -84,13 +92,28 @@ def test_demo_capture_exports_the_expected_screens(
     monkeypatch.setattr(shutil, "which", find_rasterizer)
     monkeypatch.setattr(subprocess, "run", render)
     runpy.run_path(str(demo), run_name="__main__")
-    assert list(screens) == [
-        "02-modules.png",
-        "03-run.png",
-        "04-findings.png",
-        "05-finding-detail.png",
-    ]
+    expected = ["01-targets.png", "02-modules.png", "03-run.png"]
+    if review_set:
+        expected.extend(
+            [
+                "10-plan-configuration.png",
+                "11-comparison-inputs.png",
+                "12-history.png",
+                "13-compare.png",
+                "14-compare-changes.png",
+                "15-compare-counts.png",
+            ]
+        )
+    assert list(screens) == [*expected, "04-findings.png", "05-finding-detail.png"]
+    assert "examples/targets/demo/sarasec.yaml" in screens["01-targets.png"]
+    assert all(str(repo).replace(" ", "&#160;") not in svg for svg in screens.values())
     assert "quality.ruff" in screens["02-modules.png"]
+    assert "security.sast" in screens["02-modules.png"]
+    assert "gate" in screens["02-modules.png"]
+    if review_set:
+        setup = screens["11-comparison-inputs.png"]
+        assert "b" * 40 in setup
+        assert "Reading&#160;current&#160;checkout" not in setup
     assert "PLAN&#160;PREVIEW" in screens["03-run.png"]
     assert "regressed" in screens["04-findings.png"]
     assert "REMEDIATION" in screens["05-finding-detail.png"]

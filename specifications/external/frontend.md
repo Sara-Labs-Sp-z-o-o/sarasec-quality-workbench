@@ -240,7 +240,7 @@ Implement PRs in small, tested increments; E-FPR01/E-FPR02 should become usable 
 ## 12. Acceptance and test matrix
 
 - [ ] A developer can discover, enable, disable, configure and schedule **every registered check** without manually editing YAML.
-- [ ] Published real screenshots show core operator journeys, are readable at GitHub README width, and are reproducible from a safe synthetic fixture; help and docs reflect keyboard shortcuts.
+- [x] The README’s five core screenshots come from the running Textual demo with a synthetic fixture. The capture command reproduces the gallery, and all five screens were reviewed at a 900-pixel display width. [Capture guide](../../docs/SCREENSHOTS.md) and [keyboard and capture tests](../../tests/test_tui.py)
 - [x] Disabled, missing, skipped, incomplete and passed states are distinguishable without color in compact and wide result tables. Missing adapters are incomplete and show the reason. [Result rendering tests](../../tests/test_tui_findings.py)
 - [x] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export. [Keyboard and onboarding tests](../../tests/test_tui.py) and [run cancellation tests](../../tests/test_tui_run.py)
 - [ ] No UI action can launch uncontrolled production DAST/fuzzing or automatically apply code fixes.
