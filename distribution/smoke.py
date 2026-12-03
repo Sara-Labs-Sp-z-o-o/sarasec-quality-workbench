@@ -10,12 +10,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-from build import sha256
+from build import ROOT, sha256
 
 STANDARD_RULES = {"test.failed", "coverage.below-threshold", "coverage.branch-below-threshold"}
 
 
 def smoke(output: Path) -> None:
+    # Reuse the terminal driver used by the source-install smoke test.
+    sys.path.insert(0, str(ROOT / "tests"))
+    try:
+        from tui_terminal_support import verify_terminal
+    finally:
+        sys.path.pop(0)
+
     windows = sys.platform == "win32"
     (archive,) = output.glob("*.zip" if windows else "*.tar.gz")
     check = archive.with_name(archive.name + ".sha256").read_text(encoding="utf-8")
@@ -113,9 +120,22 @@ def smoke(output: Path) -> None:
         assert all(rule in summary for rule in STANDARD_RULES), summary
         assert {path.name: path.read_bytes() for path in target.iterdir()} == before
 
+        terminal = system / "cmd.exe" if windows else launcher
+        terminal_args = (
+            f'/d /s /c "{subprocess.list2cmdline([str(launcher)])}"' if windows else None
+        )
+        verify_terminal(
+            terminal,
+            (),
+            env=env,
+            cwd=work,
+            expected=(b"artifact-demo",),
+            windows_cmdline=terminal_args,
+        )
+
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("Usage: python distribution/smoke.py OUTPUT_DIRECTORY")
     smoke(Path(sys.argv[1]))
-    print("Portable package passed offline demo and report export.")
+    print("Portable package passed offline demo, report export and terminal launch.")
