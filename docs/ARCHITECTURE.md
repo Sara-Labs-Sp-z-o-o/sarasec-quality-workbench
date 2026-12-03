@@ -64,4 +64,4 @@ A baseline contains reviewed existing findings. Newly introduced and regressed h
 
 ## Security model
 
-The runner confines checks to read-only target inputs and private scratch space. Operators explicitly save configuration revisions or export reports. The workbench redacts recognized secrets from normalized findings. Model advice uses diagnostic metadata by default, with separate consent for optional code context. Active checks require explicit scope and budgets for staging or isolated test environments.
+The runner gives checks a private workspace and blocks writes to target files. Supported native Windows checks read from staged inputs in AppContainer. Operators explicitly save configuration revisions or export reports. The workbench redacts recognized secrets from normalized findings. Model advice uses diagnostic metadata by default, with separate consent for optional code context. Active checks require explicit scope and budgets for staging or isolated test environments.
