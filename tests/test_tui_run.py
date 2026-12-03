@@ -378,10 +378,20 @@ checks: {quality: {ruff: {mode: gate}}}
         base_input = screen.query_one("#run-base", Input)
         await _until(pilot, lambda: base_input.value == base_sha, "selected baseline revision")
         comparison_files = screen.query_one("#run-comparison", Collapsible)
-        screen.query_one("#run-head", Input).focus()
-        await pilot.press("tab", "enter", "tab")
+        head_input = screen.query_one("#run-head", Input)
+        head_input.focus()
+        await _until(pilot, lambda: head_input.has_focus, "head field focus")
+        await pilot.press("tab")
+        await _until(
+            pilot,
+            lambda: app.focused is not None and app.focused.parent is comparison_files,
+            "comparison section title focus",
+        )
+        await pilot.press("enter")
+        await _until(pilot, lambda: not comparison_files.collapsed, "comparison files to expand")
+        await pilot.press("tab")
         baseline_input = screen.query_one("#run-baseline-file", Input)
-        assert not comparison_files.collapsed and baseline_input.has_focus
+        await _until(pilot, lambda: baseline_input.has_focus, "baseline file focus")
         run_status = screen.query_one("#run-status", Static)
         if baseline_origin == "exported":
             baseline_input.value = str(baseline_file)
@@ -409,7 +419,7 @@ checks: {quality: {ruff: {mode: gate}}}
             await _until(pilot, lambda: baseline_input.has_focus, "baseline file focus")
         await pilot.press("tab")
         diff_input = screen.query_one("#run-diff", Input)
-        assert diff_input.has_focus
+        await _until(pilot, lambda: diff_input.has_focus, "diff file focus")
         diff_input.value = str(tmp_path / "absent.diff")
         await pilot.press("ctrl+enter")
         await _until(
@@ -1652,12 +1662,16 @@ async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless
 ) -> None:
     from sarasec.tui.run import RunScreen
 
-    gate = threading.Event()
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
     original = RunScreen._read_baselines
 
-    def slow(self: RunScreen):  # type: ignore[no-untyped-def]
-        gate.wait(10)
-        return original(self)
+    def slow(screen: RunScreen) -> tuple[list[tuple[str, str]], dict[str, RunRecord], str]:
+        started.set()
+        try:
+            assert release.wait(10), "test did not release the baseline read"
+            return original(screen)
+        finally:
+            finished.set()
 
     monkeypatch.setattr(RunScreen, "_read_baselines", slow)
     app = _demo_app(tmp_path)
@@ -1666,12 +1680,17 @@ async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless
         app.action_run()
         screen = app.screen
         assert isinstance(screen, RunScreen)
-        await _until(pilot, lambda: screen.is_mounted, "the screen to mount")
-        await pilot.press("escape")
-        await _until(pilot, lambda: not isinstance(app.screen, RunScreen), "the screen to close")
-        gate.set()
-        await pilot.pause(0.3)
-        assert not screen.ready  # the late result was dropped, and nothing raised
+        try:
+            await _until(pilot, started.is_set, "the baseline read to start")
+            await pilot.press("escape")
+            await _until(pilot, lambda: not screen.is_attached, "the screen to detach")
+            assert not finished.is_set()
+        finally:
+            release.set()
+            if started.is_set():
+                await _until(pilot, finished.is_set, "the baseline read to finish")
+        await pilot.pause()
+        assert not screen.ready
 
 
 async def test_the_run_screen_tolerates_its_form_being_torn_down(tmp_path: Path) -> None:

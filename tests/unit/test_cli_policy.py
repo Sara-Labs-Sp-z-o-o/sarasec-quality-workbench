@@ -104,6 +104,31 @@ def export(tmp_path: Path, output: str, name: str = "base.json") -> Path:
     return path
 
 
+@pytest.mark.parametrize("context", ("local", "pull_request", "scheduled", "manual"))
+def test_cli_rejects_declared_production_scope_before_dispatch(
+    manifest: Path, repo: Path, context: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["execution"]["network"] = "allowed"
+    data["network_tests"] = {
+        "allowed_environments": ["production"],
+        "allowed_hosts": ["service.example.invalid"],
+    }
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def no_dispatch(*args: object, **kwargs: object) -> None:
+        pytest.fail("invalid environment reached the runner")
+
+    monkeypatch.setattr(cli, "execute_plan", no_dispatch)
+    plan = runner.invoke(app, ["plan", "--manifest", str(manifest), "--context", context, "--json"])
+    run = invoke(manifest, repo, "--context", context)
+    for result in (plan, run):
+        assert result.exit_code == 3, result.output
+        assert "network_tests.allowed_environments.0" in result.stderr
+        assert "isolated_test" in result.stderr and "staging" in result.stderr
+    assert not Store().list_runs()
+
+
 def test_gate_findings_without_a_baseline_exit_2(scan, manifest: Path, repo: Path) -> None:  # type: ignore[no-untyped-def]
     scan.findings = ("E1",)
     result = invoke(manifest, repo)
