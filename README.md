@@ -129,7 +129,7 @@ The **Modules** table above shows checks, modes and where their settings come fr
 
 ![Synthetic finding detail with a file and line, evidence excerpt and remediation guidance](docs/assets/screenshots/05-finding-detail.png)
 
-Regenerate the four synthetic demo captures on macOS or Linux with `rsvg-convert` installed.
+Regenerate the five synthetic demo captures on macOS or Linux with `rsvg-convert` installed.
 
 ```bash
 env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py \
