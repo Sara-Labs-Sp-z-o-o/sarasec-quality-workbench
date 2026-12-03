@@ -418,9 +418,12 @@ def test_appcontainer_runs_the_ruff_plugin_and_its_scanner(tmp_path: Path) -> No
     # A checkout-local executable with the same name must not replace the approved scanner.
     (checkout / "ruff.exe").write_bytes(b"not the installed Ruff executable")
 
-    result = module_of(run_key(tmp_path, checkout, "quality.ruff", sandbox=True))
+    result = module_of(
+        run_key(tmp_path, checkout, "quality.ruff", {"paths": ["app.py"]}, sandbox=True)
+    )
 
     assert result.coverage is not None and result.coverage.analyzed == 1, result
+    assert result.coverage.detail and "config ruff.toml sha256:" in result.coverage.detail
     assert [(finding.rule_id, finding.path) for finding in result.findings] == [
         ("F401", "app.py"),
     ]
