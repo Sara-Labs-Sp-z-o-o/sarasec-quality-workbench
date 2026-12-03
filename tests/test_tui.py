@@ -122,6 +122,7 @@ def test_demo_capture_exports_the_expected_screens(
         assert "Exported baseline JSON instead of a stored run" in rendered
         assert "Diff from git diff" in rendered
         assert "Rename list from git diff" in rendered
+        assert "Path to a rename list" in rendered
         assert "Reading current checkout" not in rendered
     assert "PLAN&#160;PREVIEW" in screens["03-run.png"]
     assert "regressed" in screens["04-findings.png"]

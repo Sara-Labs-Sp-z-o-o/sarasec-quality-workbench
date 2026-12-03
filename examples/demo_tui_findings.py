@@ -101,14 +101,17 @@ async def capture_screenshots(
                 while not setup.ready:
                     await pilot.pause(0.02)
             # Keep the revision and the full comparison form in the same viewport.
-            await pilot.resize_terminal(size[0], 62)
+            await pilot.resize_terminal(size[0], 76)
             setup.query_one("#run-repo", Input).value = "."
             revision = setup.query_one("#run-head", Input)
             revision.value = "b" * 40
             revision.cursor_position = 0
-            setup.query_one("#run-comparison", Collapsible).collapsed = False
+            comparison = setup.query_one("#run-comparison", Collapsible)
+            comparison.collapsed = False
             baseline = setup.query_one("#run-baseline-file", Input)
-            baseline.focus()
+            baseline.cursor_blink = False
+            baseline.focus(scroll_visible=False)
+            await pilot.pause()
             await pilot.wait_for_scheduled_animations()
             viewport = setup.query_one("#run-content", VerticalScroll)
             viewport.scroll_home(animate=False, immediate=True)
@@ -116,7 +119,7 @@ async def capture_screenshots(
                 while not (
                     baseline.has_focus
                     and viewport.content_region.contains_region(revision.region)
-                    and viewport.content_region.contains_region(baseline.region)
+                    and viewport.content_region.contains_region(comparison.region)
                 ):
                     await pilot.pause(0.02)
             await pilot.pause()
