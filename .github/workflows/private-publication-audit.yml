@@ -93,6 +93,8 @@ jobs:
               input=b"\n".join(objects) + b"\n",
           ).splitlines()
           scanned = ignored_binary = ignored_large = 0
+          binary_paths = set()
+          email_objects = collections.defaultdict(dict)
           with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as blobs:
               for row in metadata:
                   entry = row.split(maxsplit=3)
@@ -108,19 +110,27 @@ jobs:
                   blobs.stdout.readline()
                   data = blobs.stdout.read(size)
                   blobs.stdout.read(1)
+                  path = path_bytes.decode("utf-8", "replace")
                   if b"\0" in data:
                       ignored_binary += 1
+                      binary_paths.add(path)
                       continue
                   scanned += 1
-                  path = path_bytes.decode("utf-8", "replace")
-                  if any(kind(match.group().decode()) == "ordinary" for match in emails.finditer(data)):
-                      candidates["email-like content"].add(path)
+                  for match in emails.finditer(data):
+                      address = match.group().decode().lower()
+                      if kind(address) == "ordinary":
+                          candidates["email-like content"].add(path)
+                          email_objects[path][address] = (oid.decode(), data.count(b"\n", 0, match.start()) + 1)
+
                   if intranet.search(data):
                       candidates["intranet-like URL"].add(path)
               blobs.stdin.close()
               if blobs.wait():
                   raise SystemExit("Unable to read historical objects")
           print("Historical text blob coverage:", scanned, "binary:", ignored_binary, "over 2 MiB:", ignored_large)
+          print("Historical binary paths:", json.dumps(sorted(binary_paths)))
+          for path, versions in sorted(email_objects.items()):
+              print("Distinct email-like test values by blob:", json.dumps([path, list(versions.values())]))
           for label, paths in sorted(candidates.items()):
               print("Privacy content candidates:", json.dumps([label, sorted(paths)]))
           PY
