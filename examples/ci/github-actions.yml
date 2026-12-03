@@ -3,10 +3,10 @@
 # Copy it to .github/workflows/sarasec.yml and adapt the marked values. It is an example, not a
 # tested action: pin every action to a full commit SHA and pin the SaraSec version you install.
 #
-# Trust model: the policy and the waivers are read from the BASE revision's manifest, so a pull
-# request cannot approve its own findings by editing them. Protect the base branch and require a
-# review for changes to the manifest (for example with CODEOWNERS). Untrusted pull request code
-# runs in an unprivileged job with read-only permissions. Do not use pull_request_target here.
+# The policy and waivers come from the base revision's manifest. GitHub runs this workflow
+# from the PR merge commit. Protect the base branch and require review of changes to both the
+# manifest and workflow, or enforce the gate from a workflow controlled separately.
+# The job uses read-only permissions and the pull_request event.
 name: SaraSec
 
 on:
@@ -34,6 +34,20 @@ jobs:
           path: base
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+      - name: Verify the base and head checkouts
+        id: checkout_verification
+        shell: bash
+        run: |
+          verify_revision() {
+            local checkout="$1" expected="$2" actual
+            actual=$(git -C "$checkout" rev-parse --verify HEAD) || return
+            if [ "$actual" != "$expected" ]; then
+              printf '%s checkout is at %s, expected %s\n' "$checkout" "$actual" "$expected" >&2
+              return 1
+            fi
+          }
+          verify_revision base "${BASE_SHA:?Missing PR base SHA}"
+          verify_revision head "${HEAD_SHA:?Missing PR head SHA}"
       - uses: astral-sh/setup-uv@v5 # pin to a commit SHA
       - name: Install SaraSec and the tools your profile needs
         run: |
@@ -60,14 +74,14 @@ jobs:
             --base "$BASE_SHA" --head "$HEAD_SHA" --json > head-report.json
 
       - name: Export reports
-        if: always()
+        if: ${{ always() && steps.checkout_verification.outcome == 'success' }}
         run: |
           run_id=$(python3 -c "import json;print(json.load(open('head-report.json'))['run_id'])")
           sarasec export --run-id "$run_id" --format markdown --out reports/report.md
           sarasec export --run-id "$run_id" --format agent-json --out reports/fix-brief.json
           sarasec export --run-id "$run_id" --format sarif --out reports/sarasec.sarif
       - uses: actions/upload-artifact@v4 # pin to a commit SHA
-        if: always()
+        if: ${{ always() && steps.checkout_verification.outcome == 'success' }}
         with:
           name: sarasec-reports
           path: |
