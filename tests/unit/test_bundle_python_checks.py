@@ -275,15 +275,18 @@ def test_mypy_garbage_output_is_an_error(tmp_path: Path, repo: Path) -> None:
 
 @POSIX
 @pytest.mark.skipif(shutil.which("ruff") is None, reason="ruff is not installed")
-def test_real_ruff(tmp_path: Path, repo: Path) -> None:
-    (repo / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
+@pytest.mark.parametrize("fix_option", ["fix", "fix-only"])
+def test_real_ruff(tmp_path: Path, repo: Path, fix_option: str) -> None:
+    config = repo / "pyproject.toml"
+    config.write_text(f"[tool.ruff]\nline-length = 100\n{fix_option} = true\n")
+    before = {path.name: path.read_bytes() for path in repo.iterdir()}
     record = run_key(tmp_path, repo, "quality.ruff")
     module = module_of(record)
     assert module.status is ModuleStatus.FINDINGS
     assert "F401" in {f.rule_id for f in module.findings}
     assert module.coverage and module.coverage.analyzed >= 1  # Ruff also lints pyproject.toml
     assert module.coverage.detail and "config pyproject.toml sha256:" in module.coverage.detail
-    assert not (repo / ".ruff_cache").exists(), "the checkout stays read-only"
+    assert {path.name: path.read_bytes() for path in repo.iterdir()} == before
 
 
 @POSIX
