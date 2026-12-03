@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -287,11 +288,17 @@ def test_cli_run_reads_scoped_coverage_and_junit_history(tmp_path: Path) -> None
     (reports / "history.json").write_text(
         json.dumps(
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "revision": "a" * 40,
                 "environment": "test-local",
                 "runs": [
-                    {"id": run_id, "report": f"reports/{run_id}.xml"}
+                    {
+                        "id": run_id,
+                        "report": f"reports/{run_id}.xml",
+                        "sha256": hashlib.sha256(
+                            (reports / f"{run_id}.xml").read_bytes()
+                        ).hexdigest(),
+                    }
                     for run_id in ("first", "second")
                 ],
             }
@@ -330,7 +337,7 @@ plugin_checks:
             "coverage.changed-line-below-threshold",
             "changed-line coverage 0.0% (0/1)",
         ),
-        f"{PLUGIN_ID}/test_history": ("test.history.flaky", "1 test case(s) compared"),
+        f"{PLUGIN_ID}/test_history": ("test.history.flaky", "report digests verified"),
     }
     assert {module["key"] for module in record["modules"]} == set(expected)
     for module in record["modules"]:

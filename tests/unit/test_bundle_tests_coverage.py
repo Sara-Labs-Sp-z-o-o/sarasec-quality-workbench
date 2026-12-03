@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -436,6 +437,62 @@ def test_test_history_matches_the_scan_head_when_required(
     assert result.status is status
     if reason is not None:
         assert reason in (result.reason or "")
+
+
+@pytest.mark.parametrize(
+    "case_name",
+    ("match", "missing_digest", "invalid_digest", "mismatch", "missing_report", "duplicate_field"),
+)
+def test_junit_history_v2_binds_the_report_bytes(
+    tmp_path: Path, repo: Path, case_name: str
+) -> None:
+    first, second = "reports/first.xml", "reports/second.xml"
+    put(repo, first, junit(case("a")))
+    put(repo, second, junit(case("a", FAIL)))
+    third = "reports/third.xml"
+    put(repo, third, junit(case("a")))
+    index = json.loads(_history_index(first, second, third))
+    index["schema_version"] = 2
+    for run in index["runs"]:
+        run["sha256"] = hashlib.sha256((repo / run["report"]).read_bytes()).hexdigest()
+    if case_name == "missing_digest":
+        del index["runs"][1]["sha256"]
+    elif case_name == "invalid_digest":
+        index["runs"][1]["sha256"] = "A" * 64
+    elif case_name == "mismatch":
+        put(repo, second, junit(case("a", FAIL)) + "\n")
+    elif case_name == "missing_report":
+        (repo / third).unlink()
+    content = json.dumps(index)
+    if case_name == "duplicate_field":
+        content = content.replace('"schema_version": 2', '"schema_version": 1, "schema_version": 2')
+    put(repo, "reports/history.json", content)
+    record = run_key(
+        tmp_path,
+        repo,
+        "org.sarasec.quality/test_history",
+        {"history_index": "reports/history.json"},
+        mode="gate",
+        head_sha="a" * 40,
+    )
+    result = module_of(record)
+    if case_name == "match":
+        assert result.status is ModuleStatus.FINDINGS
+        assert [item.rule_id for item in result.findings] == ["test.history.flaky"]
+        assert result.coverage and "report digests verified" in (result.coverage.detail or "")
+    elif case_name == "mismatch":
+        assert result.status is ModuleStatus.INCOMPLETE and not result.findings
+        assert "digest differs from its index" in (result.reason or "")
+        assert "junit-history-reports" in record.scanner_versions
+    elif case_name == "missing_report":
+        assert result.status is ModuleStatus.INCOMPLETE and not result.findings
+        assert third in (result.reason or "")
+    else:
+        assert result.status is ModuleStatus.ERROR and not result.findings
+        error = (
+            "duplicate fields" if case_name == "duplicate_field" else "require a lowercase SHA-256"
+        )
+        assert error in (result.reason or "")
 
 
 def test_test_history_old_package_cannot_pass_a_head_gate(tmp_path: Path, repo: Path) -> None:
