@@ -2110,8 +2110,36 @@ async def test_finding_location_opens_committed_source_on_explicit_read(
     )
     store.save_run(run)
     async with app.run_test(size=(80, 14)) as pilot:
-        await pilot.press("down", "enter", "h", "enter", "enter", "l")
-        await until(pilot, lambda: isinstance(app.screen, FindingLocationScreen), "location view")
+
+        def list_can_open(selector: str) -> bool:
+            return any(
+                listing.has_focus and listing.highlighted_child is not None
+                for listing in app.screen.query(selector).results(ListView)
+            )
+
+        await until(
+            pilot,
+            lambda: bool(app.query("#targets ListItem")) and app.query_one("#targets").has_focus,
+            "the target list to be ready",
+        )
+        await pilot.press("down", "enter")
+        await until(pilot, lambda: app.selected_target is not None, "the selected target")
+        await pilot.press("h")
+        await until(pilot, lambda: list_can_open("#history-list"), "the stored run to be ready")
+        await pilot.press("enter")
+        await until(pilot, lambda: list_can_open("#findings-list"), "the finding to be ready")
+        await pilot.press("enter")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, FindingScreen) and app.screen.is_mounted,
+            "the finding detail to mount",
+        )
+        await pilot.press("l")
+        await until(
+            pilot,
+            lambda: isinstance(app.screen, FindingLocationScreen) and app.screen.is_mounted,
+            "the location view to mount",
+        )
         location_screen = app.screen
         await pilot.press("s")
         await until(
