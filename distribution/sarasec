@@ -1,0 +1,11 @@
+#!/bin/sh
+case "$0" in
+    */*) directory=${0%/*} ;;
+    *) directory=. ;;
+esac
+root=$(CDPATH= cd -- "$directory" && pwd -P) || exit 1
+export PATH="$root/runtime/bin${PATH:+:$PATH}"
+if [ "$#" -eq 0 ]; then
+    set -- tui
+fi
+exec "$root/runtime/bin/python3.12" -I -B -X utf8 -m sarasec "$@"
