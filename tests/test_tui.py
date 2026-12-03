@@ -774,7 +774,7 @@ async def test_tui_rejects_production_scope_after_target_selection(
     app = WorkbenchApp(RegistryTargetSource(store))
 
     def no_plan(*args: object, **kwargs: object) -> None:
-        pytest.fail("invalid target scope reached the planner")
+        raise AssertionError("invalid target scope reached the planner")
 
     async with app.run_test(size=(100, 30)) as pilot:
         home = app.screen
