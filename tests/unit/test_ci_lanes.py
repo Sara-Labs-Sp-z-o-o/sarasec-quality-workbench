@@ -10,6 +10,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 LANES = runpy.run_path(str(REPO / ".github/scripts/ci_lanes.py"))
+README_LINKS = runpy.run_path(str(REPO / ".github/scripts/readme_links.py"))
 
 
 @pytest.mark.parametrize(
@@ -53,7 +54,7 @@ def test_readme_screenshot_gallery_is_complete() -> None:
 
 
 def test_readme_local_links_exist() -> None:
-    assert not LANES["readme_link_errors"](REPO)
+    assert not README_LINKS["readme_link_errors"](REPO)
 
 
 def test_readme_link_check_ignores_external_links_and_examples(tmp_path: Path) -> None:
@@ -71,15 +72,22 @@ def test_readme_link_check_ignores_external_links_and_examples(tmp_path: Path) -
                 "`[Inline example](file.md)`",
                 "<!-- [Hidden](file.md) -->",
                 "```markdown\n[Example](file.md)\n```",
+                "> ```markdown\n> [Example](file.md)\n> ```",
+                "Example: `first line\n[Example](file.md)`",
                 "[`Missing`](docs/missing.md)",
                 "[Outside](../outside.md)",
+                "[[Guide]](docs/guide(v2).md)",
+                "[Reference][missing]",
+                "",
+                "[missing]: docs/unavailable.md",
             )
         ),
         encoding="utf-8",
     )
-    errors = LANES["readme_link_errors"](tmp_path)
-    assert len(errors) == 2
-    assert "docs/missing.md" in errors[0] and "../outside.md" in errors[1]
+    errors = README_LINKS["readme_link_errors"](tmp_path)
+    assert len(errors) == 4
+    for path in ("docs/missing.md", "../outside.md", "docs/guide(v2).md", "docs/unavailable.md"):
+        assert any(path in error for error in errors)
 
 
 def test_screenshot_check_catches_absent_markdown_and_invalid_file(tmp_path: Path) -> None:
