@@ -911,6 +911,39 @@ async def test_integration_network_metadata_is_visible(tmp_path: Path) -> None:
         assert [str(cell) for cell in artifacts[2:4]] == ["manifest", "unknown"]
 
 
+async def test_modules_drops_attempt_read_during_table_teardown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import DataTable
+
+    from sarasec.tui.modules import ModulesScreen
+
+    started, release = threading.Event(), threading.Event()
+
+    def delayed_attempt(store: Store, target_id: str, repository: str) -> tuple[None, Text]:
+        started.set()
+        assert release.wait(10), "test did not release the stored attempt read"
+        return None, Text("Finished reading attempts")
+
+    monkeypatch.setattr("sarasec.tui.modules.read_latest_attempt", delayed_attempt)
+    store, manifest = register_demo(tmp_path)
+    app = WorkbenchApp(RegistryTargetSource(store))
+    async with app.run_test(size=(100, 30)) as pilot:
+        modules = ModulesScreen(load_manifest(manifest).manifest, store=store)
+        await app.push_screen(modules)
+        try:
+            async with asyncio.timeout(5):
+                while not started.is_set():
+                    await pilot.pause(0.02)
+            await modules.query_one(DataTable).remove()
+            assert modules.is_attached
+        finally:
+            release.set()
+        await app.workers.wait_for_complete()
+        label = modules.query_one("#modules-recorded-run", Static)
+        assert "Loading latest attempt" in render_text(label.content)
+
+
 async def test_footer_uses_the_same_row_count_across_screens(tmp_path: Path) -> None:
     store, _ = register_demo(tmp_path)
     app = WorkbenchApp(RegistryTargetSource(store))
