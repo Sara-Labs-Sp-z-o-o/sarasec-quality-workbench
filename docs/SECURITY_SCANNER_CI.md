@@ -20,7 +20,7 @@ Semgrep's adapter selects Eio's portable POSIX backend (`EIO_BACKEND=posix`). Th
 | TruffleHog | 3.99.8 | Official [Linux amd64 release](https://github.com/trufflesecurity/trufflehog/releases/tag/v3.99.8), archive SHA-256 pinned in the installer. |
 | Semgrep CE | 1.185.0 | Official [PyPI package](https://pypi.org/project/semgrep/1.185.0/), isolated Python 3.12 environment, exact transitive pins and hashes in [semgrep.txt](../.github/scanners/semgrep.txt). Only wheels are accepted; every installed artifact must match a recorded hash. |
 
-[install.sh](../.github/scanners/install.sh) verifies both binary archives before extraction, installs only the named binaries, and checks each executable's version. The Semgrep environment is separate from the workbench's `uv.lock`. The new job pins its GitHub Actions to commit SHAs and uses a read-only token without persisted checkout credentials.
+[install.sh](../.github/scanners/install.sh) verifies both binary archives before extraction, installs only the named binaries, and checks each executable's version. The Semgrep environment is separate from the workbench's `uv.lock`. The CI workflow pins external actions to full commit SHAs. The real scanner job uses a read-only token without persisted checkout credentials.
 
 To reproduce on an Ubuntu 24.04 x86-64 host with `uv` 0.11.0 and Python 3.12, install bubblewrap and permit unprivileged user namespaces (including the host's AppArmor policy). Then, from the checkout:
 
