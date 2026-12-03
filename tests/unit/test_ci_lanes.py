@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import runpy
 import subprocess
 from collections.abc import Callable
@@ -10,6 +11,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 LANES = runpy.run_path(str(REPO / ".github/scripts/ci_lanes.py"))
+README_LINKS = runpy.run_path(str(REPO / ".github/scripts/readme_links.py"))
 
 
 @pytest.mark.parametrize(
@@ -48,8 +50,60 @@ def test_tui_static_preserves_the_docs_diff_check() -> None:
     assert tui[0]["with"]["fetch-depth"] == 2
 
 
+def test_ci_external_actions_are_pinned_to_full_commits() -> None:
+    workflow = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    actions = {
+        step["uses"]
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if "uses" in step and not step["uses"].startswith("./")
+    }
+    assert actions
+    assert (
+        sorted(action for action in actions if not re.fullmatch(r"[^@]+@[0-9a-f]{40}", action))
+        == []
+    )
+
+
 def test_readme_screenshot_gallery_is_complete() -> None:
     assert not LANES["screenshot_errors"](REPO)
+
+
+def test_readme_local_links_exist() -> None:
+    assert not README_LINKS["readme_link_errors"](REPO)
+
+
+def test_readme_link_check_ignores_external_links_and_examples(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide here.md").write_text("# Guide\n", encoding="utf-8")
+    (docs / "README.md").write_text("[Home](../README.md)\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text(
+        "\n".join(
+            (
+                "[Guide](<docs/guide here.md#guide>)",
+                '[Root](/docs/guide%20here.md "Guide")',
+                "[External](https://example.test/absent)",
+                "[Section](#anchor)",
+                "`[Inline example](file.md)`",
+                "<!-- [Hidden](file.md) -->",
+                "```markdown\n[Example](file.md)\n```",
+                "> ```markdown\n> [Example](file.md)\n> ```",
+                "Example: `first line\n[Example](file.md)`",
+                "[`Missing`](docs/missing.md)",
+                "[Outside](../outside.md)",
+                "[[Guide]](docs/guide(v2).md)",
+                "[Reference][missing]",
+                "",
+                "[missing]: docs/unavailable.md",
+            )
+        ),
+        encoding="utf-8",
+    )
+    errors = README_LINKS["readme_link_errors"](tmp_path)
+    assert len(errors) == 4
+    for path in ("docs/missing.md", "../outside.md", "docs/guide(v2).md", "docs/unavailable.md"):
+        assert any(path in error for error in errors)
 
 
 def test_screenshot_check_catches_absent_markdown_and_invalid_file(tmp_path: Path) -> None:

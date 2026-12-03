@@ -1276,7 +1276,7 @@ async def test_service_health_requires_a_destination_confirmation(
 ) -> None:
     import yaml
     from textual.containers import VerticalScroll
-    from textual.widgets import Input, Static
+    from textual.widgets import Button, Input, Static
 
     from sarasec.plugins.package import package_digest
     from sarasec.plugins.registry import load_registry, register_package
@@ -1344,7 +1344,9 @@ async def test_service_health_requires_a_destination_confirmation(
     monkeypatch.setattr(RunScreen, "run_in_background", record_launch)
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 10)) as pilot:
-        await pilot.press("down", "enter", "r")
+        await pilot.press("down", "enter")
+        await _until(pilot, lambda: app.selected_target is not None, "selected health target")
+        await pilot.press("r")
         screen = app.screen
         assert isinstance(screen, RunScreen)
         await _until(pilot, lambda: screen.ready, "service health run setup")
@@ -1388,7 +1390,18 @@ async def test_service_health_requires_a_destination_confirmation(
             ),
             "reopened destination confirmation",
         )
-        await pilot.click("#confirm-health")
+        confirm = app.screen.query_one("#confirm-health", Button)
+        await _until(
+            pilot,
+            lambda: (
+                confirm.is_on_screen
+                and confirm.region.width > 0
+                and confirm.region.height > 0
+                and app.screen.region.contains_region(confirm.region)
+            ),
+            "confirmation button layout",
+        )
+        assert await pilot.click(confirm)
         await _until(pilot, lambda: approved == [plan.digest], "confirmed plan launch")
 
 
@@ -1584,6 +1597,16 @@ async def _until(pilot, condition, what: str) -> None:  # type: ignore[no-untype
     raise AssertionError(f"timed out waiting for {what}")
 
 
+async def _select_demo_target(pilot, app) -> None:  # type: ignore[no-untyped-def]
+    await _until(
+        pilot,
+        lambda: bool(app.query("#targets ListItem")) and app.query_one("#targets").has_focus,
+        "the target list to be ready",
+    )
+    await pilot.press("down", "enter")
+    await _until(pilot, lambda: app.selected_target is not None, "selection to be set")
+
+
 async def test_leaving_the_run_screen_before_it_has_mounted_is_safe(tmp_path: Path) -> None:
     """Esc can arrive while the screen's widgets are still mounting (slow CI runners).
 
@@ -1593,7 +1616,7 @@ async def test_leaving_the_run_screen_before_it_has_mounted_is_safe(tmp_path: Pa
 
     app = _demo_app(tmp_path)
     async with app.run_test(size=(100, 24)) as pilot:
-        await pilot.press("down", "enter")
+        await _select_demo_target(pilot, app)
         for _ in range(5):
             app.action_run()  # pushes the screen without waiting for it to mount
             screen = app.screen
@@ -1612,7 +1635,7 @@ async def test_leaving_twice_before_the_run_screen_has_mounted_pops_it_once(
 
     app = _demo_app(tmp_path)
     async with app.run_test(size=(100, 24)) as pilot:
-        await pilot.press("down", "enter")
+        await _select_demo_target(pilot, app)
         main = app.screen
         app.action_run()
         screen = app.screen
@@ -1639,7 +1662,7 @@ async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless
     monkeypatch.setattr(RunScreen, "_read_baselines", slow)
     app = _demo_app(tmp_path)
     async with app.run_test(size=(100, 24)) as pilot:
-        await pilot.press("down", "enter")
+        await _select_demo_target(pilot, app)
         app.action_run()
         screen = app.screen
         assert isinstance(screen, RunScreen)
@@ -1659,7 +1682,8 @@ async def test_the_run_screen_tolerates_its_form_being_torn_down(tmp_path: Path)
 
     app = _demo_app(tmp_path)
     async with app.run_test(size=(100, 24)) as pilot:
-        await pilot.press("down", "enter", "r")
+        await _select_demo_target(pilot, app)
+        await pilot.press("r")
         screen = app.screen
         assert isinstance(screen, RunScreen)
         await _until(pilot, lambda: screen.ready, "the run screen to finish loading")
