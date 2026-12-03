@@ -14,13 +14,13 @@ The repository's [root README](../README.md) is the landing page. This index kee
    [Windows scanning](WINDOWS_SCANS.md) covers native AppContainer checks, confinement tests and scanning from a Linux guest.
    [Real security-scanner CI](SECURITY_SCANNER_CI.md) covers verified tool pins, the required execution environment, no-skip integration tests and version updates.
 
-See the [terminal UI design guide](TUI_DESIGN.md) for layout, status, and keyboard conventions.
+See the [terminal interface guide](TUI_USER_GUIDE.md) for setup and controls. See the [terminal UI design guide](TUI_DESIGN.md) for layout, status, and keyboard conventions.
 
 ## Operator guides
 
 | Task | Guide |
 |---|---|
-| Install and run the first demo | [Getting started](../README.md#getting-started), [keyboard walkthrough](../README.md#plan-and-run-from-the-tui), and [offline CLI walkthrough](DEFAULT_BUNDLE.md#try-the-offline-artifact-demo) |
+| Install and run the first demo | [Getting started](../README.md#getting-started), [keyboard walkthrough](TUI_USER_GUIDE.md#plan-and-run-from-the-tui), and [offline CLI walkthrough](DEFAULT_BUNDLE.md#try-the-offline-artifact-demo) |
 | Configure check modes and policy | [Bundle modes and settings](DEFAULT_BUNDLE.md#configuration) and [policy and waivers](CI_AND_BASELINES.md#policy) |
 | Find the scanners and their prerequisites | [Bundled checks](DEFAULT_BUNDLE.md) and [Windows scanner support](WINDOWS_SCANS.md) |
 | Understand what evidence is stored and shared | [Safety and data flow](DEFAULT_BUNDLE.md#safety-and-data-flow), [model advice consent and metadata](DEFAULT_BUNDLE.md#preview-then-explicitly-send-metadata), and [run retention](CI_AND_BASELINES.md#run-retention) |
