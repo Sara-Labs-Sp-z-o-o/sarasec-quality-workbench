@@ -1652,12 +1652,16 @@ async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless
 ) -> None:
     from sarasec.tui.run import RunScreen
 
-    gate = threading.Event()
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
     original = RunScreen._read_baselines
 
-    def slow(self: RunScreen):  # type: ignore[no-untyped-def]
-        gate.wait(10)
-        return original(self)
+    def slow(screen: RunScreen) -> tuple[list[tuple[str, str]], dict[str, RunRecord], str]:
+        started.set()
+        try:
+            assert release.wait(10), "test did not release the baseline read"
+            return original(screen)
+        finally:
+            finished.set()
 
     monkeypatch.setattr(RunScreen, "_read_baselines", slow)
     app = _demo_app(tmp_path)
@@ -1666,12 +1670,17 @@ async def test_a_baseline_read_that_finishes_after_the_screen_closed_is_harmless
         app.action_run()
         screen = app.screen
         assert isinstance(screen, RunScreen)
-        await _until(pilot, lambda: screen.is_mounted, "the screen to mount")
-        await pilot.press("escape")
-        await _until(pilot, lambda: not isinstance(app.screen, RunScreen), "the screen to close")
-        gate.set()
-        await pilot.pause(0.3)
-        assert not screen.ready  # the late result was dropped, and nothing raised
+        try:
+            await _until(pilot, started.is_set, "the baseline read to start")
+            await pilot.press("escape")
+            await _until(pilot, lambda: not screen.is_attached, "the screen to detach")
+            assert not finished.is_set()
+        finally:
+            release.set()
+            if started.is_set():
+                await _until(pilot, finished.is_set, "the baseline read to finish")
+        await pilot.pause()
+        assert not screen.ready
 
 
 async def test_the_run_screen_tolerates_its_form_being_torn_down(tmp_path: Path) -> None:
