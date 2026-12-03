@@ -189,7 +189,9 @@ def test_nothing_else_is_reachable_not_even_the_granted_host_directly(tmp_path: 
         finally:
             listener.close()
         outcome = json.loads(lines(result)[-1])
-        assert set(outcome.values()) == {"blocked"}, outcome
+        assert outcome, "the sandbox test did not report any results"
+        unexpected = {label: status for label, status in outcome.items() if status != "blocked"}
+        assert not unexpected, f"Unexpected sandbox outcomes: {unexpected}"
         assert api.seen == [] and other.seen == []
     assert result.egress is not None and result.egress.requests == 0
 
