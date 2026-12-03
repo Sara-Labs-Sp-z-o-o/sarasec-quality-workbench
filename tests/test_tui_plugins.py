@@ -61,13 +61,17 @@ async def test_modules_filter_by_registered_check_title(tmp_path: Path) -> None:
         await app.push_screen(screen)
         await pilot.press("slash")
         query = screen.query_one("#module-filter", Input)
-        assert query.has_focus
-        query.value = "LINE COVERAGE REGRESSION"
+        async with asyncio.timeout(5):
+            while not query.has_focus:
+                await pilot.pause(0.02)
+        await pilot.press(
+            *("space" if char == " " else char for char in "line coverage regression")
+        )
         async with asyncio.timeout(5):
             while screen.visible_keys != ["org.sarasec.quality/coverage_regression"]:
                 await pilot.pause(0.02)
 
-        # An aliased check still opens its normal first-party row when searched by title.
+        # A title search still returns the normal row for an aliased check.
         check = registry.check("quality.ruff")
         assert check is not None
         query.value = check.check.title.upper()
