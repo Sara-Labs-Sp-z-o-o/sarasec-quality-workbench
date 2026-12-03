@@ -14,7 +14,9 @@ The repository's [root README](../README.md) is the landing page. This index kee
    [Windows scanning](WINDOWS_SCANS.md) covers native AppContainer checks, confinement tests and scanning from a Linux guest.
    [Real security-scanner CI](SECURITY_SCANNER_CI.md) covers verified tool pins, the required execution environment, no-skip integration tests and version updates.
 
-See the [terminal interface guide](TUI_USER_GUIDE.md) for setup and controls. See the [terminal UI design guide](TUI_DESIGN.md) for layout, status, and keyboard conventions.
+See the [terminal interface guide](TUI_USER_GUIDE.md) for setup and controls. For a downloaded app archive, see [portable app installation](INSTALL_APP.md) and the [0.1.0 release notes](RELEASE_NOTES.md).
+
+See the [terminal UI design guide](TUI_DESIGN.md) for layout, status, and keyboard conventions.
 
 ## Operator guides
 
