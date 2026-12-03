@@ -1276,7 +1276,7 @@ async def test_service_health_requires_a_destination_confirmation(
 ) -> None:
     import yaml
     from textual.containers import VerticalScroll
-    from textual.widgets import Input, Static
+    from textual.widgets import Button, Input, Static
 
     from sarasec.plugins.package import package_digest
     from sarasec.plugins.registry import load_registry, register_package
@@ -1344,7 +1344,9 @@ async def test_service_health_requires_a_destination_confirmation(
     monkeypatch.setattr(RunScreen, "run_in_background", record_launch)
     app = WorkbenchApp(RegistryTargetSource(store))
     async with app.run_test(size=(80, 10)) as pilot:
-        await pilot.press("down", "enter", "r")
+        await pilot.press("down", "enter")
+        await _until(pilot, lambda: app.selected_target is not None, "selected health target")
+        await pilot.press("r")
         screen = app.screen
         assert isinstance(screen, RunScreen)
         await _until(pilot, lambda: screen.ready, "service health run setup")
@@ -1388,7 +1390,18 @@ async def test_service_health_requires_a_destination_confirmation(
             ),
             "reopened destination confirmation",
         )
-        await pilot.click("#confirm-health")
+        confirm = app.screen.query_one("#confirm-health", Button)
+        await _until(
+            pilot,
+            lambda: (
+                confirm.is_on_screen
+                and confirm.region.width > 0
+                and confirm.region.height > 0
+                and app.screen.region.contains_region(confirm.region)
+            ),
+            "confirmation button layout",
+        )
+        assert await pilot.click(confirm)
         await _until(pilot, lambda: approved == [plan.digest], "confirmed plan launch")
 
 
