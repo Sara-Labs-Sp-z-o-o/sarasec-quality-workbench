@@ -6,7 +6,9 @@
 
 SaraSec runs quality and security checks on AI-assisted code. Use the CLI locally or in CI to compare changes with a baseline, apply policy, and export the findings. Use the TUI to configure checks and run them on demand.
 
-**[View the demo](docs/DEMO.md)** to see CLI output and the GitHub Actions policy gate on synthetic data.
+**[View the live demo](https://improved-spork-8l1gej4.pages.github.io/)** · [Run the demo locally](docs/DEMO.md)
+
+![Findings list showing high new, medium regressed, and low existing findings after a failed policy evaluation](docs/assets/screenshots/04-findings.png)
 
 ## Get started with the portable app
 
@@ -49,8 +51,6 @@ Run SaraSec against the pull request with a baseline and the policy from the bas
 ![SaraSec terminal dashboard with the demo target and standard profile selected](docs/assets/screenshots/01-targets.png)
 
 ![Scan plan showing network denied and the modes, decisions and adapter availability for the listed checks](docs/assets/screenshots/03-run.png)
-
-![Findings list showing high new, medium regressed, and low existing findings after a failed policy evaluation](docs/assets/screenshots/04-findings.png)
 
 ![Synthetic finding detail with a file and line, evidence excerpt and remediation guidance](docs/assets/screenshots/05-finding-detail.png)
 
