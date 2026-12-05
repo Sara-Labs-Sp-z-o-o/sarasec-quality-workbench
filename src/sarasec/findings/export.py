@@ -230,6 +230,13 @@ def to_markdown(record: RunRecord) -> str:
         lines += [f"- {code(r.rule_id)} at {code(r.path)}" for r in v.review_required] + [""]
     versions = ", ".join(f"{md(k)} {md(val)}" for k, val in record.scanner_versions.items())
     lines += ["## Provenance", "", f"Scanner versions: {versions or 'none recorded'}.", ""]
+    sandboxes = [
+        f"- {code(module.key)}: {module.sandbox.label}"
+        for module in record.modules
+        if module.sandbox is not None
+    ]
+    if sandboxes:
+        lines += ["Recorded sandboxes", *sandboxes, ""]
     lines += [f"Manifest {code(record.manifest_digest[:16])}, policy {code(v.policy_digest[:16])}."]
     lines += [_recheck_markdown(record), ""]
     return "\n".join(lines)

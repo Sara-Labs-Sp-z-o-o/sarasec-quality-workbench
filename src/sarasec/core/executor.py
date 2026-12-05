@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import IO
+from typing import IO, Literal
 
 from sarasec.core.egress import (
     LOCAL_PORT_VARIABLE,
@@ -40,6 +40,7 @@ from sarasec.core.netgrant import NetworkGrant
 from sarasec.core.winappcontainer import AppContainer, disposable_profile
 from sarasec.core.winjob import JobObject, WindowsProcess
 from sarasec.core.winstage import WindowsBundleCheck, stage_bundle_check
+from sarasec.findings.models import SandboxProvenance
 
 IS_WINDOWS = sys.platform == "win32"
 POLL_INTERVAL_S = 0.02
@@ -118,6 +119,7 @@ class ExecResult:
     truncated: bool
     detail: str | None = None
     egress: EgressReport | None = None
+    sandbox: SandboxProvenance | None = None
 
     @property
     def ok(self) -> bool:
@@ -638,6 +640,7 @@ def run_command(
             ]
             pass_fds = (server.child_fd,)
         argv = command
+        backend: Literal["appcontainer", "bubblewrap", "sandbox-exec"] | None = None
         if policy.sandbox and bundle is None:
             wrapper = None
             if sandbox_available():
@@ -650,6 +653,7 @@ def run_command(
                     " refusing to run it"
                 )
             argv = [*wrapper, *command]
+            backend = "sandbox-exec" if sys.platform == "darwin" else "bubblewrap"
         profile: AppContainer | None = None
         if bundle is not None:
             original_checkout = cwd
@@ -813,6 +817,15 @@ def run_command(
         truncated = out.exceeded.is_set() or err.exceeded.is_set()
         if status is ExecStatus.COMPLETED and truncated:
             status = ExecStatus.OUTPUT_LIMIT
+        if profile is not None:
+            backend = "appcontainer"
+        sandbox = (
+            SandboxProvenance(
+                backend=backend, network="brokered" if server or pipe_server else "denied"
+            )
+            if backend and status is ExecStatus.COMPLETED and proc.returncode == 0
+            else None
+        )
         return ExecResult(
             status,
             proc.returncode if status is ExecStatus.COMPLETED else None,
@@ -822,6 +835,7 @@ def run_command(
             truncated,
             watch.failed,
             server.close() if server is not None else pipe_report,
+            sandbox=sandbox,
         )
 
 
