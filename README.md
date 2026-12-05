@@ -8,9 +8,18 @@ SaraSec runs quality and security checks on AI-assisted code. Use the CLI locall
 
 **[View the demo](docs/PORTFOLIO_DEMO.md)** to see CLI output and the GitHub Actions policy gate on synthetic data.
 
-## Getting started
+## Get started with the portable app
 
-From the repository root, use Python 3.12+, [uv](https://docs.astral.sh/uv/), and a [supported sandbox](docs/DEFAULT_BUNDLE.md#try-the-offline-artifact-demo). On Linux, install bubblewrap.
+When a preview archive is made available to you, download the Windows x64 ZIP or Linux x64 `.tar.gz` and extract the entire archive to a writable folder. The archive includes Python and a synthetic offline demo; no source setup is needed.
+
+- **Windows:** run `sarasec.cmd` from the extracted folder. AppContainer checks require a local NTFS folder.
+- **Linux:** run `./sarasec` from the extracted folder on a glibc-based distribution. Local checks require Bubblewrap and working unprivileged user namespaces.
+
+Follow the [portable app guide](docs/INSTALL_APP.md) to run the bundled demo and export a report. It also appears as `README.md` inside the archive. For Windows checkout staging and hard-link recovery, see [Windows scanning](docs/WINDOWS_SCANS.md#troubleshoot-linked-checkouts).
+
+## Run from source
+
+For development or CI, install Python 3.12+ and [uv](https://docs.astral.sh/uv/). Local checks also need a supported sandbox; on Linux, install Bubblewrap and enable unprivileged user namespaces. Run from the repository root:
 
 ```bash
 uv sync --locked
@@ -20,7 +29,7 @@ uv run --locked sarasec run \
   --repo examples/targets/artifact-demo --profile standard
 ```
 
-The example reads saved JUnit and LCOV reports. Findings appear in the report. An unavailable check or missing required evidence is marked incomplete.
+The offline example reads saved JUnit and LCOV reports. It produces one failing test and two coverage findings in audit mode. An unavailable check or missing required evidence is marked incomplete. See the [source demo walkthrough](docs/DEFAULT_BUNDLE.md#try-the-offline-artifact-demo) for exporting results.
 
 ## In CI
 
