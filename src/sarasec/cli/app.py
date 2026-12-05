@@ -390,6 +390,8 @@ def _print_run(record: RunRecord) -> None:
         typer.echo(
             safe_text(f"  {m.key:<28} {m.status.value:<14} findings={len(m.findings)}{via}{note}")
         )
+        if m.sandbox is not None:
+            typer.echo(f"    sandbox: {m.sandbox.label}")
     if record.verdict is not None:
         _print_verdict(record)
 

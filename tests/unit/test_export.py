@@ -26,6 +26,7 @@ from sarasec.findings.models import (
     ModuleResult,
     ModuleStatus,
     RunRecord,
+    SandboxProvenance,
     Severity,
     VerificationStatus,
 )
@@ -89,6 +90,24 @@ def test_the_markdown_report_states_verdict_baseline_and_provenance() -> None:
         "## Provenance" in text
         and "Re-check template `sarasec run --manifest base/sarasec.yaml" in text
     )
+
+
+def test_markdown_reports_each_recorded_sandbox_and_preserves_legacy_json() -> None:
+    offline = module().model_copy(
+        update={"sandbox": SandboxProvenance(backend="appcontainer", network="denied")}
+    )
+    brokered = module(key="security.health").model_copy(
+        update={"sandbox": SandboxProvenance(backend="bubblewrap", network="brokered")}
+    )
+    legacy = module(key="quality.legacy")
+    saved = judged(offline, brokered, legacy)
+    serialized = saved.model_dump_json()
+    assert "sandbox" not in json.loads(serialized)["modules"][-1]
+    assert RunRecord.model_validate_json(serialized) == saved
+    lines = to_markdown(saved).split("## Provenance", 1)[1]
+    assert "- `quality.ruff`: appcontainer (registryRead, no network)" in lines
+    assert "- `security.health`: bubblewrap (brokered network)" in lines
+    assert "quality.legacy" not in lines
 
 
 def test_the_findings_table_is_capped_and_says_so() -> None:
