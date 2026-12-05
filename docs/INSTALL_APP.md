@@ -25,6 +25,17 @@ The standard profile reads the bundled JUnit and LCOV reports without network ac
 
 Open the terminal app through the launcher to select the demo target and inspect its run history. The first-party artifact readers work without separately installed scanner tools. Other checks may require external tools or additional configuration.
 
+## Compare a gated run against a baseline
+
+Gate findings without a usable baseline produce an incomplete verdict (exit `2`). Run the same target and profile at the base checkout first, and save the printed run ID even if the verdict is incomplete. Use full Git revisions and switch the checkout before the second command.
+
+```sh
+./sarasec run --target TARGET --repo CHECKOUT --head BASE_REV
+./sarasec run --target TARGET --repo CHECKOUT --head HEAD_REV --base BASE_REV --baseline BASE_RUN_ID
+```
+
+Exit codes are `0` passed, `1` blocked by policy, `2` incomplete, and `3` setup error.
+
 ## Move or upgrade the app
 
 From the new extracted folder, run `./sarasec plugins bundle add --upgrade` to update the bundled check registration. If you registered the included demo, run `./sarasec targets add demo/sarasec.yaml` again to update its location. On Windows, use `.\sarasec.cmd` for both commands. Run history is stored in your user profile.

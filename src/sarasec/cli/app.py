@@ -107,8 +107,21 @@ def _resolve(
         raise _fail(str(exc)) from exc
 
 
+def _show_version(value: bool) -> None:
+    if value:
+        version()
+        raise typer.Exit()
+
+
 @app.callback()
-def _root() -> None:
+def _root(
+    installed_version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_show_version, is_eager=True, help="Print the installed version."
+        ),
+    ] = False,
+) -> None:
     pass
 
 
@@ -201,6 +214,9 @@ def plan(
         bool, typer.Option("--dry-run/--no-dry-run", help="Show the plan without executing.")
     ] = True,
     as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON output.")] = False,
+    _repo: Annotated[
+        Path | None, typer.Option("--repo", help="Accepted for parity with run. Plan ignores it.")
+    ] = None,
 ) -> None:
     """Preview planned checks and their registered adapters."""
     if not dry_run:

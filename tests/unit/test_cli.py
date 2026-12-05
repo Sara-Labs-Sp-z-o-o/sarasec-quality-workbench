@@ -6,13 +6,17 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from sarasec import __version__
 from sarasec.cli.app import app
 
 runner = CliRunner()
 
 
 def test_version() -> None:
-    assert runner.invoke(app, ["version"]).exit_code == 0
+    command = runner.invoke(app, ["version"])
+    option = runner.invoke(app, ["--version"])
+    assert command.exit_code == option.exit_code == 0
+    assert command.output == option.output == f"{__version__}\n"
 
 
 def test_validate_manifest(demo_manifest: Path) -> None:
@@ -35,6 +39,14 @@ def test_register_list_plan_roundtrip(demo_manifest: Path) -> None:
     b = runner.invoke(app, ["plan", "--target", "demo-app", "--profile", "fast", "--json"])
     assert a.exit_code == 0 and a.output == b.output
     assert json.loads(a.output)["profile"] == "fast"
+
+
+def test_plan_accepts_repo_without_using_the_checkout(demo_manifest: Path, tmp_path: Path) -> None:
+    args = ["plan", "--manifest", str(demo_manifest), "--json"]
+    plain = runner.invoke(app, args)
+    preview = runner.invoke(app, [*args, "--repo", str(tmp_path / "does not exist")])
+    assert plain.exit_code == preview.exit_code == 0
+    assert preview.output == plain.output
 
 
 def test_plan_requires_exactly_one_selector(demo_manifest: Path) -> None:
