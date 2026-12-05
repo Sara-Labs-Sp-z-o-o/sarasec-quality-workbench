@@ -139,6 +139,19 @@ class PluginProvenance(_Model):
     host_api: str
 
 
+class SandboxProvenance(_Model):
+    """The host execution boundary recorded for an accepted check result."""
+
+    backend: Literal["appcontainer", "bubblewrap", "sandbox-exec"]
+    network: Literal["denied", "brokered"]
+
+    @property
+    def label(self) -> str:
+        network = "no network" if self.network == "denied" else "brokered network"
+        capabilities = "registryRead, " if self.backend == "appcontainer" else ""
+        return f"{self.backend} ({capabilities}{network})"
+
+
 class ModuleResult(_Model):
     key: str
     status: ModuleStatus
@@ -150,6 +163,14 @@ class ModuleResult(_Model):
     duration_ms: int = 0
     findings: tuple[Finding, ...] = ()
     plugin: PluginProvenance | None = None
+    sandbox: SandboxProvenance | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        body: dict[str, Any] = handler(self)
+        if self.sandbox is None:
+            body.pop("sandbox", None)
+        return body
 
     @property
     def note(self) -> str | None:

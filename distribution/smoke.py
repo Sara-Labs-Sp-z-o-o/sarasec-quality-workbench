@@ -36,6 +36,8 @@ def smoke(output: Path) -> None:
         else:
             shutil.unpack_archive(archive, root, filter="data")
         (app,) = root.iterdir()
+        if windows:
+            assert not list((app / "runtime").rglob("*.pdb")), "Windows runtime contains PDB files"
         build_info = json.loads((app / "BUILD-INFO.json").read_text(encoding="utf-8"))
         if source := os.environ.get("GITHUB_SHA"):
             assert build_info["source_commit"] == source, build_info

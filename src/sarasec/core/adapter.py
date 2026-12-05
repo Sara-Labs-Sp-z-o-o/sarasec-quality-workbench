@@ -10,7 +10,7 @@ from typing import Protocol
 from sarasec.config.schema import Manifest
 from sarasec.core.executor import CommandPolicy, CommandSpec, ExecResult, run_command
 from sarasec.core.planner import PlanEntry
-from sarasec.findings.models import Coverage, RawFinding
+from sarasec.findings.models import Coverage, RawFinding, SandboxProvenance
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,7 @@ class AdapterResult:
     errors: tuple[str, ...] = ()
     incomplete_reason: str | None = None
     scanner_versions: dict[str, str] = field(default_factory=dict)
+    sandbox: SandboxProvenance | None = None
 
 
 class Adapter(Protocol):

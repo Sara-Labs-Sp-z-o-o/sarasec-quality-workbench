@@ -294,6 +294,7 @@ def _module_result(
         duration_ms=invocation.duration_ms,
         findings=findings,
         plugin=entry.plugin,
+        sandbox=result.sandbox,
     )
 
 

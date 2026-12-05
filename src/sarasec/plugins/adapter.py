@@ -317,6 +317,7 @@ class PluginCheckAdapter:
             ),
             tool_version=parsed.tool_version,
             scanner_versions=dict(parsed.scanner_versions),
+            sandbox=result.sandbox,
         )
 
 

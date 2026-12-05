@@ -182,6 +182,7 @@ def test_documented_offline_artifact_demo() -> None:
         "fast": {"test.failed"},
         "standard": {"test.failed", "coverage.below-threshold", "coverage.branch-below-threshold"},
     }
+    backend = {"win32": "appcontainer", "darwin": "sandbox-exec"}.get(sys.platform, "bubblewrap")
     run_id = ""
     for profile, rules in expected_rules.items():
         record = json.loads(
@@ -191,6 +192,10 @@ def test_documented_offline_artifact_demo() -> None:
         assert record["profile"] == profile
         assert record["verdict"]["status"] == "passed"
         assert {module["status"] for module in record["modules"]} == {"findings"}
+        assert all(
+            module["sandbox"] == {"backend": backend, "network": "denied"}
+            for module in record["modules"]
+        )
         assert {
             item["rule_id"] for module in record["modules"] for item in module["findings"]
         } == rules
@@ -198,6 +203,9 @@ def test_documented_offline_artifact_demo() -> None:
     report = invoke("export", "--run-id", run_id, "--format", "markdown")
     assert all(rule in report for rule in expected_rules["standard"])
     assert "75.0%" in report and "50.0%" in report
+    label = f"{backend} ({'registryRead, ' if sys.platform == 'win32' else ''}no network)"
+    assert f"Recorded sandboxes\n- `quality.tests`: {label}" in report
+    assert f"sandbox: {label}" in invoke("runs", "show", run_id)
     assert {path.name: path.read_bytes() for path in target.iterdir()} == before
 
 
