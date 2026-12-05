@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sarasec-quality-workbench"
+version = "0.1.0"
+description = "Deterministic quality and security verification for AI-assisted software development."
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "typer>=0.12",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "platformdirs>=4.2",
+    "textual>=6.12,<7",
+    "pygments>=2.13,<3",
+    "cryptography>=44",
+]
+
+[project.scripts]
+sarasec = "sarasec.cli.app:app"
+
+[project.optional-dependencies]
+coordinator = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
+
+[dependency-groups]
+dev = [
+    "sarasec-quality-workbench[coordinator]",
+    "httpx>=0.28,<1",
+    "pytest>=8.2",
+    "pytest-asyncio>=1.0,<2",
+    "pywinpty==3.1.1; sys_platform == 'win32'",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-PyYAML",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sarasec"]
+
+[tool.ruff]
+line-length = 100
+# Synthetic semgrep rule fixtures are deliberately unsafe code; they are data, not project code.
+extend-exclude = ["tests/fixtures"]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests"]
+# Bundle check scripts import their sibling helper as a top-level module, as the host runs them.
+# They are type-checked through the tests that import them under that name, not as sarasec.*.
+mypy_path = "src/sarasec/bundle/quality:src/sarasec/bundle/security"
+exclude = ["src/sarasec/bundle/quality/", "src/sarasec/bundle/security/", "tests/fixtures/"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "security_integration: real security scanners and confinement checks required by Linux security CI",
+]

@@ -1,0 +1,43 @@
+# Synthetic independently packaged plugin for the host conformance suite (version 1.2). It wraps
+# an imaginary tool, `synthlint`, and takes over a built-in key as an alias (security.containers_iac,
+# one the default quality package does not provide, so the suite can install both side by side;
+# the security package does provide it, so the two are never installed together).
+schema_version: 1
+plugin_id: org.example.synthlint
+plugin_version: 1.0.0
+host_api: {major: 1, min_minor: 1}
+title: Synthlint conformance plugin
+publisher: Example Org (synthetic)
+documentation: https://example.org/synthlint
+license: MIT
+checks:
+  - id: lint
+    title: Synthlint check
+    description: >-
+      Runs the imaginary synthlint tool and reports its findings. The files it scanned are the
+      coverage; a run that scanned nothing is not a pass.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.containers_iac]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    tools:
+      - {name: synthlint}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 1000000}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: synthlint_check.py}

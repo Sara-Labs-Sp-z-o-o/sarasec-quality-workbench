@@ -34,12 +34,17 @@ The UI calls the same in-process application services and typed schemas as CLI a
 | **Findings** | Filterable table, severity, confidence, module, baseline relation, location, status | View evidence, jump to file/line, copy command, export agent brief |
 | **Finding Detail** | Evidence, rule, exact revision, how reproduced, suggested verification, suppression/waiver trail | Open file, copy agent brief, suppress with reason/expiry, inspect related findings |
 | **History / Compare** | Runs by branch/commit/profile, module coverage, config digest, changed findings | Compare base/head, open run, re-export |
+
 | **Settings** | Target settings, profile definitions, scanner adapters, network controls, AI, PostHog, storage | Edit via typed forms, validate, save/rollback, show effective config |
 | **Help / Diagnostics** | Shortcuts, tool inventory, versions, missing binaries, readiness, offline status | Copy diagnostics, view docs |
 
 A terminal *screen* is not a new service. All target state and findings come from backend contracts defined in `backend.md`.
 
+In History, use `B` to pin a stored run as the reference and `C` to compare a second run. The view displays recorded outcomes and coverage. Press `F` to inspect stored finding counts by severity and baseline relation, `R` to open the reference, or Enter to open the selected report. This view does not reclassify findings or reevaluate policy.
+
 ## 3. Terminal experience
+
+Follow the [terminal UI design guide](../../docs/TUI_DESIGN.md) for layout, visual hierarchy, status colors, keyboard conventions, and compact layouts. Use its shared table patterns for reports and selectable rows.
 
 Suggested initial full-screen layout:
 
@@ -71,6 +76,7 @@ This is an informational mockup; the UI must render actual state, not hardcoded 
 
 ### Interaction requirements
 
+- On forms, Up and Down move focus between fields and buttons in the same order as Tab and Shift+Tab. Enter opens a closed dropdown, confirms an open dropdown option, advances from a text input, or activates the focused button. With a dropdown open, arrows move through its options and Escape closes it. Left and Right continue to move the caret inside text fields.
 - Keyboard navigation is complete: arrows/`j,k` (optional), `Tab` between panes, `Enter` inspect/edit, `Space` cycle permitted mode, `/` search, `Esc` back, `?` help, `Q` quit where safe.
 - Context-sensitive actions show a visible shortcut reference; destructive administrative changes use an explicit confirmation step.
 - Focus and selection must remain stable when modules update during scanning; sortable columns and filters need predictable behavior.
@@ -81,11 +87,13 @@ This is an informational mockup; the UI must render actual state, not hardcoded 
 
 ## 4. Module management: the primary feature
 
-The Modules screen is an authoritative representation of **all workbench capabilities**. The list is generated from registered adapter descriptors, not a handwritten second list.
+The Modules screen is an authoritative representation of **all installed workbench capabilities**. The list is generated from the common registry of default-bundle and independently installed plugin descriptors, not a handwritten second list. The host also displays a required but unavailable configured check as unavailable/incomplete; an absent optional package is not presented as an installed plugin. Plugin installation, modes and CI policy are separate concerns.
+
+Press `/` in Modules to filter by the check key, registered check ID, or display title.
 
 Each row shows at least: `key`, `display_name`, `category`, `current_mode`, `inherited_from`, `availability`, `last_result`, `last_run_sha`, `context_support`, `estimated_cost` and `requires_network`.
 
-Supported registered module keys (identical to `backend.md`):
+Planned first-party module keys (identical to `backend.md`), preserved as aliases during migration to package-scoped plugin IDs:
 
 | Group | Modules |
 |---|---|
@@ -111,7 +119,17 @@ If a setting originates from a version-controlled CI policy, changing a local ov
 
 Use typed fields for paths, enumerations, integer limits, durations, provider IDs and comma-delimited allowlists. All edits are validated by the backend schema before commit to the workbench configuration store. Show a **before/after diff**, schema version and rollback option; save atomically. No generic raw YAML editor is necessary for the primary workflow, but advanced users can open a documented config path in their preferred editor.
 
+Save local overrides per target as versioned revisions in the workbench's SQLite store, outside the target repository. Each explicit save creates an atomically stored, validated revision; rollback restores a selected prior revision as a new revision so the history remains reviewable. The TUI and CLI resolve effective configuration through the same backend service. Local overrides do not silently change CI policy or the target's version-controlled manifest.
+
+Select a profile on Targets, then open Modules and press `B` to edit its check membership. Use Space to toggle checks and `Ctrl+Enter` to apply the list to the draft. Review it with `D` and save with `Ctrl+S`. The revision applies to local plans. CI continues to use the repository manifest. Adding an active gate prompts for an owner, and network check membership stays in the repository manifest.
+
+Press `U` in Modules to add an empty local profile or change the local default, then review and save the draft. CI profile definitions and defaults continue to come from the repository manifest.
+
+Press `S` on Targets to see the effective settings and their source. The Settings view links to the existing typed editors in Modules and shows configured network ceilings and integration modes.
+
 ## 5. Profile selection and execution safety
+
+Press `C` in Plan to preview Local, Pull request, Scheduled, or Manual. Local includes saved local revisions and offers run setup. The other contexts use the repository manifest and are available as previews. Press `D` to inspect configured components and artifacts, network ceilings, plugin provenance, and explicit configuration overrides with redaction. If a local revision prevents the Local plan from opening, Plan can show the repository preview with recovery details.
 
 **Fast:** quick changed-file lint, types, secrets and configured low-cost checks.  
 **Standard:** PR-quality determinism, tests, coverage, SAST and dependencies.  
@@ -131,6 +149,10 @@ The run preview must include:
 
 ## 6. Run monitor and diagnostics
 
+The local monitor shows the active check, handled plan entries, and recent recorded outcomes. The activity view (`L`) shows check events, sanitized diagnostics and the latest error from the current run. Press `/` in Activity to filter the retained events as they arrive. Press `Y` to copy all retained events when the terminal supports clipboard requests. The final policy verdict and exportable results become available after the report is saved.
+
+After a completed run with an eligible offline check in error or incomplete, press `T` in the monitor to choose what to retry. Confirm the checkout and press Start to save a separate report. The retry uses the previous plan's check configuration. Other planned checks remain incomplete in the new report.
+
 Use an event-driven monitor showing each adapter's lifecycle (`queued -> running -> done/error/cancelled`) and progress if known. The display must account for checks that emit no progress or time out.
 
 Important details:
@@ -139,7 +161,7 @@ Important details:
 - Provide log search, last error summary, full sanitized log in a scrollable pane and `copy diagnostics` action.
 - Clear distinctions between `passed`, `findings`, `error`, `disabled`, `not_applicable`, `skipped` and `incomplete`.
 - A failed validator that found 0 issues is an error, not a clean scan. A module with 0 analyzed units is `incomplete` unless declared not applicable.
-- User can inspect a previous run while another is executing, without races or overwriting histories.
+- Press `H` from the run monitor to inspect the target's stored history while the current run continues.
 - If GitHub feedback is configured, show whether summary publishing succeeded separately from scan verification.
 
 ## 7. Findings, baseline and agent handoff
@@ -160,6 +182,8 @@ Actions:
 
 **Zero findings** is displayed alongside **verified scan coverage**. Avoid labels such as `100% secure` or `AI-clean`.
 
+From Finding Location, press `S` when the report records an unchanged path and line along with matching revisions and clean checkout observations. Older reports without path evidence can still display and copy their stored location. Choose a local checkout root and select **Read committed file**. Source preview requires Git 2.46 or newer so Git can disable lazy fetching. The excerpt comes from the recorded Git commit, with redaction, line numbers and the finding line highlighted.
+
 ## 8. AI and PostHog settings screens
 
 ### AI review settings
@@ -168,16 +192,18 @@ Show local provider first (Ollama-compatible API), available models, scope of co
 
 Advisory output must display provider, model, run cost estimate, data-scope summary and supporting evidence links. The TUI may export a fix suggestion as an agent brief, but never invokes a coding agent to modify source.
 
+The plugin editor’s `Ctrl+R` opens an offline request preview. Review the provider, destination, selected data scope, approval settings, and token or cost ceiling in the summary. Press `V` to inspect the exact JSON preview.
+
 ### PostHog settings
 
-Let the operator select a project, verify *read-only* connection permissions, choose signal types, ingestion lookback window and retention. Display only sanitized error/scout metadata and links back to PostHog; never import session replays or real user text into local reports. `signals.posthog` remains optional and can be toggled without affecting core scans.
+Let the operator select a project, verify *read-only* connection permissions, choose signal types, ingestion lookback window and retention. Display only sanitized error/scout metadata and links back to PostHog; never import session replays or real user text into local reports. `signals.posthog` remains optional and can be toggled without affecting core scans. The offline preview shows the requested permission scope and the configured bounds. Scope verification still happens in the provider.
 
 ## 9. Local-first operation and configuration persistence
 
 - Start with local filesystem manifests and SQLite. The UI does not require a backend HTTP server, network connection or GitHub login.
 - Keep operator configuration separate from the target repository by default (standard OS configuration directory); never write automatic patches into the target repository.
 - TUI preferences (theme, navigation state, last target) are **not** part of CI policy. Check configuration and baseline decisions are explicit, versioned and hashable.
-- When remote coordination is configured in the future, render the **same** models and check statuses; do not fork a second policy system.
+- When remote coordination is configured in the future, render the **same** models and check statuses; do not fork a second policy system. The coordinator preview shows the metadata and counts from the shared run summary. `V` exposes the exact JSON preview.
 - No automatic telemetry from the workbench itself. Existing end-user analytics are outside the tool.
 
 ## 10. Real TUI screenshots and operator documentation
@@ -204,6 +230,7 @@ The GitHub README serves as the project's landing page. The **Textual interface 
 |---|---|---|
 | **E-FPR01** | Textual application shell, command palette/help, target list, profile selection, terminal compatibility smoke tests, README first-run walkthrough | After backend E-BPR01. `sarasec tui` works offline on Windows/Linux; no scanner logic in UI. |
 | **E-FPR02** | Full dynamic module list, typed editor, on/off/audit/gate controls, config diff/validate/rollback, reproducible Modules screenshot | Backend module registry and config schema. Every declared capability appears and can be configured; AI/PostHog cannot gate; integration on/off is independent of the policy verdict. |
+| **E-FPR02a** | Render plugin-provided descriptors, compatibility and availability in the existing Modules and plan views | After E-FPR02 and backend E-BPR02a/E-BPR02b. Required unavailable checks are visibly incomplete; plugin settings use the same validated configuration and cannot override CI policy. End-to-end parity is verified in E-BPR05a. |
 | **E-FPR03** | Plan/preview/launch screen, safe network confirmation, run monitor, cancellation and sanitized logs | Backend runner and security constraints. Ineligible production destinations blocked; scanner errors visible. |
 | **E-FPR04** | Findings explorer, baseline comparison, waiver workflow, history, export and agent-ready brief; gallery captures from fixture targets | Backend normalization and baseline policy. No source modifications, complete provenance. |
 | **E-FPR05** | AI provider and PostHog configuration, advisory review views, remote coordinator readiness | Backend advisory adapters. Cloud source transfer opt-in and minimal PostHog data permissions tested. |
@@ -213,16 +240,16 @@ Implement PRs in small, tested increments; E-FPR01/E-FPR02 should become usable 
 ## 12. Acceptance and test matrix
 
 - [ ] A developer can discover, enable, disable, configure and schedule **every registered check** without manually editing YAML.
-- [ ] Published real screenshots show core operator journeys, are readable at GitHub README width, and are reproducible from a safe synthetic fixture; help and docs reflect keyboard shortcuts.
-- [ ] Disabled, missing, skipped, incomplete and passed states look visibly different in narrow and wide terminals.
-- [ ] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export.
-- [ ] No UI action can launch uncontrolled production DAST/fuzzing or automatically apply code fixes.
-- [ ] Changing local settings cannot silently change protected CI gate policy; publishing results and passing policy remain separate.
-- [ ] TUI and CLI produce identical plans/verdicts for the same config and source revisions.
-- [ ] AI/PostHog suggestions are labeled advisory, with provenance and privacy boundaries clearly visible.
+- [x] The README’s five core screenshots come from the running Textual demo with a synthetic fixture. The capture command reproduces the gallery, and all five screens were reviewed at a 900-pixel display width. [Capture guide](../../docs/SCREENSHOTS.md) and [keyboard and capture tests](../../tests/test_tui.py)
+- [x] Disabled, missing, skipped, incomplete and passed states are distinguishable without color in compact and wide result tables. Missing adapters are incomplete and show the reason. [Result rendering tests](../../tests/test_tui_findings.py)
+- [x] Keyboard-only operation works on Windows and Linux, including help, filter, save, cancel and export. [Keyboard and onboarding tests](../../tests/test_tui.py) and [run cancellation tests](../../tests/test_tui_run.py)
+- [ ] No UI action can launch uncontrolled production DAST/fuzzing or automatically apply code fixes. The Plan and Run shortcuts reject a production network-test environment added to an already selected target's manifest before calling the planner. [TUI scope test](../../tests/test_tui.py)
+- [x] Changing local settings cannot silently change protected CI gate policy; publishing results and passing policy remain separate. [Local configuration tests](../../tests/test_tui.py) and [CI behavior](../../docs/CI_AND_BASELINES.md)
+- [x] CLI and TUI agree on the plan digest and policy verdict for the same configuration, Git revisions and comparison evidence. The test covers stored and exported baselines at a fixed policy date. [Comparison tests](../../tests/test_tui_run.py) and [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)
+- [x] AI and PostHog results show the advisory label, source evidence and the module's recorded data scope. Offline previews show the destination, model advice approval requirements and PostHog request bounds. [Advisory results tests](../../tests/test_tui_findings.py) and [request preview tests](../../tests/test_tui_plugins.py)
 - [ ] Scanner output, filenames, PR messages and model text cannot execute terminal escape sequences or escape into a subprocess command.
-- [ ] Async run progress, cancellation, partial failure, invalid config and storage errors have test coverage.
-- [ ] A full workflow (select target -> toggle -> dry-run -> scan -> inspect new issue -> export brief) is reproducible with fixture repositories.
+- [x] Run-screen tests cover asynchronous progress for overlapping checks, cancellation, partial failure, invalid setup, and storage failures. [Run-screen tests](../../tests/test_tui_run.py)
+- [x] A keyboard-only fixture workflow selects a target, saves a check mode, previews the plan, runs the check, uses a stored baseline to inspect a new failure reported in synthetic JUnit and exports the run’s agent brief. Audit findings leave the brief’s fix list empty. [Keyboard walkthrough](../../tests/test_tui.py) and [blocking brief tests](../../tests/unit/test_export.py)
 
 ## 13. Source and contract references
 

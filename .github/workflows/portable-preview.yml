@@ -1,0 +1,56 @@
+name: Portable preview
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - ".github/workflows/portable-preview.yml"
+      - "distribution/**"
+      - "docs/INSTALL_APP.md"
+      - "examples/targets/artifact-demo/**"
+      - "src/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "tests/tui_terminal_support.py"
+      - "README.md"
+      - "LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: windows-latest
+            target: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
+      - name: Install Linux sandbox prerequisite
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build portable archive
+        run: uv run --no-project python distribution/build.py dist/portable
+      - name: Verify the offline demo, export and terminal launch
+        run: uv run --locked python distribution/smoke.py dist/portable
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarasec-preview-${{ matrix.target }}
+          path: dist/portable/*
+          if-no-files-found: error
+          compression-level: 0

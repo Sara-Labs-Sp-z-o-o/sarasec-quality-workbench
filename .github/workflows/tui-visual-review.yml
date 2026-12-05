@@ -1,0 +1,62 @@
+name: TUI visual review
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  visual:
+    if: github.head_ref == 'feat/tui-visual-review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          python-version: "3.12"
+      - name: Install PNG rasterizer
+        run: sudo apt-get update && sudo apt-get install -y librsvg2-bin
+      - run: uv sync --locked
+      - name: Capture the running Textual demo
+        run: env -u NO_COLOR uv run --locked python examples/demo_tui_findings.py --review-set --screenshots visual-review
+      - name: Upload 01-targets-modules-plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: 01-targets-modules-plan
+          path: |
+            visual-review/01-targets.png
+            visual-review/02-modules.png
+            visual-review/03-run.png
+            visual-review/10-plan-configuration.png
+          if-no-files-found: error
+      - name: Upload 02-baseline-history-compare
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: 02-baseline-history-compare
+          path: |
+            visual-review/11-comparison-inputs.png
+            visual-review/12-history.png
+            visual-review/13-compare.png
+            visual-review/14-compare-changes.png
+            visual-review/15-compare-counts.png
+          if-no-files-found: error
+      - name: Upload 03-findings
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: 03-findings
+          path: |
+            visual-review/04-findings.png
+            visual-review/05-finding-detail.png
+          if-no-files-found: error
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked mypy
+      - name: Check plan, comparison and CLI parity
+        run: >-
+          uv run --locked pytest tests/test_tui_plan.py tests/test_tui_compare.py
+          tests/test_tui_run.py tests/unit/test_cli_policy.py

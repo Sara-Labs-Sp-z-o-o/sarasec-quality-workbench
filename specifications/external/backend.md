@@ -28,7 +28,7 @@ Build a **portfolio-first, production-useful, local-first hybrid** development t
 
 Recommended stack: **Python 3.12+**, `uv` or equivalent pinned environment manager, **Typer** (CLI), **Pydantic** (configuration/contracts), **Textual** (TUI in the companion spec), **SQLite** local state (migrated via a tested schema version), `pytest` and typed interfaces. An optional thin FastAPI coordinator can be deployed when remote use becomes necessary; it must not be needed for local/CI scanning.
 
-Suggested package boundaries (illustrative; names may vary, boundaries must not):
+Suggested package boundaries (illustrative; names may vary, boundaries must not). Scanner-specific implementations live in plugin packages. The default distribution bundles reviewed first-party plugins; core-only operation must not depend on their binaries or libraries.
 
 ```text
 sarasec-quality-workbench/
@@ -38,11 +38,7 @@ sarasec-quality-workbench/
     cli/                # commands, output and exit codes
     core/               # models, planner, runner, cancellation, budgets
     config/             # schema, profiles, versioned policy, validation
-    adapters/quality/   # lints, types, tests, coverage, architecture
-    adapters/security/  # SAST, secrets, dependencies, container/IaC
-    adapters/dynamic/   # explicitly authorized API/DAST/prompt tests
-    adapters/signals/   # optional PostHog and other runtime signals
-    adapters/ai/        # local/cloud advisory review providers
+    plugins/            # host registry, contracts and lifecycle (planned)
     baseline/           # diff matching, finding identity, waivers
     policy/             # deterministic CI decisions
     findings/           # normalization, evidence, exports, run history
@@ -50,6 +46,7 @@ sarasec-quality-workbench/
     tui/                # Textual entry point; specified in frontend.md
     api/                # optional thin remote coordinator
   tests/{unit,integration,fixtures,contract,security}/
+  plugins/              # separately packaged first-party default-bundle plugins
   examples/targets/
   docs/
     README.md          # documentation navigation
@@ -57,7 +54,9 @@ sarasec-quality-workbench/
     assets/screenshots/ # real images from functioning Textual application
 ```
 
-Dependency direction: **CLI/TUI/CI/API -> application services -> interfaces -> scanner adapters**. Adapter outputs never become executable instructions. Scanners remain replaceable without changing the finding schema or terminal UI.
+Dependency direction: **CLI/TUI/CI/API -> core application services -> host interfaces <- plugin check adapters**. Plugin checks run through the host's bounded runner; outputs never become executable instructions. The host owns state, policy and verdicts. A default bundle uses the same contract, controls and conformance tests as an external package; packaging does not grant permissions. Preserve existing built-in module keys as stable aliases until a reviewed migration maps plugin IDs, config and baseline fingerprints. Core-only installation remains usable with no plugin checks installed and reports missing required checks honestly.
+
+All check adapters, bundled or independently distributed, follow the proposed [plugin standard](../../docs/PLUGIN_STANDARD.md). The standard defines the host contract. Registration (E-BPR02a), bounded execution of plugin checks through the host runner (E-BPR02b, host API 1.1) and the default quality bundle (E-BPR03: Ruff, mypy and report ingestion for TypeScript, ESLint, tests and coverage), the default security bundle (E-BPR04: TruffleHog, OSV-Scanner report ingestion and Semgrep with a pinned rule pack) and the baseline-aware policy, waivers, exit codes and exports (E-BPR05, see [CI and baselines](../../docs/CI_AND_BASELINES.md)) are implemented, and the end-to-end suite that runs the default bundle and an independent plugin through the same host (E-BPR05a, see the [plugin standard](../../docs/PLUGIN_STANDARD.md)) is in place. The source-level quality modules (E-BPR06: complexity, duplication, declared architecture boundaries, test integrity and a bounded selective mutation runner) are implemented as checks of the default quality bundle, see the [default bundle guide](../../docs/DEFAULT_BUNDLE.md#structure-and-test-quality-checks). It extends these shared contracts without creating a separate policy engine or changing core language requirements. Python/TypeScript, scanner, test/coverage, dynamic and advisory integrations are planned as plugins; the core owns generic infrastructure.
 
 ## 3. Shared data models and interfaces
 
@@ -66,6 +65,8 @@ Dependency direction: **CLI/TUI/CI/API -> application services -> interfaces -> 
 Each target defines `id`, repository identifier, languages, component paths, trusted baseline ref, permitted environments, rule packs, check overrides, quality/test artifact locations, runtime test fixture contracts, and optional integrations. A manifest is validated against a **versioned strict schema**; unknown keys, unsafe paths, unsupported modes and invalid combinations fail validation.
 
 Precedence: **versioned defaults -> target profile -> explicit local/manual override**. Local overlays must never silently alter CI policy. CI uses an explicit, versioned manifest and records its digest. Local UI edits its own workbench configuration; exporting a manifest into a target repository requires an explicit operator action and normal code review.
+
+Local overrides are stored per target as versioned revisions in the workbench's SQLite store, outside the target repository. An explicit save validates the resulting configuration against the shared schema and atomically records a new, diffable and hashable revision. Rollback restores a selected prior revision as a new revision, preserving history. CLI and TUI use the same effective-configuration service and precedence rules; the same manifest, profile and local override must produce the same effective configuration and plan. CI continues to use its explicit versioned manifest and does not silently consume local overrides.
 
 Configuration stores **references to secrets** (environment variables, OS secret store, CI secret names), never secret contents. Profile examples must use synthetic placeholders.
 
@@ -202,7 +203,7 @@ Implement stable PR comparison against the actual target branch, not yesterday's
 4. Evaluate only enabled, approved, **deterministic** gate rules. Newly introduced/regressed findings above per-module severity/confidence thresholds can block. A separately approved critical-risk rule may also block pre-existing critical exposure; record its owner and justification.
 5. Show existing debt in a separate backlog with accountable suppressions (scope, reason, approver, expiry), no silent permanent broad ignore rules.
 6. Publish a machine-readable verdict and human-readable explanation: violations, files, evidence, exact check versions, baseline/new distinction, unavailable checks and suggested verification commands.
-7. The same source revisions/config/artifacts yield the same deterministic verdict; nondeterministic model advice cannot alter it.
+7. The same source revisions, configuration, artifacts, and policy evaluation date yield the same deterministic verdict. Nondeterministic model advice cannot alter it.
 
 **Exit codes:** `0` = complete checks and policy passed (audit findings permitted); `1` = policy blocked; `2` = required checks incomplete or unavailable; `3` = invalid configuration/execution setup; `130` = user cancelled. A required CI gate must not consider `2` successful. In audit mode failures are still visible and may be nonblocking only under an explicitly documented policy.
 
@@ -225,6 +226,12 @@ Implement a **read-only** optional adapter for the selected PostHog project. Pre
 PostHog signals are **runtime observations**, not static code violations; correlate to a known commit or deterministic finding only with actual evidence. Display as advisory `runtime_signal`, retain provenance and allow triage, but never block CI solely from a PostHog agent recommendation. This platform never authorizes PostHog to open PRs or trigger autonomous fixes.
 
 References: [PostHog Self-Driving](https://posthog.com/docs/self-driving), [Signals API](https://posthog.com/docs/api/signals-6), [PostHog API scopes](https://posthog.com/docs/api/scopes).
+
+**Implemented first part of E-BPR10:** explicit `sarasec signals posthog` acquisition from the documented recent scout-emissions endpoint, using `signal_scout:read`, followed by offline advisory snapshot ingestion through `org.sarasec.security/posthog`. Only emission/run UUIDs, priority, timestamps and selected project/region survive the fetch. Free-text titles/descriptions are replaced with a fixed title and evidence summary; source URLs are constructed from validated metadata. Snapshots have project/region binding, freshness checks, a visible row cap and no asserted revision correlation. See the [walkthrough and limits](../../docs/DEFAULT_BUNDLE.md#posthog-runtime-signals-e-bpr10-first-part).
+
+**Implemented second part:** `sarasec assist review` previews fixed diagnostic kinds, severity and opaque handles. It requires `--send` and project permission. Local Ollama is the default and requires the expected model digest. OpenAI, Anthropic and Gemini require an exact configured model ID, an explicit cost estimate ceiling and the current preview digest. All providers use bounded scope, token and time limits. Opt-in review patches add redacted lines from exact paths of selected quality findings. The operator confirms the preview and the project must independently permit cloud transfer. Retained receipts enter `assist.llm_review` as offline, unverified `model_suggestion` evidence. See the [model advice contract](../../docs/DEFAULT_BUNDLE.md#model-advice-e-bpr10-second-part).
+
+**Implemented third part:** `sarasec signals posthog-errors` fetches one bounded issue page with a project-restricted `error_tracking:read` key. The offline PostHog check imports only issue IDs, fixed statuses and first-seen timestamps as advisory observations. Self-hosted Error Tracking uses a dedicated key and binds the snapshot to the configured HTTPS origin and project. [Error tracking snapshot walkthrough](../../docs/DEFAULT_BUNDLE.md#fetch-error-tracking-issues)
 
 ## 8. Runner security, data protection and operations
 
@@ -276,32 +283,36 @@ The canonical public-facing name is **SaraSec Quality Workbench**, repository sl
 |---|---|---|
 | **E-BPR01** | Core package, project identity and `sarasec` CLI, initial README/docs index, strict manifest schema, target registry, profiles, CLI `plan`, SQLite migrations and deterministic fixtures | No network by default; invalid configs rejected; identical plan serializes identically; CI green. |
 | **E-BPR02** | Safe execution adapter, cancellation, timeouts, statuses, report store, normalizer, privacy redaction | Hostile filenames/output tests; scan failures distinguishable from findings; no target-source modification. |
-| **E-BPR03** | Existing CI artifact ingestion; Ruff, mypy, TypeScript/ESLint, test/coverage adapters | Accurate test/coverage provenance; no false lint equivalence; no-tests/skipped not green. |
-| **E-BPR04** | TruffleHog, OSV-Scanner, Semgrep adapters, synthetic rule fixtures | Scanner versions pinned; controlled vulnerable examples detected; secret values redacted. |
-| **E-BPR05** | Baseline differ, waivers, deterministic policy/exit codes, portable exports, GitHub Actions integration | New/regressed findings block under explicit policy; existing debt tracked; error returns incomplete. |
+| **E-BPR02a** | Plugin host foundation: trusted explicit registration, descriptor/config validation, version compatibility, shared registry and dry-run | After E-BPR01/E-BPR02; implement the [plugin standard](../../docs/PLUGIN_STANDARD.md) and conformance fixture. No automatic install, network or plugin-owned policy. |
+| **E-BPR02b** | Integrate external plugin checks with bounded runner, findings, CLI/TUI and policy inputs | After E-BPR02a; enforce available isolation, preserve existing status/exit semantics, reject malformed output and test cancellation/read-only boundaries. Do not mark plugin isolation as supported where not enforceable. |
+| **E-BPR03** | Default-bundle CI artifact ingestion, Ruff, mypy, TypeScript/ESLint and test/coverage plugins | After E-BPR02a/E-BPR02b. Use the shared plugin contract, preserve existing check keys via aliases, and verify accurate provenance, no false lint equivalence and no-tests/skipped not green. |
+| **E-BPR04** | Default-bundle TruffleHog, OSV-Scanner and Semgrep plugins, synthetic rule fixtures | After host conformance; pinned scanner versions, controlled vulnerable examples, redacted secrets; no privileged bundled-plugin bypass. |
+| **E-BPR05** | Baseline differ, waivers, deterministic policy/exit codes, portable exports, GitHub Actions integration | New/regressed findings block under explicit policy; existing debt tracked; error returns incomplete. Compare plugin findings only with compatible plugin, rule, config and scope provenance; required unavailable checks are incomplete. |
+| **E-BPR05a** | End-to-end plugin integration and versioned conformance suite | After E-BPR02b/E-BPR05 and TUI module registry. The same suite exercises a default-bundle plugin and a synthetic independently packaged plugin; verify identical CLI/TUI/CI plans and verdicts, core-only install, upgrade, removal, incompatible version, missing tool, partial runs, aliases and baseline drift. |
 | **E-BPR06** | Architecture/complexity/duplicate/test-integrity modules and selective mutation runner | Synthetic false-positive and positive coverage; bounded execution; per-target thresholds. |
 | **E-BPR07** | Trivy container/IaC and performance-budget artifact adapter | Only applicable files analyzed; missing artifacts classified honestly. |
 | **E-BPR08** | Schemathesis API contracts and explicit ownership/persona tests | Isolated target allowlist and budgets verified; deliberate BOLA fixture detected; production refused. |
-| **E-BPR09** | Curated Nuclei DAST and Promptfoo red-teaming modules | Off by default; dry-run scope preview; synthetic network and cost tests; no destructive templates. |
+| **E-BPR09** | Curated Nuclei DAST and Promptfoo red-teaming modules | Curated Nuclei DAST is implemented with two GET-only templates, off by default, dry-run scope/budgets, synthetic HTTP/HTTPS tests and no destructive templates. Promptfoo synthetic literal-assertion cases, a positive control, token/cost dispatch reservations, external opt-in and local gateway tests are implemented. Usage/billing remain gateway-reported, not independently verified. |
 | **E-BPR10** | Local/cloud advisory AI adapters and optional read-only PostHog ingestion | No source upload without opt-in; suggestions nonblocking; least-privilege PostHog scopes. |
-| **E-BPR11** | Optional thin remote coordinator, shared runner protocol and authenticated artifact sync | Core local/CI workflows remain independent; target access boundaries and data retention tested. |
+| **E-BPR11** | Optional thin remote coordinator, shared runner protocol and authenticated artifact sync | Version 1 run summaries, retention, project-scoped authentication and explicit CLI sync are implemented. The service stores summaries and leaves execution and policy on the runner. See the [coordinator guide](../../docs/REMOTE_COORDINATOR.md). |
 
-TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.md).
+TUI implementation runs in parallel after E-BPR01; see [`frontend.md`](frontend.md). Plugin-specific packs, including a separately maintained Rust/GIS pack, follow the host and conformance milestones; they are not core dependencies or part of the base release claim. Until the host is implemented, plugin examples and commands remain planned.
 
 ## 12. Global acceptance criteria
 
-- [ ] A fresh machine can install and run `plan`, `fast`, `standard`, export and TUI from documentation.
+- [x] Fresh Linux and Windows CI environments install the workbench, run `plan`, `fast`, `standard` and export with the documented offline fixture, and launch the installed TUI in a real terminal. The TUI test verifies that the first screen renders and Ctrl+Q exits. [Installed CLI walkthrough](../../tests/unit/test_bundle_cli.py) and [interactive terminal smoke test](../../tests/test_tui.py)
 - [ ] The public GitHub README has clear truthful positioning, tested Quick Start, linked docs and genuine screenshots for completed TUI screens; no fake demo results, broken links or private target data.
 - [ ] README, guides and screenshot gallery are updated in the same PR as relevant CLI/TUI workflow changes.
-- [ ] Workbench checks **never alter target application source** or generate fixes.
+- [ ] Workbench checks **never alter target application source** or generate fixes. Ruff reports findings without applying fixes even when target configuration enables them. [Ruff tests](../../tests/unit/test_bundle_python_checks.py) and [Windows AppContainer tests](../../tests/unit/test_windows_appcontainer.py)
 - [ ] Every check and optional integration is togglable and visible per target; `off`, error and not-applicable are distinct from pass.
-- [ ] Baseline-aware comparison handles renames, scanner-version drift, skipped suites and missing artifacts without false clean verdicts.
-- [ ] Deterministic findings alone determine CI gates; AI and PostHog cannot silently affect merge status.
+- [x] A synthetic separately packaged plugin can register, plan, run and report through the same CLI/TUI/CI engine without changing policy; required unavailable plugins and incomplete plugin checks cannot pass CI. [Plugin integration contract](../../tests/contract/test_plugin_integration.py)
+- [x] Verified Git renames preserve existing debt. Scanner drift, all-skipped suites, and missing required artifacts remain incomplete. [Rename tests](../../tests/unit/test_baseline_diff.py), [policy tests](../../tests/unit/test_policy_engine.py), and [JUnit and coverage artifact tests](../../tests/unit/test_bundle_tests_coverage.py)
+- [x] Pull-request policy uses deterministic checks. Advisory AI and PostHog outcomes do not change gate decisions. Missing required evidence and checkout integrity errors still make runs incomplete. [Policy engine tests](../../tests/unit/test_policy_engine.py), [advisory tests](../../tests/unit/test_advice.py) and [PostHog tests](../../tests/unit/test_posthog.py)
 - [ ] A synthetic secret, known vulnerable dependency, unsafe code pattern, broken ownership fixture and bad test outcome are found by the appropriate adapters.
-- [ ] No production dynamic scan can be invoked via CLI, TUI, CI or remote API.
+- [ ] No production dynamic scan can be invoked via CLI, TUI, CI or remote API. Manifest validation rejects a declared production environment before CLI planning or execution in all four contexts. [CLI preflight tests](../../tests/unit/test_cli_policy.py)
 - [ ] Secrets, real user content and private-source payloads are not uploaded to the workbench store or LLM providers by default.
-- [ ] CLI and terminal TUI use the **same** configuration, planner, runner, state and policy services.
-- [ ] CI exit codes and reports are reproducible and useful to a coding agent.
+- [x] CLI and terminal TUI use the **same** configuration, planner, runner, state and policy services. [Architecture overview](../../docs/ARCHITECTURE.md) and [CLI/TUI/CI contract](../../tests/contract/test_plugin_integration.py)
+- [x] Repeated PR checks on the same evidence and policy date produce the same exit code, report digest, verdict and agent tasks. The brief identifies each blocking finding, its source location and expected invariant. [CI contract](../../docs/CI_AND_BASELINES.md) and [CLI policy and export tests](../../tests/unit/test_cli_policy.py)
 
 ## 13. Tool references
 

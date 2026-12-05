@@ -1,0 +1,588 @@
+# Default quality bundle: first-party checks that take over the built-in quality.* keys as aliases.
+schema_version: 1
+plugin_id: org.sarasec.quality
+plugin_version: 0.1.0
+host_api: {major: 1, min_minor: 1}
+title: SaraSec default quality bundle
+publisher: Sara Labs
+documentation: https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md
+license: UNLICENSED
+checks:
+  - id: ruff
+    title: Ruff lint
+    description: >-
+      Runs Ruff from the host PATH with the target's own configuration and reports its rule
+      codes. The files Ruff would check are the coverage.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.ruff]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to check; empty uses Ruff's own defaults.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    tools:
+      - {name: ruff}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: ruff_check.py}
+  - id: mypy
+    title: mypy type check
+    description: >-
+      Runs mypy from the host PATH with the target's own configuration. The number of source
+      files mypy reports as checked is the coverage.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.mypy]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to check; empty uses the mypy configuration.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    tools:
+      - {name: mypy}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: mypy_check.py}
+  - id: typescript
+    title: TypeScript type check (CI report)
+    description: >-
+      Ingests tsc --noEmit --pretty false --listFiles output from the target's CI. This is a
+      type check, never lint: it does not satisfy quality.eslint.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.typescript]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of tsc reports.
+    applicability:
+      languages: [typescript]
+      files: ["**/*.ts", "**/*.tsx"]
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: typescript_check.py}
+  - id: eslint
+    title: ESLint (CI report)
+    description: >-
+      Ingests an ESLint JSON report from the target's CI. Reports "not configured" when none is
+      set; TypeScript compiler output is refused.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.eslint]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of ESLint JSON reports.
+    applicability:
+      languages: [typescript]
+      files: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: eslint_check.py}
+  - id: tests
+    title: Test results (JUnit CI report)
+    description: >-
+      Ingests JUnit XML test results from the target's CI. No tests, or only skipped tests, is
+      incomplete, never a pass. Test commands are not executed.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.tests]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of JUnit XML reports.
+        required_suites:
+          type: string_list
+          max_items: 16
+          max_length: 128
+          default: []
+          description: Exact suite names that must report a passed or failed test case.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: tests_check.py}
+  - id: test_history
+    title: Flaky-test history (CI reports)
+    description: Compares decisive JUnit outcomes across indexed runs for one revision and environment.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    config:
+      version: 1
+      options:
+        history_index:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative JSON index of comparable JUnit runs.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: test_history_check.py}
+  - id: coverage
+    title: Coverage (CI report)
+    description: >-
+      Ingests coverage.py JSON, Cobertura XML or LCOV from the target's CI and compares line
+      coverage with declared minimums. A branch minimum uses branch-enabled coverage.py JSON or LCOV.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.coverage]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of coverage reports.
+        min_line_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Declared minimum total line coverage; 0 declares none.
+        min_branch_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Total branch coverage minimum for coverage.py JSON or LCOV; 0 disables it.
+        critical_paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Globs of files that need their own coverage minimum.
+        min_critical_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Declared minimum line coverage for each critical path pattern.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: coverage_check.py}
+  - id: changed_coverage
+    title: Changed-line coverage (CI reports)
+    description: Applies a floor to measured lines in a changed head-line scope.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative coverage.py JSON and LCOV reports.
+        changed_scope:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative JSON file produced by sarasec coverage scope.
+        min_changed_line_percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Minimum coverage for measured changed head lines.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: changed_coverage_check.py}
+  - id: coverage_regression
+    title: Line coverage regression (CI reports)
+    description: Compares like-for-like coverage.py JSON and reports drops in line coverage.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    config:
+      version: 1
+      options:
+        base_report:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative coverage.py JSON report from the base revision.
+        head_report:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative coverage.py JSON report from the head revision.
+        max_drop_points:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Maximum allowed line coverage drop in percentage points.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: coverage_regression_check.py}
+  - id: complexity
+    title: Function complexity limits
+    description: >-
+      Measures every Python function's cyclomatic complexity, length and nesting depth from its
+      syntax tree against per-target limits. Severity rises with the overshoot, so a function
+      that becomes much worse is a regression against the baseline.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.complexity]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to measure; empty measures every Python file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out, for example generated code.
+        max_cyclomatic:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 10
+          description: Largest accepted cyclomatic complexity of one function.
+        max_function_lines:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          default: 80
+          description: Largest accepted function length in lines.
+        max_nesting:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 4
+          description: Deepest accepted nesting of blocks inside one function.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: complexity_check.py}
+  - id: duplication
+    title: Duplicated code blocks
+    description: >-
+      Finds runs of identical source lines that appear in two or more places. Whitespace is
+      ignored, names are not normalised, and comments, imports and generated files never match,
+      so it reports copies rather than similar code. Findings are baseline-aware.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.duplication]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to compare; empty compares every supported file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out, for example tests or vendored code.
+        min_lines:
+          type: integer
+          minimum: 3
+          maximum: 200
+          default: 12
+          description: Smallest number of identical significant lines that counts as a duplicate block.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: duplication_check.py}
+  - id: architecture
+    title: Declared architecture boundaries
+    description: >-
+      Verifies import boundaries the target declares (forbidden dependency directions, ordered
+      layers and import cycles) against the import graph of its Python and TypeScript or
+      JavaScript files. It invents no rules: with nothing declared the result is incomplete.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.architecture]
+    config:
+      version: 1
+      options:
+        forbidden:
+          type: string_list
+          max_items: 64
+          max_length: 512
+          default: []
+          description: 'Rules of the form "from -> to" (each a file, a directory or a glob): no matching file may import a matching file.'
+        layers:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Layer globs from outermost to innermost; a file may import its own layer and layers listed after it.
+        forbid_cycles:
+          type: boolean
+          default: false
+          description: Report import cycles between files.
+        source_roots:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Extra Python import roots, besides the repository root and src.
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs whose imports are checked; empty checks every Python and TypeScript or JavaScript file. Imports of files outside it are still seen.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs whose imports are not checked. Imports of them are still seen.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: architecture_check.py}
+  - id: test_integrity
+    title: Test integrity
+    description: >-
+      Looks for tests that cannot fail or never run, without executing anything: tests with no
+      assertion, empty tests, always-true assertions, swallowed exceptions, unconditional skips,
+      focused tests, an all-skipped suite and test suppression in conftest or the pytest
+      configuration. Findings carry a confidence; a clean result does not show the tests are good.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [quality.test_integrity]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative files, directories or globs to examine; empty examines every test file.
+        exclude:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Files, directories or globs to leave out.
+        assertion_helpers:
+          type: string_list
+          max_items: 32
+          max_length: 64
+          default: []
+          description: Extra words that mark a call as an assertion helper (matched anywhere in the function name, case-insensitively).
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 300, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: integrity_check.py}
+  - id: mutation_smoke
+    title: Selective mutation smoke test
+    description: >-
+      Breaks the configured Python modules one small change at a time in a private copy and runs
+      the configured test command against each. A mutant the tests still pass is a finding: that
+      behaviour is not pinned by any test. It runs the target's own tests, so it is off by
+      default and offered only in scheduled and manual runs, inside the host sandbox. The tests
+      must pass on the unmodified code first; each run and the whole check have time limits.
+    category: quality
+    kind: deterministic
+    contexts: [scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.mutation_smoke]
+    config:
+      version: 1
+      options:
+        targets:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative Python files to mutate, normally the few high-risk deterministic modules. Required.
+        test_command:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: 'The test command as an argument list starting with a bare program name on PATH, for example ["python3", "-m", "pytest", "-x", "-q"]. It runs without a shell in a copy of the checkout. Required.'
+        max_mutants:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 20
+          description: Most mutants to test, spread evenly over all candidates.
+        mutant_timeout_s:
+          type: integer
+          minimum: 1
+          maximum: 600
+          default: 60
+          description: Longest time one test run may take; a run that hangs is killed and counts as caught.
+        time_budget_s:
+          type: integer
+          minimum: 10
+          maximum: 3000
+          default: 900
+          description: Total time for all mutant runs; mutants not reached are reported as not run.
+        min_score_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 0
+          description: Declared minimum share of mutants the tests must kill; 0 declares none.
+    applicability:
+      languages: [python]
+      files: ["**/*.py"]
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 3600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: mutation_check.py}
+  - id: performance_budget
+    title: Performance budgets (Lighthouse and benchmark reports)
+    description: >-
+      Judges Lighthouse JSON and pytest-benchmark JSON from the target's CI against budgets the
+      target declares. Runs of one metric are reduced to their median, reports from different
+      environments are never mixed, and a budget with no measurement is not a pass.
+    category: quality
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [quality.performance_budget]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of Lighthouse or pytest-benchmark JSON reports.
+        budgets:
+          type: string_list
+          max_items: 64
+          max_length: 256
+          default: []
+          description: "Budgets such as 'largest-contentful-paint <= 2500', 'performance-score >= 90' or 'bench:tests/test_a.py::test_x <= 0.002'."
+        form_factor:
+          type: enum
+          choices: [any, mobile, desktop]
+          default: any
+          description: Lighthouse form factor the budgets apply to; reports of the other one are excluded.
+        min_samples:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 3
+          description: Samples a metric needs before its budget is judged. A metric with fewer is still reported when over budget, but the result is incomplete, so one noisy run cannot pass or fail a gate on its own.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: performance_budget_check.py}

@@ -1,0 +1,5 @@
+# Bundled plugin packages are pinned by a content digest. Fixed line endings keep that digest
+# identical on every platform's checkout.
+src/sarasec/bundle/** text eol=lf
+# The host advice contract must remain byte-identical to its self-contained bundle copy.
+src/sarasec/advisory/contract.py text eol=lf

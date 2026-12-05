@@ -1,0 +1,29 @@
+# Synthetic demo target. Contains no real repository, secret or user data.
+schema_version: 1
+target:
+  id: demo-app
+  repository: example-org/demo-app
+  languages: [python, typescript]
+  components:
+    backend: apps/api
+    frontend: apps/web
+execution:
+  default_profile: standard
+  network: denied
+  max_parallel_checks: 3
+profiles:
+  pre-commit: [quality.ruff, security.secrets]
+checks:
+  security:
+    secrets: {mode: audit}
+    dependencies: {mode: audit}
+    sast: {mode: gate}
+    dast: {mode: "off"}
+  quality:
+    tests: {mode: audit, source: ci_artifacts}
+    coverage: {mode: audit, source: ci_artifacts}
+    complexity: {mode: "off"}
+  assist:
+    llm_review: {mode: "off", provider: local}
+integrations:
+  ci_artifact_ingest: {mode: "on"}

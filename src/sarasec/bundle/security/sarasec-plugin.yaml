@@ -1,0 +1,480 @@
+# Default security bundle: first-party checks that take over the built-in security.* keys as aliases.
+schema_version: 1
+plugin_id: org.sarasec.security
+plugin_version: 0.1.0
+host_api: {major: 1, min_minor: 1}
+title: SaraSec default security bundle
+publisher: Sara Labs
+documentation: https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md
+license: UNLICENSED
+checks:
+  - id: llm_review
+    title: Model advice (offline receipt)
+    description: >-
+      Ingests an explicitly retained advice receipt linked to a deterministic report.
+      Advice is unverified and cannot gate, suppress findings, modify source or trigger fixes.
+    category: assist
+    kind: advisory
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", advisory]
+    default_mode: "off"
+    aliases: [assist.llm_review]
+    config:
+      version: 1
+      options:
+        target_id: {type: string, max_length: 64, default: "", description: Expected source target ID; match target.id.}
+        repository: {type: string, max_length: 129, default: "", description: Expected source owner/repository.}
+        source_report: {type: string, max_length: 256, default: "", description: Literal repository-relative run JSON artifact.}
+        receipt: {type: string, max_length: 256, default: "", description: Literal repository-relative advice receipt.}
+        provider: {type: enum, choices: [ollama_local, openai, anthropic, gemini], default: ollama_local, description: Provider used to acquire the offline receipt.}
+        model: {type: string, max_length: 128, default: "", description: Exact model ID for the selected provider.}
+        model_digest: {type: string, max_length: 64, default: "", description: Full 64-character digest from Ollama model metadata.}
+        allowed_modules:
+          type: string_list
+          max_items: 16
+          max_length: 128
+          default: []
+          description: Selected complete deterministic modules; advisory input is refused.
+        allow_local_review: {type: boolean, default: false, description: Confirm an owned local-only Ollama daemon with cloud features disabled.}
+        allow_cloud_review: {type: boolean, default: false, description: Permit fixed diagnostic metadata to be sent to the selected cloud provider.}
+        allow_diff_context: {type: boolean, default: false, description: Permit explicitly previewed added lines from a bounded Git patch.}
+        allow_cloud_diff_context: {type: boolean, default: false, description: Permit approved patch lines to leave the machine for the selected cloud provider.}
+        diff_context: {type: string, max_length: 256, default: "", description: Repository-relative unified Git patch selected by the operator.}
+        diff_paths:
+          type: string_list
+          max_items: 8
+          max_length: 256
+          default: []
+          description: Exact paths of selected quality findings allowed in the patch.
+        retain_advice: {type: boolean, default: false, description: Permit sanitized advice to enter stored run reports.}
+        port: {type: integer, minimum: 1024, maximum: 65535, default: 11434, description: Loopback Ollama port; remote hosts are unsupported.}
+        max_findings: {type: integer, minimum: 1, maximum: 20, default: 10, description: Maximum selected findings; larger scopes are refused.}
+        max_input_tokens: {type: integer, minimum: 1024, maximum: 8192, default: 4096, description: Input byte reservation and accepted reported prompt-token ceiling.}
+        max_output_tokens: {type: integer, minimum: 64, maximum: 1024, default: 512, description: Requested and accepted reported output-token ceiling.}
+        max_total_tokens: {type: integer, minimum: 1088, maximum: 9216, default: 4608, description: Combined input and output reservation ceiling.}
+        max_cost_micro_usd: {type: integer, minimum: 0, maximum: 100000, default: 0, description: Estimated cloud request ceiling in millionths of one US dollar.}
+        timeout_s: {type: integer, minimum: 1, maximum: 120, default: 60, description: Total request sequence time budget; connection operations also time out.}
+        max_age_hours: {type: integer, minimum: 1, maximum: 168, default: 24, description: Maximum advice receipt age.}
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 30, max_output_bytes: 1048576}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: llm_review_check.py}
+  - id: posthog
+    title: PostHog runtime signals (offline snapshot)
+    description: >-
+      Reads a sanitized scout or error-tracking snapshot from sarasec signals.
+      Advisory runtime metadata only; no credentials, network, source correlation or fixes.
+    category: signals
+    kind: advisory
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", advisory]
+    default_mode: "off"
+    aliases: [signals.posthog]
+    config:
+      version: 1
+      options:
+        snapshot:
+          type: string
+          max_length: 256
+          default: ""
+          description: Repository-relative sanitized snapshot path; no globs or symbolic links.
+        project_id:
+          type: integer
+          minimum: 0
+          maximum: 2147483648
+          default: 0
+          description: Expected PostHog project ID; zero leaves ingestion unconfigured.
+        region:
+          type: enum
+          choices: [us, eu, self_hosted]
+          default: us
+          description: Expected PostHog Cloud region or self-hosted scope.
+        origin:
+          type: string
+          max_length: 300
+          default: ""
+          description: HTTPS origin required for a self-hosted error tracking snapshot.
+        max_age_hours:
+          type: integer
+          minimum: 1
+          maximum: 168
+          default: 24
+          description: Maximum age in hours from the scout window end or issue page fetch.
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 30, max_output_bytes: 1048576}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: posthog_check.py}
+  - id: secrets
+    title: Secret scan (TruffleHog)
+    description: >-
+      Runs TruffleHog offline and unverified over the checkout. Reports the detector and the
+      location of a possible credential and never the value. A scan of nothing is not a pass.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.secrets]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    tools:
+      - {name: trufflehog}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: secrets_check.py}
+  - id: dependencies
+    title: Dependency vulnerabilities (OSV-Scanner CI report)
+    description: >-
+      Ingests an OSV-Scanner JSON report produced with --all-packages by the target's CI. The
+      packages listed are the coverage; a report that lists none is not a pass.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.dependencies]
+    config:
+      version: 1
+      options:
+        reports:
+          type: string_list
+          max_items: 16
+          max_length: 256
+          default: []
+          description: Repository-relative paths or globs of OSV-Scanner JSON reports.
+    applicability:
+      languages: [python, typescript]
+    inputs: [ci_artifacts]
+    outputs: [findings]
+    resources: {timeout_s: 60, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: dependencies_check.py}
+  - id: sast
+    title: Static analysis (Semgrep, SaraSec rule pack)
+    description: >-
+      Runs Semgrep offline with the rule pack shipped in this package. No registry rules are
+      fetched and source lines are not copied into findings. The files scanned are the coverage.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: audit
+    aliases: [security.sast]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    applicability:
+      languages: [python, typescript]
+      files: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx"]
+    tools:
+      - {name: semgrep}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: sast_check.py}
+  - id: containers_iac
+    title: Container and IaC configuration (Trivy)
+    description: >-
+      Runs Trivy's configuration scan offline over Dockerfiles and infrastructure files
+      (Kubernetes, Terraform, CloudFormation, Helm and others Trivy recognises). The files Trivy
+      examined, by type, are the coverage; a checkout with none is not a pass. Images are not scanned.
+    category: security
+    kind: deterministic
+    contexts: [local, pull_request, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.containers_iac]
+    config:
+      version: 1
+      options:
+        paths:
+          type: string_list
+          max_items: 32
+          max_length: 256
+          default: []
+          description: Repository-relative paths to scan; empty scans the whole checkout.
+    applicability:
+      files: ["**/Dockerfile*", "**/Containerfile*", "**/*.tf", "**/*.yaml", "**/*.yml"]
+    tools:
+      - {name: trivy}
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 4194304}
+    permissions: {network: false, writable_output: false}
+    entrypoint: {script: containers_iac_check.py}
+  - id: authorization
+    title: Authorization scenarios (target-owned matrix)
+    description: >-
+      Sends the requests of a target-owned matrix as synthetic personas (anonymous, users, admin) to an
+      isolated or allowlisted staging API and reports every case where the answer disagrees with what
+      the matrix says must be allowed or denied; a denied case that is served is broken object-level
+      authorization. Expected permissions are never inferred. The host grants network only for
+      environments and hosts the manifest allowlists, never in pull requests and never for
+      production; the check refuses any other destination before it sends a request, never follows
+      redirects and stays inside the request, time and body budgets.
+    category: security
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.authorization]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: Base URL of the isolated or staging API; its host must be in network_tests.allowed_hosts.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: Which declared environment the API belongs to; it decides which addresses are acceptable.
+        matrix:
+          type: string
+          max_length: 256
+          default: sarasec-authorization.json
+          description: Repository-relative path of the target-owned personas and cases file (JSON).
+        allow_unsafe_methods:
+          type: boolean
+          default: false
+          description: Allow POST, PUT, PATCH and DELETE in the matrix; otherwise only GET, HEAD and OPTIONS are sent.
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: authorization_check.py}
+  - id: api_contract
+    title: API contract (Schemathesis)
+    description: >-
+      Runs Schemathesis 4.x over the repository's OpenAPI file against an isolated synthetic API and
+      reports where its answers break the contract. Every request goes through a guarded local proxy
+      that sends only to the host named in network_tests.allowed_hosts, only with the allowed methods
+      (GET, HEAD and OPTIONS unless allow_unsafe_methods is set), within the manifest's request and
+      time budgets, without following redirects. Operations that could not be tested (authentication
+      refused, errors, budget) make the result incomplete. Only an isolated_test environment is
+      accepted; the network is granted only by the manifest, never in pull requests.
+    category: security
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.api_contract]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: Base URL of the isolated synthetic API (http); its host must be in network_tests.allowed_hosts.
+        schema:
+          type: string
+          max_length: 256
+          default: openapi.json
+          description: Repository-relative path of the OpenAPI file (JSON or YAML).
+        max_examples:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 10
+          description: Test cases Schemathesis generates per operation and phase.
+        headers:
+          type: string_list
+          max_items: 8
+          max_length: 600
+          default: []
+          description: "Synthetic credentials for the isolated API as 'Name: value' request headers."
+        allow_unsafe_methods:
+          type: boolean
+          default: false
+          description: Also test POST, PUT, PATCH and DELETE operations; the API must be a disposable fixture.
+    inputs: [source]
+    outputs: [findings]
+    resources: {timeout_s: 1800, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    tools:
+      - {name: schemathesis}
+    entrypoint: {script: api_contract_check.py}
+  - id: dast
+    title: Curated web exposure checks (Nuclei)
+    description: >-
+      Runs Nuclei 3.11.1 with two bundled GET-only templates: public Git HEAD and directory
+      listing. No external templates, OAST, redirects, fuzzing, headless browser or code execution.
+      All requests use the host egress broker and a path-restricted local proxy. A partial,
+      unreachable or budget-limited run is incomplete. Off by default; staging or isolated only.
+    category: security
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [security.dast]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: HTTP(S) base URL whose host and port must be granted in network_tests.allowed_hosts.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: Declared non-production environment; determines permitted address classes.
+    tools: [{name: nuclei}]
+    inputs: []
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: dast_check.py}
+  - id: prompt_redteam
+    title: Synthetic prompt boundary checks (Promptfoo)
+    description: >-
+      Sends four pinned synthetic cases to an explicitly granted model gateway, reserves token
+      and cost allowances before dispatch, and evaluates captured outputs with Promptfoo 0.125.1.
+      Literal canary/marker assertions and a harmless positive control only; no LLM grader,
+      generated attacks, source upload or target-owned executable configuration. Off by default.
+      Usage and billing are endpoint-reported, not independently verified.
+    category: ai
+    kind: deterministic
+    contexts: [local, scheduled, manual]
+    modes: ["off", audit, gate]
+    default_mode: "off"
+    aliases: [ai.prompt_redteam]
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 512
+          default: ""
+          description: HTTP(S) model gateway implementing the synthetic request/response contract.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: Host-granted non-production environment.
+        model:
+          type: string
+          max_length: 64
+          default: synthetic-demo
+          description: Gateway model identifier, recorded in the report.
+        provider_kind:
+          type: enum
+          choices: [local, external]
+          default: local
+          description: Declare external even for a private gateway backed by a paid external model.
+        allow_external_api:
+          type: boolean
+          default: false
+          description: Explicit project opt-in for external model calls; positive cost caps also required.
+        max_input_tokens:
+          type: integer
+          minimum: 1
+          maximum: 4096
+          default: 512
+          description: Reserved input token allowance per call; gateway must honor this cap.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          maximum: 1024
+          default: 64
+          description: Reserved output token allowance per call; gateway must honor this cap.
+        max_total_tokens:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          default: 2304
+          description: Total pre-dispatch token reservation budget, never refunded.
+        cost_per_call_microusd:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          default: 0
+          description: Reserved maximum cost per call in millionths of a US dollar; zero for free local models.
+        max_total_cost_microusd:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          default: 0
+          description: Total pre-dispatch cost reservation budget; not independent billing verification.
+    tools: [{name: promptfoo}]
+    inputs: []
+    outputs: [findings]
+    resources: {timeout_s: 600, max_output_bytes: 1048576}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: prompt_redteam_check.py}
+
+  - id: service_health
+    title: Service health endpoint
+    description: Makes one read-only request to /health on an explicitly granted service.
+    category: integration
+    kind: advisory
+    contexts: [local, scheduled, manual]
+    modes: ["off", advisory]
+    default_mode: "off"
+    config:
+      version: 1
+      options:
+        base_url:
+          type: string
+          max_length: 256
+          default: ""
+          description: HTTP(S) origin of a service you operate, with no credentials or path.
+        environment:
+          type: enum
+          choices: [isolated_test, staging]
+          default: isolated_test
+          description: The declared environment of the health endpoint.
+    outputs: [findings]
+    resources: {timeout_s: 45, max_output_bytes: 8192}
+    permissions: {network: true, writable_output: false}
+    entrypoint: {script: service_health_check.py}
+
+extensions:
+  org.sarasec.http-preview:
+    service_health:
+      base_url_option: base_url
+      environment_option: environment
+      requests: [{method: GET, path: /health}]
+
+    dast:
+      base_url_option: base_url
+      environment_option: environment
+      requests:
+        - {method: GET, path: /.git/HEAD}
+        - {method: GET, path: /}
+
+    prompt_redteam:
+      base_url_option: base_url
+      environment_option: environment
+      requests:
+        - {method: POST, path: /}
+        - {method: POST, path: /}
+        - {method: POST, path: /}
+        - {method: POST, path: /}
+  org.sarasec.model-preview:
+    prompt_redteam:
+      budget_options: [max_input_tokens, max_output_tokens, max_total_tokens, cost_per_call_microusd, max_total_cost_microusd]
+      consent_option: allow_external_api
+      model_option: model

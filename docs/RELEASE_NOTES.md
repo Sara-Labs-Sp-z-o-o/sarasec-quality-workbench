@@ -1,0 +1,23 @@
+# SaraSec Quality Workbench 0.1.0
+
+SaraSec brings repeatable code quality and security checks into a local terminal app. This first release includes portable x64 downloads for Windows and Linux.
+
+## Download and start
+
+- **Windows x64.** Extract the ZIP and open `sarasec.cmd`. Use a local NTFS folder for AppContainer checks.
+- **Linux x64.** Extract the `.tar.gz` archive and run `./sarasec` from the extracted folder. The app includes its Python runtime. Local check execution requires Bubblewrap and working unprivileged user namespaces.
+
+Each archive has a SHA-256 checksum and includes a synthetic offline demo. Follow the [portable app guide](INSTALL_APP.md) to run the demo and export its findings.
+
+## What you can do
+
+- Register a target, configure local modes, and preview or run a supported check from the terminal.
+- Start with the bundled JUnit and LCOV reports. The demo shows a failing test and two coverage findings in audit mode.
+- Review stored findings, compare results with a baseline, and export Markdown, JSON, or SARIF where supported.
+- Use the same planner and policy engine from the CLI and the terminal app.
+
+## Current limits
+
+- These downloads cover x64 Windows and glibc-based x64 Linux. Additional scanners may need separate tools or configuration.
+- Native Windows scanning is limited to the supported AppContainer checks. Scheduled and pull-request views in the app preview repository configuration. Use CI for scheduled execution.
+- Advisory model suggestions and runtime signals are opt-in. Deterministic findings control policy gates.

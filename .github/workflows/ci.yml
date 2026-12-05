@@ -1,0 +1,303 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select CI lane
+        id: lane
+        env:
+          TARGETED_PILOT: ${{ contains(github.event.pull_request.labels.*.name, 'ci:targeted') }}
+          TARGETED_DEFAULT: ${{ vars.SARASEC_TARGETED_CI_DEFAULT }}
+          FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: python3 .github/scripts/ci_lanes.py classify
+
+  checks-linux-312:
+    name: checks (ubuntu-latest, 3.12)
+    needs: classify
+    if: &full-lane ${{ !cancelled() && needs.classify.outputs.lane != 'tui' && needs.classify.outputs.lane != 'docs' }}
+    runs-on: ubuntu-latest
+    env:
+      CI_PYTHON_VERSION: "3.12"
+    steps: &full-check-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: ${{ env.CI_PYTHON_VERSION }}
+      - &check-readme
+        name: Verify Markdown link targets and the README screenshot gallery
+        if: runner.os == 'Linux'
+        run: |
+          uv run --script .github/scripts/readme_links.py
+          python3 .github/scripts/ci_lanes.py screenshots
+      - &install-bubblewrap
+        name: Install bubblewrap (Linux sandbox)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install Schemathesis (API contract check tests)
+        if: runner.os == 'Linux'
+        run: |
+          uv tool install "schemathesis>=4,<5"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install pinned Nuclei (curated DAST fixture tests)
+        if: runner.os == 'Linux'
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/nuclei.zip" https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip
+          echo "ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6  $RUNNER_TEMP/nuclei.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/nuclei.zip" nuclei -d "$RUNNER_TEMP/nuclei-bin"
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "$RUNNER_TEMP/nuclei-bin/nuclei" "$HOME/.local/bin/nuclei"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: runner.os == 'Linux'
+        with:
+          node-version: "24"
+      - name: Install pinned Promptfoo (synthetic gateway tests)
+        if: runner.os == 'Linux'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/promptfoo" --no-audit --no-fund promptfoo@0.125.1
+          echo "$RUNNER_TEMP/promptfoo/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install pinned TruffleHog (Windows sandbox test)
+        if: runner.os == 'Windows'
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'trufflehog.tar.gz'
+          $bin = Join-Path $env:RUNNER_TEMP 'trufflehog-bin'
+          $url = 'https://github.com/trufflesecurity/trufflehog/releases/download/v3.99.8/trufflehog_3.99.8_windows_amd64.tar.gz'
+          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o $archive $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -Algorithm SHA256 $archive).Hash
+          if ($digest -ne '89415ee864cf343bd37633645ef04f87493aed3a52fc4529ae8f25828f4004d2') {
+            throw "Unexpected TruffleHog archive SHA-256: $digest"
+          }
+          New-Item -ItemType Directory -Path $bin | Out-Null
+          tar.exe -xzf $archive -C $bin trufflehog.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = & (Join-Path $bin 'trufflehog.exe') --version 2>&1
+          if ($LASTEXITCODE -ne 0 -or "$version" -ne 'trufflehog 3.99.8') {
+            throw "Unexpected TruffleHog version: $version"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
+      - name: Install pinned Trivy (Windows sandbox test)
+        if: runner.os == 'Windows'
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'trivy.zip'
+          $bin = Join-Path $env:RUNNER_TEMP 'trivy-bin'
+          $url = 'https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_windows-64bit.zip'
+          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' -o $archive $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -Algorithm SHA256 $archive).Hash
+          if ($digest -ne '691f737a7e5566a673c3a74dab9160552ec32101e953b659e5c77443d16dddb6') {
+            throw "Unexpected Trivy archive SHA-256: $digest"
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bin
+          $version = @(& (Join-Path $bin 'trivy.exe') --version 2>&1)
+          if ($LASTEXITCODE -ne 0 -or $version[0] -ne 'Version: 0.76.2') {
+            throw "Unexpected Trivy version: $version"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - name: Probe native Windows AppContainer boundaries
+        if: runner.os == 'Windows'
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw "The native boundary fixture requires MSVC" }
+          $env:SARASEC_WINDOWS_PROBE = Join-Path $env:RUNNER_TEMP 'sarasec-appcontainer-probe.exe'
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'tests\fixtures\windows_appcontainer_probe.c'
+          Push-Location $env:RUNNER_TEMP
+          try {
+            $build = 'call "{0}\VC\Auxiliary\Build\vcvars64.bat" && cl /nologo /W4 /WX /MT "{1}" /Fe:"{2}" advapi32.lib ws2_32.lib' -f $vs, $fixture, $env:SARASEC_WINDOWS_PROBE
+            cmd /d /c $build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          uv run pytest -q --durations=10 tests/unit/test_windows_appcontainer.py `
+            tests/unit/test_bundle_cli.py::test_documented_offline_artifact_demo `
+            tests/unit/test_bundle_cli.py::test_cli_run_reads_reports_inside_the_sandbox `
+            tests/unit/test_bundle_cli.py::test_cli_run_reads_scoped_coverage_and_junit_history `
+            tests/unit/test_bundle_cli.py::test_cli_run_checks_source_inside_the_sandbox `
+            tests/unit/test_bundle_cli.py::test_cli_run_checks_test_integrity_and_budgets_inside_the_sandbox `
+            tests/unit/test_bundle_dependencies.py::test_sandboxed_dependency_reader_maps_the_original_lockfile `
+            tests/unit/test_posthog.py::test_offline_advisory_findings_and_empty_windows_through_host `
+            tests/unit/test_bundle_secrets.py::test_real_trufflehog_finds_a_synthetic_token_and_the_report_never_holds_it `
+            tests/unit/test_bundle_containers_iac.py::test_real_trivy_finds_synthetic_misconfigurations_and_claims_only_what_it_saw `
+            tests/unit/test_bundle_containers_iac.py::test_real_trivy_with_paths_terraform_resources_and_files_it_cannot_see `
+            tests/unit/test_advice.py::test_offline_advice_cannot_change_a_deterministic_gate
+      - run: uv run pytest --durations=10 --ignore=tests/unit/test_windows_appcontainer.py
+
+  # Independently gate each runner and Python version, including cancelled jobs.
+  checks-linux-314:
+    name: checks (ubuntu-latest, 3.14)
+    needs: classify
+    if: *full-lane
+    runs-on: ubuntu-latest
+    env:
+      CI_PYTHON_VERSION: "3.14"
+    steps: *full-check-steps
+
+  checks-windows-312:
+    name: checks (windows-latest, 3.12)
+    needs: classify
+    if: *full-lane
+    runs-on: windows-latest
+    env:
+      CI_PYTHON_VERSION: "3.12"
+    steps: *full-check-steps
+
+  checks-windows-314:
+    name: checks (windows-latest, 3.14)
+    needs: classify
+    if: *full-lane
+    runs-on: windows-latest
+    env:
+      CI_PYTHON_VERSION: "3.14"
+    steps: *full-check-steps
+
+  security-scanners:
+    name: real security scanners (Linux)
+    needs: classify
+    if: *full-lane
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
+          version: "0.11.0"
+      - name: Install bubblewrap (required Linux sandbox)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install verified, pinned security scanners
+        run: |
+          bash .github/scanners/install.sh "$RUNNER_TEMP/security-scanners"
+          echo "$RUNNER_TEMP/security-scanners/bin" >> "$GITHUB_PATH"
+      - run: uv sync --locked
+      - name: Require real scanner and confinement tests (no skips)
+        env:
+          SEMGREP_SEND_METRICS: "off"
+          SEMGREP_ENABLE_VERSION_CHECK: "0"
+        run: uv run pytest --durations=10 --require-security-scanners -m security_integration
+
+  tui-static:
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'tui' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - &check-docs
+        name: Check the PR diff and packaging README
+        run: python3 .github/scripts/ci_lanes.py docs
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
+      - *check-readme
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  tui-tests-linux:
+    name: tui-tests (ubuntu-latest)
+    needs: classify
+    if: &tui-lane ${{ needs.classify.outputs.lane == 'tui' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps: &tui-test-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - *install-bubblewrap
+      - name: Run TUI and CLI smoke tests
+        run: >-
+          uv run pytest -v --durations=10 -o faulthandler_timeout=90
+          tests/test_tui.py tests/test_tui_compare.py tests/test_tui_findings.py
+          tests/test_tui_plan.py tests/test_tui_plugins.py tests/test_tui_run.py
+          tests/unit/test_cli.py::test_version tests/unit/test_cli.py::test_register_list_plan_roundtrip
+
+  tui-tests-windows:
+    name: tui-tests (windows-latest)
+    needs: classify
+    if: *tui-lane
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps: *tui-test-steps
+
+  docs:
+    needs: classify
+    if: ${{ needs.classify.outputs.lane == 'docs' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - *check-docs
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.12"
+      - *check-readme
+
+  required:
+    name: required
+    needs:
+      - classify
+      - checks-linux-312
+      - checks-linux-314
+      - checks-windows-312
+      - checks-windows-314
+      - security-scanners
+      - tui-static
+      - tui-tests-linux
+      - tui-tests-windows
+      - docs
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the selected lane completed
+        env:
+          CI_LANE: ${{ needs.classify.outputs.lane }}
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/ci_lanes.py required

@@ -1,154 +1,55 @@
 # SaraSec Quality Workbench
 
-**A deterministic quality gate for AI-assisted software development.**  
-Find problems, explain them, and block regressions. Let coding agents implement the fixes.
+[![CI on dev](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/workflows/ci.yml/badge.svg?branch=dev&event=push)](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/workflows/ci.yml?query=branch%3Adev)
+[![Python 3.12 or newer](https://img.shields.io/badge/Python-3.12%2B-444)](pyproject.toml)
+[![MIT License](https://img.shields.io/badge/License-MIT-444)](LICENSE)
 
-**Terminal-first · Read-only against target source · Local-first · CI-compatible**
+SaraSec runs quality and security checks on AI-assisted code. Use the CLI locally or in CI to compare changes with a baseline, apply policy, and export the findings. Use the TUI to configure checks and run them on demand.
 
-> **Project status — specification stage.** The implementation roadmap is defined, but the executable, scanner integrations and Textual interface have not been released. Commands and terminal layouts below are **planned interfaces**, not claims of working software. Real application screenshots will be added as the corresponding features ship.
+**[View the demo](docs/PORTFOLIO_DEMO.md)** to see CLI output and the GitHub Actions policy gate on synthetic data.
 
-## Why SaraSec?
+## Getting started
 
-AI-generated code can look plausible while introducing broken assumptions, weak tests, unsafe authorization, unnecessary complexity or subtle regressions. SaraSec is designed to give developers one reproducible place to verify that code **before it is merged**.
-
-It combines existing linters, type checkers, tests and security scanners; normalizes their results; compares them with an approved baseline; and prepares evidence that a coding agent can use to fix the issue. **SaraSec does not rewrite target code.**
-
-| Verify | Investigate | Control |
-|---|---|---|
-| **Quality** — types, lint, tests, coverage, complexity, architecture | **Security** — secrets, dependencies, SAST, APIs and authorized dynamic checks | **Workflow** — module toggles, profiles, baselines, CI gates and agent-ready exports |
-
-## How it works
-
-```mermaid
-flowchart TB
-    R[Local repository or CI checkout] --> P[Planner + target configuration]
-    P --> Q[Quality checks]
-    P --> S[Security checks]
-    P --> A[Optional advisory AI / PostHog signals]
-    Q --> F[Normalized findings + evidence]
-    S --> F
-    A --> F
-    F --> B[Baseline comparison + deterministic policy]
-    B --> T[Textual terminal dashboard]
-    B --> C[CLI / GitHub Actions result]
-    B --> E[Agent-ready remediation brief]
-    E -.-> X[Coding agent changes source in target repository]
-    X -.-> R
-```
-
-The scan engine, CLI, CI integration and terminal dashboard share **one set of contracts and policy rules**. The TUI is an operator interface, not a separate service.
-
-## Terminal experience
-
-The initial UI is a keyboard-driven [Textual](https://textual.textualize.io/) application focused on clarity, not decoration. This is a **wireframe, not a screenshot**:
-
-```text
-SARASEC QUALITY WORKBENCH       target: sample-app   profile: standard
-[Targets] [Modules] [Run] [Findings] [History] [Settings] [Help]
--------------------------------------------------------------------
- MODULE                          MODE         RESULT
- Python lint                     AUDIT        0 new issues
- Type checking                   GATE         1 new issue
- Secret scanning                 GATE         passed
- Dependency scanning             AUDIT        2 existing
- API contract tests              OFF          not run
- AI review                       OFF          advisory only
--------------------------------------------------------------------
- Space: change mode    Enter: configure    R: plan/run    ?: help
-```
-
-Every registered module can be configured independently. A local toggle does **not** silently change a version-controlled GitHub Actions policy. Advisory AI and PostHog suggestions cannot fail a PR on their own.
-
-## Screenshots
-
-**Actual TUI screenshots are pending implementation.** The initial gallery will show: target selection, all-feature toggles, scan progress, baseline-aware findings, and a detailed agent-ready finding. Screenshots must come from real executions using a synthetic demo repository, not generated illustrations or private data.
-
-See the [capture and privacy checklist](docs/SCREENSHOTS.md). Once the corresponding screens are implemented, this section will contain embedded, captioned images from `docs/assets/screenshots/`.
-
-## Planned quick start
-
-After the first working release, the normal local install and first scan should look like this. **These commands are a target interface, not yet executable in the specification-only version.**
+From the repository root, use Python 3.12+, [uv](https://docs.astral.sh/uv/), and a [supported sandbox](docs/DEFAULT_BUNDLE.md#try-the-offline-artifact-demo). On Linux, install bubblewrap.
 
 ```bash
-# From a checked-out sarasec-quality-workbench repository
-uv sync
-uv run sarasec tui
-
-# Equivalently, run without the interactive UI
-uv run sarasec targets list
-uv run sarasec plan --target sample-app --profile fast --dry-run
-uv run sarasec run --target sample-app --profile fast
-uv run sarasec findings list --target sample-app --new-only
+uv sync --locked
+uv run --locked sarasec plugins bundle add
+uv run --locked sarasec run \
+  --manifest examples/targets/artifact-demo/sarasec.yaml \
+  --repo examples/targets/artifact-demo --profile standard
 ```
 
-The first-release documentation must include tested installation steps for Windows and Linux, required scanner binaries, a **safe bundled sample target**, and troubleshooting for unavailable scanners. No live credentials or network access should be required for the initial demo.
+The example reads saved JUnit and LCOV reports. Findings appear in the report. An unavailable check or missing required evidence is marked incomplete.
 
-## Verification profiles
+## In CI
 
-| Profile | Purpose | Expected checks |
-|---|---|---|
-| `fast` | Rapid developer feedback | Changed-file lint/types, secrets and low-cost configured checks |
-| `standard` | Pull-request quality gate | Relevant tests, coverage, SAST, dependencies and deterministic policies |
-| `deep` | Deliberate detailed examination | Optional fuzzing, authorized staging DAST, prompt testing, mutation sampling and advisory review |
-
-The `deep` profile does **not** by itself authorize network scanning. Dangerous or network-active operations require explicit allowlisted targets, synthetic identities and bounded budgets.
-
-## What blocks a pull request?
-
-SaraSec is **baseline-aware**: it blocks new or regressed violations under approved deterministic rules, rather than forcing an entire legacy codebase to be clean on day one. Existing issues remain visible. Scanner failures and missing tests are reported as **incomplete**, not passed. Critical-risk overrides require a deliberate, reviewed policy decision.
-
-AI recommendations and PostHog signals are advisory; they can be copied into an agent-ready brief, but are not trusted as proof of a vulnerability.
-
-## Modular scanner stack
-
-The planned baseline is built around tools with existing ecosystems, not a custom AI security oracle:
-
-| Focus | Planned adapter examples |
-|---|---|
-| Code quality | Ruff, mypy, TypeScript/ESLint, tests, coverage, architectural rules |
-| Security | TruffleHog, OSV-Scanner, Semgrep, Trivy |
-| Authorized deeper tests | Schemathesis, Nuclei, Promptfoo |
-| Optional intelligence | Local Ollama-compatible and explicitly enabled cloud LLM providers, PostHog signals |
-
-SaraSec favors reusing each target's existing toolchain and artifacts over installing competing linters or pretending coverage proves correctness.
-
-## Project structure (target)
-
-```text
-sarasec-quality-workbench/
-├── README.md
-├── pyproject.toml
-├── src/sarasec/
-│   ├── core/              # planner, runner, schema and policy
-│   ├── adapters/          # independent quality/security/AI modules
-│   ├── findings/          # normalized evidence and exports
-│   ├── cli/               # automation-facing commands
-│   └── tui/               # Textual console
-├── tests/                 # synthetic fixtures and contract tests
-├── docs/                  # guides and real TUI screenshots
-└── CONTRIBUTING.md        # development and review conventions
-```
-
-## Safety and boundaries
-
-- SaraSec **does not patch, rewrite or automatically fix** a target repository.
-- It does not replace server-side authentication, consent, authorization or session limits in a target application.
-- Production DAST and unrestricted network scanning are forbidden; active checks are constrained to explicitly permitted, synthetic environments.
-- Private source is never sent to an external AI service without explicit per-project permission.
-- Reports must not disclose secret values, customer information or identifying source content unnecessarily.
-- No SaaS account, cloud server or web interface is required for local/CI use.
+Run SaraSec against the pull request with a baseline and the policy from the base revision. It reports new or regressed findings and returns an exit code your pipeline can enforce. [Example workflow](examples/ci/github-actions.yml) · [CI and baseline guide](docs/CI_AND_BASELINES.md)
 
 ## Documentation
 
-- [Documentation index](docs/README.md) — where to start and how the docs are organized
-- [Architecture overview](docs/ARCHITECTURE.md) — core packages, scanner execution, policy and privacy boundaries
-- [Contribution guidelines](CONTRIBUTING.md) — review expectations and reproducible changes
-- [Screenshot and demo capture guide](docs/SCREENSHOTS.md) — genuine, sanitized images and repeatable demo data
+- [Bundled checks](docs/DEFAULT_BUNDLE.md) and [Windows support](docs/WINDOWS_SCANS.md)
+- [Terminal interface](docs/TUI_USER_GUIDE.md) and [architecture](docs/ARCHITECTURE.md)
+- [Documentation index](docs/README.md) and [contributing](CONTRIBUTING.md)
 
-## Roadmap and contribution
+<details>
+<summary>TUI screenshots from the synthetic demo</summary>
 
-The implementation starts with a working CLI/configuration engine, then the terminal module manager, deterministic scanner adapters and baseline-aware CI integration. More expensive testing and AI assistance are optional add-ons with explicit safety controls. See the two engineering specifications for the full PR sequence.
+![Modules table showing off, audit and gate settings and their sources](docs/assets/screenshots/02-modules.png)
 
-The detailed engineering implementation plans are maintained in a separate planning bundle and should be reviewed before publishing sensitive target-specific material. This is a **portfolio-first engineering tool** with reusable architecture. It is designed to be genuinely useful across repositories, without introducing premature SaaS billing, tenants or a promotional website.
+![SaraSec terminal dashboard with the demo target and standard profile selected](docs/assets/screenshots/01-targets.png)
 
-*SaraSec Quality Workbench — verify the change, then trust the merge.*
+![Scan plan showing network denied and the modes, decisions and adapter availability for the listed checks](docs/assets/screenshots/03-run.png)
+
+![Findings list showing high new, medium regressed, and low existing findings after a failed policy evaluation](docs/assets/screenshots/04-findings.png)
+
+![Synthetic finding detail with a file and line, evidence excerpt and remediation guidance](docs/assets/screenshots/05-finding-detail.png)
+
+</details>
+
+## Contributors
+
+- **Victor** — project ideation, product direction, frontend and UX, and code review.
+- **Francis** — backend design and implementation, and code writing.
+
+A Sara Labs project released under the [MIT License](LICENSE).
