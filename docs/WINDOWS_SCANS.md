@@ -41,6 +41,24 @@ dependency types make the check incomplete. The check also reports incomplete
 when the runner detects import suppression in configuration or in files
 selected or followed by mypy, or when it cannot verify which files mypy analyzed.
 
+## Troubleshoot linked checkouts
+
+If staging reports a hard-linked file, use a checkout with ordinary file
+copies. Choose the recovery step for the directory in the error.
+
+- `.venv` — recreate the environment with `uv sync --link-mode copy` or set
+  `UV_LINK_MODE=copy` before recreating it. [uv link mode](https://docs.astral.sh/uv/reference/settings/#link-mode)
+- `node_modules` — set `packageImportMethod: copy` in `pnpm-workspace.yaml`
+  before a fresh install. pnpm can still create directory links. If your checks
+  can run without installed dependencies, use a separate scan checkout without
+  `node_modules`. [pnpm package import method](https://pnpm.io/settings/node-modules#packageimportmethod)
+- `.git` — use `git clone --no-hardlinks SOURCE CHECKOUT` for a fresh local
+  clone. [git clone options](https://git-scm.com/docs/git-clone#Documentation/git-clone.txt---no-hardlinks)
+
+Check-level `exclude` settings take effect during analysis, after staging
+has copied the checkout. If verification reports a junction inside the target,
+prepare a scan checkout with ordinary directories.
+
 ## Scoped service health checks
 
 The first-party `org.sarasec.security/service_health` check can use an explicit
