@@ -1,0 +1,20 @@
+name: Pages deployment diagnostic
+
+on:
+  push:
+    branches: [diag/pages-check]
+
+permissions:
+  checks: read
+
+jobs:
+  annotations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read the failed deployment check annotations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/145830534862/annotations" \
+            --jq '.[] | {title, message, annotation_level}'
