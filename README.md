@@ -6,7 +6,7 @@
 
 SaraSec runs quality and security checks on AI-assisted code. Use the CLI locally or in CI to compare changes with a baseline, apply policy, and export the findings. Use the TUI to configure checks and run them on demand.
 
-**[View the demo](docs/PORTFOLIO_DEMO.md)** to see CLI output and the GitHub Actions policy gate on synthetic data.
+**[View the demo](docs/DEMO.md)** to see CLI output and the GitHub Actions policy gate on synthetic data.
 
 ## Get started with the portable app
 

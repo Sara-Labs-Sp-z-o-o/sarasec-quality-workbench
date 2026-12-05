@@ -1,9 +1,11 @@
-"""Embed real SaraSec command output in the offline portfolio page."""
+"""Package SaraSec command output and reports for the offline demo."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 from html import escape
 from pathlib import Path
 
@@ -33,6 +35,16 @@ def main() -> None:
         page = page.replace(
             "<!-- CI_RUN -->", f'<p><a href="{url}">View this run on GitHub Actions</a></p>'
         )
+    report = json.loads((args.output / "head-report.json").read_text(encoding="utf-8"))
+    if report["status"] != "policy_failed" or len(report["verdict"]["blocking"]) != 1:
+        raise ValueError("Expected one policy blocker in the demo run")
+    sarif = json.loads((args.output / "sarasec.sarif").read_text(encoding="utf-8"))
+    if sarif["version"] != "2.1.0":
+        raise ValueError("Expected a SARIF 2.1.0 export")
+    reports = args.site / "reports"
+    reports.mkdir(exist_ok=True)
+    for name in ("head-report.json", "sarasec.sarif"):
+        shutil.copyfile(args.output / name, reports / name)
     index.write_text(page, encoding="utf-8")
 
 
