@@ -1,8 +1,8 @@
-name: Portfolio demo
+name: SaraSec demo
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [dev, main]
     paths:
       - "site/**"
       - "examples/demo_tui_findings.py"
@@ -56,7 +56,7 @@ jobs:
       - name: Upload downloadable site
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sarasec-portfolio
+          name: sarasec-demo
           path: ${{ runner.temp }}/sarasec-portfolio
           if-no-files-found: error
       - name: Capture the site on desktop and mobile
@@ -72,21 +72,24 @@ jobs:
           google-chrome --headless --disable-dev-shm-usage --no-first-run \
             --window-size=1440,1000 --screenshot="$preview/ci.png" "$site#ci"
           file "$preview/desktop.png" "$preview/mobile.png" "$preview/ci.png"
+          google-chrome --headless --disable-dev-shm-usage --no-first-run \
+            --dump-dom "$site#ci" > "$RUNNER_TEMP/portfolio-browser.html"
+          grep -Eq '<button[^>]*id="tab-ci"[^>]*aria-selected="true"' "$RUNNER_TEMP/portfolio-browser.html"
       - name: Upload browser captures
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sarasec-portfolio-preview
+          name: sarasec-demo-captures
           path: ${{ runner.temp }}/sarasec-portfolio-preview
           if-no-files-found: error
       - name: Package for GitHub Pages
-        if: github.ref == 'refs/heads/main' && !github.event.repository.private
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
         with:
           path: ${{ runner.temp }}/sarasec-portfolio
 
   deploy:
-    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

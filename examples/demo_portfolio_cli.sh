@@ -69,3 +69,12 @@ if [[ "$status" != 1 ]] || ! grep -Fq 'Verdict: policy_failed' "$summary"; then
   exit 1
 fi
 cp "$summary" "$output/ci-summary.md"
+
+gate_run_id=$(awk 'NR == 1 && $1 == "run" {print $2}' "$output/ci.txt")
+if [[ -z "$gate_run_id" ]]; then
+  echo "Could not locate the recorded SaraSec run" >&2
+  exit 1
+fi
+"${sarasec[@]}" export --run-id "$gate_run_id" --format json --out "$work/head-report.json"
+"${sarasec[@]}" export --run-id "$gate_run_id" --format sarif --out "$work/sarasec.sarif"
+cp "$work/head-report.json" "$work/sarasec.sarif" "$output/"
