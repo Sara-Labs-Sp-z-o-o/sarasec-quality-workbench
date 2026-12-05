@@ -4,7 +4,7 @@ The static site in [`site/`](../site/) shows real SaraSec output on synthetic fi
 
 ## Preview
 
-Download the `sarasec-portfolio` artifact from a Portfolio demo workflow run. Extract the archive and open `index.html`. The output is embedded, so the page works offline. The CI section links to the Actions run that generated it.
+Download the `sarasec-portfolio` artifact from a Portfolio demo workflow run. Extract the archive and open `index.html`. The output is embedded, so the page works offline. Select **Local audit** or **Pull request gate** to view the corresponding output. The gate links to the Actions run that generated it.
 
 To rebuild from a checkout on macOS or Linux, install `rsvg-convert` and use a supported sandbox. On Linux, install bubblewrap. Run these commands from the repository root:
 

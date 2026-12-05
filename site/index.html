@@ -3,92 +3,114 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="See SaraSec run quality checks in a terminal and enforce policy in GitHub Actions.">
+  <meta name="description" content="See how SaraSec checks a pull request against a baseline and applies its policy in CI.">
   <meta name="color-scheme" content="dark">
-  <title>SaraSec Quality Workbench · Demo</title>
+  <title>SaraSec Quality Workbench</title>
   <link rel="stylesheet" href="style.css">
   <script src="demo.js" defer></script>
 </head>
 <body>
-  <a class="skip" href="#walkthrough">Skip to the demo</a>
+  <a class="skip" href="#main">Skip to content</a>
   <header class="masthead wrap">
-    <a class="wordmark" href="#top">Sara Labs</a>
-    <a class="repo" href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">Source on GitHub</a>
+    <a class="wordmark" href="#main">SaraSec Quality Workbench</a>
+    <nav aria-label="On this page">
+      <a href="#method">Method</a>
+      <a href="#demo">Example</a>
+      <a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">GitHub</a>
+    </nav>
   </header>
-  <main id="top">
-    <section class="hero wrap" aria-labelledby="title">
-      <div class="hero-copy">
-        <h1 id="title">SaraSec</h1>
-        <p class="lead">Quality and security checks for AI-assisted code, from the command line to CI.</p>
-        <div class="hero-links">
-          <a class="primary" href="#walkthrough">View demo</a>
-          <a href="#run-it">Run it locally</a>
-        </div>
+  <main id="main" class="wrap">
+    <section class="hero" aria-labelledby="title">
+      <h1 id="title">SaraSec</h1>
+      <p class="lead">Quality and security checks for AI-assisted code. Run checks from the CLI, compare the results with a baseline, and let CI enforce the policy.</p>
+      <div class="hero-links">
+        <a class="primary" href="#demo">Explore the example</a>
+        <a href="#run-it">Run locally</a>
       </div>
-      <nav class="workflow" aria-label="Demo sections">
-        <ol>
-          <li><a href="#cli"><span class="marker" aria-hidden="true"></span><span class="step-label">CLI</span></a></li>
-          <li><a href="#ci"><span class="marker" aria-hidden="true"></span><span class="step-label">CI/CD</span></a></li>
-          <li><a href="#tui"><span class="marker" aria-hidden="true"></span><span class="step-label">TUI</span></a></li>
+    </section>
+
+    <section class="section" id="method" aria-labelledby="method-title">
+      <h2 id="method-title">How a check reaches a verdict</h2>
+      <p class="intro">In a pull request, use the policy from the base revision. The proposed change supplies the evidence.</p>
+      <div class="decision">
+        <ol class="flow">
+          <li><b>Collect evidence</b><span>Run a check or read reports such as JUnit and LCOV.</span></li>
+          <li><b>Compare with the base</b><span>Classify findings as new, regressed, existing or unclassified.</span></li>
+          <li><b>Apply policy</b><span>Evaluate the check mode and thresholds. Report missing evidence.</span></li>
         </ol>
-      </nav>
+        <dl class="outcomes">
+          <div><dt><code>0</code> Passed</dt><dd>Required checks completed and no finding blocks policy.</dd></div>
+          <div><dt><code>1</code> Blocked</dt><dd>Policy blocks at least one finding.</dd></div>
+          <div><dt><code>2</code> Incomplete</dt><dd>A required result could not be verified.</dd></div>
+        </dl>
+      </div>
+      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/CI_AND_BASELINES.md">Policy and exit codes</a></p>
     </section>
-    <section class="walkthrough" id="walkthrough" aria-labelledby="walkthrough-title">
-      <div class="wrap">
-        <h2 id="walkthrough-title">Demo</h2>
-        <p class="intro">Real SaraSec output from synthetic test and coverage reports.</p>
-        <article class="step" id="cli" aria-labelledby="cli-title">
-          <div class="step-copy">
-            <h3 id="cli-title">Run from the CLI</h3>
-            <p>SaraSec reads JUnit and LCOV reports. In audit mode, findings are reported without blocking the run.</p>
+
+    <section class="section" id="demo" aria-labelledby="demo-title">
+      <h2 id="demo-title">One failed test, two policies</h2>
+      <p class="intro">Both runs read the same synthetic JUnit failure. The local audit reports it. The PR gate compares it with a passing baseline and blocks the change.</p>
+      <div class="example">
+        <div class="switcher" aria-label="Recorded runs" hidden>
+          <button type="button" id="tab-cli" aria-controls="cli">Local audit</button>
+          <button type="button" id="tab-ci" aria-controls="ci">Pull request gate</button>
+        </div>
+        <article class="result" id="cli" aria-labelledby="cli-title">
+          <div class="result-top">
+            <div><h3 id="cli-title">Local audit</h3><p>JUnit and LCOV · <code>standard</code> profile</p></div>
+            <p class="verdict"><span>Passed</span><code>exit 0</code></p>
           </div>
-          <div class="evidence">
-            <div class="terminal" role="region" aria-label="Recorded terminal output" tabindex="0">
-              <p class="terminal-label"><code>sarasec run</code> · local · standard</p>
-              <pre><!-- CLI_OUTPUT --></pre>
-            </div>
-          </div>
+          <p>One test failed. Line and branch coverage also fell below the configured floors. Audit findings appear in the report.</p>
+          <details open>
+            <summary>Terminal output</summary>
+            <pre tabindex="0" aria-label="Output from the local SaraSec audit"><!-- CLI_OUTPUT --></pre>
+          </details>
         </article>
-        <article class="step" id="ci" aria-labelledby="ci-title">
-          <div class="step-copy">
-            <h3 id="ci-title">Gate a pull request</h3>
-            <p>GitHub Actions runs the CLI against a passing baseline. A new test failure blocks the gate with exit code 1. This demo expects that result.</p>
-            <!-- CI_RUN -->
-            <p><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/examples/ci/github-actions.yml">Example workflow</a></p>
+        <article class="result" id="ci" aria-labelledby="ci-title">
+          <div class="result-top">
+            <div><h3 id="ci-title">Pull request gate</h3><p>JUnit · <code>fast</code> profile</p></div>
+            <p class="verdict"><span>Blocked</span><code>exit 1</code></p>
           </div>
-          <div class="evidence">
-            <div class="terminal" role="region" aria-label="Recorded output of the pull request gate" tabindex="0">
-              <p class="terminal-label"><code>sarasec run</code> · pull request · fast</p>
-              <pre><!-- CI_OUTPUT --></pre>
-            </div>
-            <details>
-              <summary>SaraSec job summary</summary>
-              <pre class="job-summary" tabindex="0" aria-label="Markdown written to the GitHub Actions job summary"><!-- CI_SUMMARY --></pre>
-            </details>
-          </div>
-        </article>
-        <article class="step" id="tui" aria-labelledby="tui-title">
-          <div class="step-copy">
-            <h3 id="tui-title">Configure in the TUI</h3>
-            <p>Use the terminal interface to change check modes, preview a plan, or start a one-off run.</p>
-            <p><a href="captures/10-plan-configuration.png">Open the plan configuration capture</a></p>
-          </div>
-          <figure>
-            <a href="captures/02-modules.png" aria-label="Open the full-size Modules screenshot"><img src="captures/02-modules.png" alt="The Modules screen shows check modes and where their settings come from" loading="lazy"></a>
-          </figure>
+          <p>The passing baseline has no test failure. SaraSec classifies this one as new and exits with code 1. The demo job expects that exit code.</p>
+          <details open>
+            <summary>Terminal output</summary>
+            <pre tabindex="0" aria-label="Output from the SaraSec pull request gate"><!-- CI_OUTPUT --></pre>
+          </details>
+          <details>
+            <summary>Job summary written by SaraSec</summary>
+            <pre tabindex="0" aria-label="Markdown written to the GitHub Actions job summary"><!-- CI_SUMMARY --></pre>
+          </details>
+          <!-- CI_RUN -->
         </article>
       </div>
+      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/examples/ci/github-actions.yml">Example PR workflow</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/tree/dev/examples/targets/artifact-demo">Synthetic inputs</a></p>
     </section>
-    <section class="local wrap" id="run-it" aria-labelledby="run-title">
+
+    <section class="section configuration" id="tui" aria-labelledby="tui-title">
       <div>
-        <h2 id="run-title">Run it locally</h2>
-        <p>From the repository root, use Python 3.12+, uv, Bash and a supported OS sandbox. On Linux, install bubblewrap.</p>
+        <h2 id="tui-title">Configure checks locally</h2>
+        <p>Use the TUI to change check modes, preview a plan or start a one-off run.</p>
+        <p><a href="captures/10-plan-configuration.png">Open the plan configuration</a></p>
+      </div>
+      <figure>
+        <a href="captures/02-modules.png"><img src="captures/02-modules.png" alt="SaraSec Modules screen with check modes and their sources" loading="lazy"></a>
+        <figcaption>TUI capture from the synthetic demo</figcaption>
+      </figure>
+    </section>
+
+    <section class="section local" id="run-it" aria-labelledby="run-title">
+      <div>
+        <h2 id="run-title">Run the example</h2>
+        <p>From the repo root, use Python 3.12+, uv, Bash and a supported sandbox. On Linux, install bubblewrap.</p>
+        <p>On Windows, the supported offline bundle runs inside AppContainer. Follow the <a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/WINDOWS_SCANS.md">Windows guide</a> for native setup.</p>
+        <p><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/47543908943/job/145748124121">Windows verification job</a></p>
       </div>
       <div class="command">
         <button type="button" class="copy" hidden>Copy commands</button>
         <pre><code>uv sync --locked
 bash examples/demo_portfolio_cli.sh portfolio-output</code></pre>
         <p class="copy-status" role="status"></p>
+        <p class="output-path">Reports in <code>portfolio-output/</code></p>
       </div>
     </section>
   </main>
