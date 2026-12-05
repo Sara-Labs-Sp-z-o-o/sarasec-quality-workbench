@@ -1,4 +1,4 @@
-name: Portfolio demo
+name: SaraSec demo
 
 on:
   pull_request:
@@ -56,7 +56,7 @@ jobs:
       - name: Upload downloadable site
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sarasec-portfolio
+          name: sarasec-demo
           path: ${{ runner.temp }}/sarasec-portfolio
           if-no-files-found: error
       - name: Capture the site on desktop and mobile
@@ -72,11 +72,14 @@ jobs:
           google-chrome --headless --disable-dev-shm-usage --no-first-run \
             --window-size=1440,1000 --screenshot="$preview/ci.png" "$site#ci"
           file "$preview/desktop.png" "$preview/mobile.png" "$preview/ci.png"
+          google-chrome --headless --disable-dev-shm-usage --no-first-run \
+            --dump-dom "$site#ci" > "$RUNNER_TEMP/portfolio-browser.html"
+          grep -Eq '<button[^>]*id="tab-ci"[^>]*aria-selected="true"' "$RUNNER_TEMP/portfolio-browser.html"
       - name: Upload browser captures
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sarasec-portfolio-preview
+          name: sarasec-demo-captures
           path: ${{ runner.temp }}/sarasec-portfolio-preview
           if-no-files-found: error
       - name: Package for GitHub Pages
