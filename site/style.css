@@ -67,7 +67,7 @@ code, pre { font-family: var(--mono); }
 }
 .flow b { display: block; }
 .flow span, .outcomes dd { color: var(--muted); }
-.outcomes { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.outcomes { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .outcomes dt { font-weight: 700; }
 .outcomes dt code { margin-right: .25rem; }
 .outcomes dd { margin: .25rem 0 0; }
@@ -97,13 +97,26 @@ pre {
 figure { margin: 0; min-width: 0; }
 figure a { display: block; border: 1px solid var(--line); }
 img { display: block; width: 100%; height: auto; filter: grayscale(1); }
-figcaption, .output-path { margin-top: .5rem; font-size: .9375rem; }
+figcaption { margin-top: .5rem; font-size: .9375rem; }
 .command { padding: 1rem; min-width: 0; }
 .copy-status:empty { display: none; }
 .footer { border-top: 1px solid var(--line); }
 
+.reference { border-top: 1px solid var(--line); margin: 1.25rem 0 0; }
+.reference div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: .25rem 1.25rem;
+  padding: .875rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.reference dt { font-weight: 700; }
+.reference dd { margin: 0; color: var(--muted); }
+#integration .command { margin-top: 1rem; }
+#integration .command pre { margin: 0; }
+
 @media (max-width: 46rem) {
   .wrap { width: calc(100% - 2rem); }
-  .flow, .outcomes, .configuration, .local { grid-template-columns: minmax(0, 1fr); }
+  .flow, .outcomes, .reference div, .configuration, .local { grid-template-columns: minmax(0, 1fr); }
   .flow li + li::before { top: auto; right: auto; bottom: 100%; left: 1.5rem; width: 1px; height: 1rem; }
 }

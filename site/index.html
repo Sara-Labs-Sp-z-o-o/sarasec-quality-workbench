@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="See how SaraSec checks a pull request against a baseline and applies its policy in CI.">
+  <meta name="description" content="SaraSec technical demo. Review a baseline-aware CI gate, report formats and the execution boundary.">
   <meta name="color-scheme" content="dark">
   <title>SaraSec Quality Workbench</title>
   <link rel="stylesheet" href="style.css">
@@ -14,34 +14,36 @@
   <header class="masthead wrap">
     <a class="wordmark" href="#main">SaraSec Quality Workbench</a>
     <nav aria-label="On this page">
-      <a href="#method">Method</a>
-      <a href="#demo">Example</a>
+      <a href="#demo">Demo</a>
+      <a href="#integration">CI setup</a>
+      <a href="#security">Trust model</a>
       <a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">GitHub</a>
     </nav>
   </header>
   <main id="main" class="wrap">
     <section class="hero" aria-labelledby="title">
       <h1 id="title">SaraSec</h1>
-      <p class="lead">Quality and security checks for AI-assisted code. Run checks from the CLI, compare the results with a baseline, and let CI enforce the policy.</p>
+      <p class="lead">Run scanners and read test reports in CI. SaraSec compares findings with a base revision and applies the policy in <code>sarasec.yaml</code>.</p>
       <div class="hero-links">
         <a class="primary" href="#demo">Explore the example</a>
-        <a href="#run-it">Run locally</a>
+        <a href="#integration">Integrate with CI</a>
       </div>
     </section>
 
     <section class="section" id="method" aria-labelledby="method-title">
-      <h2 id="method-title">How a check reaches a verdict</h2>
-      <p class="intro">In a pull request, use the policy from the base revision. The proposed change supplies the evidence.</p>
+      <h2 id="method-title">From evidence to a CI verdict</h2>
+      <p class="intro">Use the base revision’s manifest to plan checks. SaraSec records check results separately from the policy verdict.</p>
       <div class="decision">
         <ol class="flow">
-          <li><b>Collect evidence</b><span>Run a check or read reports such as JUnit and LCOV.</span></li>
-          <li><b>Compare with the base</b><span>Classify findings as new, regressed, existing or unclassified.</span></li>
-          <li><b>Apply policy</b><span>Evaluate the check mode and thresholds. Report missing evidence.</span></li>
+          <li><b>Collect evidence</b><span>Run the selected plugins and normalize their findings.</span></li>
+          <li><b>Compare with the base</b><span>Match comparable results by fingerprint. A Git diff can map unchanged lines and renames.</span></li>
+          <li><b>Apply policy</b><span>Apply severity and confidence thresholds and any waivers in force.</span></li>
         </ol>
         <dl class="outcomes">
           <div><dt><code>0</code> Passed</dt><dd>Required checks completed and no finding blocks policy.</dd></div>
           <div><dt><code>1</code> Blocked</dt><dd>Policy blocks at least one finding.</dd></div>
           <div><dt><code>2</code> Incomplete</dt><dd>A required result could not be verified.</dd></div>
+          <div><dt><code>3</code> Invalid setup</dt><dd>The manifest or comparison inputs were rejected.</dd></div>
         </dl>
       </div>
       <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/CI_AND_BASELINES.md">Policy and exit codes</a></p>
@@ -77,13 +79,49 @@
             <pre tabindex="0" aria-label="Output from the SaraSec pull request gate"><!-- CI_OUTPUT --></pre>
           </details>
           <details>
-            <summary>Job summary written by SaraSec</summary>
+            <summary>GitHub Actions step summary</summary>
             <pre tabindex="0" aria-label="Markdown written to the GitHub Actions job summary"><!-- CI_SUMMARY --></pre>
           </details>
+          <p class="link-row"><a href="reports/head-report.json" download>Run report (JSON)</a><a href="reports/sarasec.sarif" download>SARIF 2.1.0</a></p>
           <!-- CI_RUN -->
         </article>
       </div>
-      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/examples/ci/github-actions.yml">Example PR workflow</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/tree/dev/examples/targets/artifact-demo">Synthetic inputs</a></p>
+      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/tree/dev/examples/targets/artifact-demo">Synthetic inputs</a></p>
+    </section>
+
+    <section class="section" id="integration" aria-labelledby="integration-title">
+      <h2 id="integration-title">Run SaraSec in CI</h2>
+      <p class="intro">Check out base and head separately. Pin SaraSec and the scanners used by the profile. Generate a baseline with the base checkout and retain it where the PR job can read it but cannot replace it.</p>
+      <div class="command">
+        <pre tabindex="0" aria-label="Commands to compare the pull request with a baseline"><code>git -C head diff --no-color -U0 -M "$BASE_SHA" "$HEAD_SHA" &gt; changes.diff
+
+sarasec run --manifest base/sarasec.yaml --repo head \
+  --context pull_request --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --baseline base-report.json --diff changes.diff --json &gt; head-report.json</code></pre>
+      </div>
+      <p>Use the exit code in a required check. The example workflow exports reports even when the head run blocks. GitHub feedback writes to the existing Actions job summary.</p>
+      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/examples/ci/github-actions.yml">Full GitHub Actions example</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/CI_AND_BASELINES.md#baselines">Baseline inputs and compatibility</a></p>
+    </section>
+
+    <section class="section" id="checks" aria-labelledby="checks-title">
+      <h2 id="checks-title">What the default bundle checks</h2>
+      <dl class="reference">
+        <div><dt>Source and configuration</dt><dd>Ruff, mypy, TruffleHog for secrets, Semgrep for SAST and Trivy for container and IaC configuration. Install the tools your profile selects.</dd></div>
+        <div><dt>Build evidence</dt><dd>JUnit, LCOV, TypeScript, ESLint and OSV-Scanner reports. The producing job owns artifact freshness.</dd></div>
+        <div><dt>Opt-in network checks</dt><dd>Authorization, API contracts and curated DAST against declared test or staging endpoints, within an explicit network grant.</dd></div>
+      </dl>
+      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md">Bundle inputs and prerequisites</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/PLUGIN_STANDARD.md">Plugin contract</a></p>
+    </section>
+
+    <section class="section" id="security" aria-labelledby="security-title">
+      <h2 id="security-title">Trust and execution boundaries</h2>
+      <dl class="reference">
+        <div><dt>Policy source</dt><dd>The CI example reads the manifest and waivers from the protected base revision. Run PR code in an unprivileged job with read-only permissions.</dd></div>
+        <div><dt>Baseline integrity</dt><dd>SaraSec checks the report digest and sealed run identity. Those checks cannot authenticate the producer. Keep baseline artifacts under trusted CI control and rebuild them after incompatible tool or configuration changes.</dd></div>
+        <div><dt>Confinement</dt><dd>Plugins run with time and output limits, a scrubbed environment and network access denied by default. Supported native Windows checks run on a staged checkout in AppContainer. POSIX confinement retains the host user’s read access.</dd></div>
+        <div><dt>Evidence and enforcement</dt><dd>Plugin output is untrusted data. SaraSec bounds and redacts it before storing findings. Only gate checks can block on findings. Model advice and runtime signals remain advisory.</dd></div>
+      </dl>
+      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/ARCHITECTURE.md">Architecture</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/DEFAULT_BUNDLE.md#safety-and-data-flow">Safety and data flow</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/CI_AND_BASELINES.md#known-limitations">Known limitations</a></p>
     </section>
 
     <section class="section configuration" id="tui" aria-labelledby="tui-title">
@@ -101,16 +139,18 @@
     <section class="section local" id="run-it" aria-labelledby="run-title">
       <div>
         <h2 id="run-title">Run the example</h2>
-        <p>From the repo root, use Python 3.12+, uv, Bash and a supported sandbox. On Linux, install bubblewrap.</p>
+        <p>Run the synthetic audit from the repository root. It needs Python 3.12+, uv and a supported sandbox. On Linux, install bubblewrap.</p>
         <p>On Windows, the supported offline bundle runs inside AppContainer. Follow the <a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/WINDOWS_SCANS.md">Windows guide</a> for native setup.</p>
         <p><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/47543908943/job/145748124121">Windows verification job</a></p>
       </div>
       <div class="command">
         <button type="button" class="copy" hidden>Copy commands</button>
         <pre><code>uv sync --locked
-bash examples/demo_portfolio_cli.sh portfolio-output</code></pre>
+uv run --locked sarasec plugins bundle add
+uv run --locked sarasec run \
+  --manifest examples/targets/artifact-demo/sarasec.yaml \
+  --repo examples/targets/artifact-demo --profile standard</code></pre>
         <p class="copy-status" role="status"></p>
-        <p class="output-path">Reports in <code>portfolio-output/</code></p>
       </div>
     </section>
   </main>
