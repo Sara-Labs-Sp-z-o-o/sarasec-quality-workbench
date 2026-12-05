@@ -87,8 +87,12 @@ def build(output: Path) -> Path:
         app.mkdir()
         with tarfile.open(archive, "r:gz") as runtime:
             runtime.extractall(staging, filter="data")
-        (staging / "python").rename(app / "runtime")
-        python = app / "runtime" / python_path
+        runtime_path = app / "runtime"
+        (staging / "python").rename(runtime_path)
+        if sys.platform == "win32":
+            for symbols in runtime_path.rglob("*.pdb"):
+                symbols.unlink()
+        python = runtime_path / python_path
 
         requirements = staging / "runtime-requirements.txt"
         wheels = staging / "wheels"
