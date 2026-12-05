@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from sarasec.core.snapshot import SnapshotError, snapshot_tree
-from sarasec.core.winstage import copy_checkout
+from sarasec.core.winstage import _hardlink_staging_message, copy_checkout
 from sarasec.plugins.package import PackageError, copy_package, package_digest
 
 
@@ -212,15 +212,30 @@ def test_windows_walks_refuse_a_junction_inside_the_tree(tmp_path: Path) -> None
     outside.mkdir()
     (outside / "fixture.txt").write_bytes(b"outside the tree")
     with _junction(root / "src" / "junction", outside):
-        with pytest.raises(SnapshotError, match="Windows reparse point src/junction"):
+        with pytest.raises(SnapshotError, match=r"Windows junction .*src/junction"):
             snapshot_tree(root)
         with pytest.raises(PackageError, match="Windows reparse point: src/junction"):
             package_digest(root)
         with pytest.raises(PackageError, match="Windows reparse point: src/junction"):
             copy_package(root, tmp_path / "stage")
 
-        with pytest.raises(OSError, match="cannot stage Windows reparse point"):
+        with pytest.raises(OSError, match=r"junctions are unsupported .*src/junction"):
             copy_checkout(root.resolve(), tmp_path / "staged-checkout", lambda: None)
+
+
+@pytest.mark.parametrize(
+    ("relative", "hint"),
+    [
+        ("packages/demo/.VENV/Lib/module.py", "UV_LINK_MODE=copy"),
+        ("node_modules/.pnpm/package/index.js", "packageImportMethod: copy"),
+        (".git/objects/ff/object", "git clone --no-hardlinks"),
+        ("src/.venv", "Use ordinary file copies"),
+    ],
+)
+def test_windows_hardlink_staging_message(relative: str, hint: str) -> None:
+    message = _hardlink_staging_message(Path(relative))
+    assert hint in message
+    assert message.endswith(f"File: {relative}")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows checkout staging")
@@ -228,8 +243,9 @@ def test_windows_checkout_staging_refuses_a_hard_link(tmp_path: Path) -> None:
     root = make(tmp_path)
     source = tmp_path / "source.txt"
     source.write_bytes(b"outside the checkout")
-    os.link(source, root / "src" / "alias.txt")
+    (root / ".venv").mkdir()
+    os.link(source, root / ".venv" / "alias.txt")
     staged = tmp_path / "staged-checkout"
-    with pytest.raises(OSError, match="cannot stage a hard-linked file"):
+    with pytest.raises(OSError, match=r"hard-linked file.*UV_LINK_MODE=copy.*\.venv/alias.txt"):
         copy_checkout(root.resolve(), staged, lambda: None)
-    assert not (staged / "src" / "alias.txt").exists()
+    assert not (staged / ".venv" / "alias.txt").exists()

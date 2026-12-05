@@ -34,7 +34,10 @@ def _hash_file(path: Path, rel: str, digest: hashlib._Hash) -> int:
 def _check_reparse_point(st: os.stat_result, rel: str) -> None:
     attributes = getattr(st, "st_file_attributes", 0)
     if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT and not stat.S_ISLNK(st.st_mode):
-        raise SnapshotError(f"cannot verify Windows reparse point {rel}")
+        raise SnapshotError(
+            "cannot verify Windows junction or other unsupported reparse point "
+            f"inside the target. Entry: {rel}"
+        )
 
 
 def snapshot_tree(

@@ -20,6 +20,21 @@ from sarasec.core.winappcontainer import AppContainer
 
 _MAX_ANCESTOR_PYPROJECT_BYTES = 1024 * 1024
 
+_HARDLINK_RECOVERY = {
+    ".venv": "Recreate .venv with UV_LINK_MODE=copy.",
+    "node_modules": "Reinstall node_modules with pnpm packageImportMethod: copy.",
+    ".git": "Copy .git objects with a fresh git clone --no-hardlinks.",
+}
+
+
+def _hardlink_staging_message(relative: Path) -> str:
+    for directory in relative.parts[:-1]:
+        if hint := _HARDLINK_RECOVERY.get(directory.casefold()):
+            break
+    else:
+        hint = "Use ordinary file copies in the scan checkout."
+    return f"cannot stage a hard-linked file. {hint} File: {relative.as_posix()}"
+
 
 @dataclass(frozen=True)
 class WindowsBundleCheck:
@@ -373,14 +388,18 @@ if sys.platform == "win32":
                 if path.is_reserved() or name.endswith((" ", ".")):
                     raise OSError(f"cannot stage ambiguous Windows path: {path}")
                 if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                    raise OSError(f"cannot stage Windows reparse point: {path}")
+                    relative = path.relative_to(source).as_posix()
+                    raise OSError(
+                        "cannot stage Windows reparse point. Symlinks and junctions are "
+                        f"unsupported inside the staged target. Entry: {relative}"
+                    )
                 if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
                     with _directory(handle, path) as subdir:
                         walk(subdir, path, dest, depth + 1)
                     continue
                 with _file(handle, path) as inp:
                     if os.fstat(inp.fileno()).st_nlink > 1:
-                        raise OSError(f"cannot stage a hard-linked file: {path}")
+                        raise OSError(_hardlink_staging_message(path.relative_to(source)))
                     with dest.open("xb") as out:
                         while data := inp.read(1024 * 1024):
                             check()
