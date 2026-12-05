@@ -1,6 +1,6 @@
 # SaraSec portable preview
 
-Extract the entire archive to a folder you can write to. The archive includes the Python runtime, SaraSec and synthetic demo files. Keep the launcher next to the `runtime` and `demo` directories.
+Download the Windows x64 ZIP or Linux x64 `.tar.gz` archive when it is made available to you, then extract the entire archive to a folder you can write to. The archive includes the Python runtime, SaraSec and synthetic demo files. Keep the launcher next to the `runtime` and `demo` directories.
 
 - **Windows x64.** Open PowerShell in the extracted folder and run `.\sarasec.cmd`. You can also double-click `sarasec.cmd` to open the terminal app. Use a local NTFS folder for AppContainer checks.
 - **Linux x64.** Extract the archive with `tar -xzf`, open the extracted folder and run `./sarasec`. Use a glibc-based distribution. Local checks need Bubblewrap with working unprivileged user namespaces.
@@ -23,7 +23,7 @@ The standard profile reads the bundled JUnit and LCOV reports without network ac
 ./sarasec export --run-id RUN_ID --format markdown
 ```
 
-Open the terminal app through the launcher to select the demo target and inspect its run history. The first-party artifact readers work without separately installed scanner tools. Other checks may require external tools or additional configuration.
+The export prints Markdown to the terminal; add `--out report.md` to write a new file. Open the terminal app through the launcher to select the demo target and inspect its run history. The first-party artifact readers work without separately installed scanner tools. On Windows, staging refuses hard-linked files in the target: recreate a uv environment with `uv sync --link-mode copy` (or `UV_LINK_MODE=copy`), set `packageImportMethod: copy` in `pnpm-workspace.yaml` before reinstalling `node_modules`, or use `git clone --no-hardlinks` for a local clone, as appropriate. Other checks may require external tools or additional configuration.
 
 ## Compare a gated run against a baseline
 
