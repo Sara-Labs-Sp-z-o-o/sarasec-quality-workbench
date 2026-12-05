@@ -27,11 +27,11 @@ Open the terminal app through the launcher to select the demo target and inspect
 
 ## Compare a gated run against a baseline
 
-Gate findings without a usable baseline produce an incomplete verdict (exit `2`). Run the same target and profile at the base checkout first, and save the printed run ID even if the verdict is incomplete. Use full Git revisions and switch the checkout before the second command.
+Gate findings that need comparison produce an incomplete verdict (exit `2`) without a usable baseline. Choose a gated profile and run the same target and profile at the base checkout first. The base run must record comparable results for the gated checks. Save the printed run ID even if the verdict is incomplete. Use full Git revisions and switch the checkout before the second command.
 
 ```sh
-./sarasec run --target TARGET --repo CHECKOUT --head BASE_REV
-./sarasec run --target TARGET --repo CHECKOUT --head HEAD_REV --base BASE_REV --baseline BASE_RUN_ID
+./sarasec run --target TARGET --repo CHECKOUT --profile PROFILE --head BASE_REV
+./sarasec run --target TARGET --repo CHECKOUT --profile PROFILE --head HEAD_REV --base BASE_REV --baseline BASE_RUN_ID
 ```
 
 Exit codes are `0` passed, `1` blocked by policy, `2` incomplete, and `3` setup error.
