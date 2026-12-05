@@ -83,7 +83,7 @@ On Windows you can use an Ubuntu 24.04 Linux VM with unprivileged user namespace
 and bubblewrap available.
 
 Install Git and bubblewrap using the distribution's packages. Install Python
-3.12 or newer and uv as described in the [project quick start](../README.md#getting-started).
+3.12 or newer and uv as described in the [project quick start](../README.md#run-from-source).
 Keep both the workbench and target checkouts on the guest's Linux filesystem.
 Run the following from the workbench checkout in the guest.
 

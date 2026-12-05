@@ -25,18 +25,9 @@ CI selects a lane automatically for pull requests. Add `ci:full` to run the full
 
 GitHub requires the aggregate `CI / required` check on `dev`. The check verifies the selected lane's job conclusions. A repository administrator can remove `SARASEC_TARGETED_CI_DEFAULT` to return to `ci:targeted` label opt-in. Pytest reports the ten slowest tests in each suite.
 
-The [module editor pilot run](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/46034116565) passed the Linux and Windows TUI jobs and the aggregate check. Using GitHub job timestamps for both runs, the [full CI run cited in #90](https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/actions/runs/45707452597) took 9m 47s elapsed and 36m 53s summed runner time. The pilot took 2m 30s elapsed and 4m 55s summed. These are single-run observations before billing multipliers. Elapsed time spans the first job start to the last job finish and excludes the initial queue.
-
 Each targeted TUI test job has a 10-minute limit. The log names each test as it starts and asks pytest for a traceback after 90 seconds in one test. A timed-out job fails the aggregate check.
 
 SaraSec favors evidence-backed, small, comprehensible changes over broad security theater. A PR should improve verification correctness, operator clarity or a documented safety boundary.
-
-## Branch and review workflow
-
-- `dev` is the integration branch for ongoing work. Start a short-lived feature or fix branch from an up-to-date `dev` and open a pull request back into `dev`.
-- Before merging, request a review, address feedback, and ensure the required CI checks pass. A reviewer should inspect behavior and failure cases as well as the automated results. Do not merge your own unreviewed change.
-- `main` is reserved for complete, stable versions. Promote `dev` to `main` through a reviewed pull request when the team agrees the version is ready; use version tags and releases to mark published milestones.
-- Configure branch protection in GitHub to enforce the agreed reviews and checks. This document describes the policy; it does not configure GitHub settings.
 
 ## Contribution expectations
 
@@ -53,8 +44,9 @@ SaraSec favors evidence-backed, small, comprehensible changes over broad securit
 
 - `main` holds stable releases only. `dev` is the integration branch and the default.
 - Work happens on short-lived branches off `dev`, named `feat/<topic>`, `fix/<topic>` or `docs/<topic>`, and lands through a pull request into `dev`.
-- Pull requests are merged with a **merge commit**. Squash and rebase merges are not used, so the branch history is preserved.
-- Releases are a pull request from `dev` into `main`, merged with a merge commit and tagged.
+- Feature, fix and documentation pull requests into `dev` use a **merge commit**.
+- Release pull requests from `dev` into `main` use a **squash merge** and are tagged for agreed releases.
+- Request a review, address feedback and pass the required checks before merging. Do not merge your own unreviewed change.
 - Do not push directly to `main` or `dev`.
 - Checks must pass on the final state of the pull request. Intermediate commits are not required to pass individually.
 
@@ -72,7 +64,7 @@ Commits on a branch use [Conventional Commits](https://www.conventionalcommits.o
 - Keep each commit focused. Do not mix refactors with behavior changes.
 - Attribution and sign-off lines (for example `Signed-off-by` or `Co-authored-by`) are allowed.
 
-Pull request titles name the work package from the implementation plan, for example `E-BPR03: ingest CI artifacts and add Ruff and mypy adapters`. The PR title can become part of the merge message, but the exact subject depends on the repository's GitHub merge settings and on whoever merges, so write the PR title and description as the record of the change. Describe what changed, how it was verified, and any limitation or follow-up.
+Use a descriptive pull request title and explain what changed, how it was verified, and any limitation or follow-up.
 
 ## Issues, labels and releases
 

@@ -1,13 +1,13 @@
 # SaraSec Quality Workbench 0.1.0
 
-SaraSec brings repeatable code quality and security checks into a local terminal app. This first release includes portable x64 downloads for Windows and Linux.
+SaraSec brings repeatable code quality and security checks into a local terminal app. The portable preview is packaged for x64 Windows and Linux.
 
 ## Download and start
 
 - **Windows x64.** Extract the ZIP and open `sarasec.cmd`. Use a local NTFS folder for AppContainer checks.
 - **Linux x64.** Extract the `.tar.gz` archive and run `./sarasec` from the extracted folder. The app includes its Python runtime. Local check execution requires Bubblewrap and working unprivileged user namespaces.
 
-Each archive has a SHA-256 checksum and includes a synthetic offline demo. Follow the [portable app guide](INSTALL_APP.md) to run the demo and export its findings.
+When an archive is made available, it has a SHA-256 checksum and includes a synthetic offline demo. Follow the [portable app guide](INSTALL_APP.md) to run the demo and export its findings.
 
 ## What you can do
 
