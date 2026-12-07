@@ -6,7 +6,7 @@
 
 SaraSec runs quality and security checks on AI-assisted code. Use the CLI locally or in CI to compare changes with a baseline, apply policy, and export the findings. Use the TUI to configure checks and run them on demand.
 
-**[View the live demo](https://improved-spork-8l1gej4.pages.github.io/)** · [Run the demo locally](docs/DEMO.md)
+**[View the live demo](https://sara-labs-sp-z-o-o.github.io/sarasec-quality-workbench/)** · [Run the demo locally](docs/DEMO.md)
 
 ![Findings list showing high new, medium regressed, and low existing findings after a failed policy evaluation](docs/assets/screenshots/04-findings.png)
 
