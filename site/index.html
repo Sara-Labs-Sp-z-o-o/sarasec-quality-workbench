@@ -41,11 +41,16 @@
         <article class="result" id="cli" aria-labelledby="cli-title">
           <div class="result-top">
             <div><h3 id="cli-title">Local audit</h3><p>JUnit and LCOV · <code>standard</code> profile</p></div>
-            <p class="verdict"><span>Passed</span><code>exit 0</code></p>
+            <p class="verdict"><span>Audit passed</span><code>exit 0</code></p>
           </div>
-          <p>The report shows one failed test and two coverage warnings. In audit mode, these findings are recorded for review.</p>
+          <p>Audit mode records problems for review and lets the run pass.</p>
+          <dl class="run-facts" aria-label="Local audit results">
+            <div><dt>Tests</dt><dd>1 of 2 failed</dd></div>
+            <div><dt>Line coverage</dt><dd>75% <span> / 80% target</span></dd></div>
+            <div><dt>Branch coverage</dt><dd>50% <span> / 75% target</span></dd></div>
+          </dl>
           <details>
-            <summary>Terminal output</summary>
+            <summary>Raw terminal output</summary>
             <pre tabindex="0" aria-label="Output from the local SaraSec audit"><!-- CLI_OUTPUT --></pre>
           </details>
         </article>
@@ -54,13 +59,18 @@
             <div><h3 id="ci-title">Pull request gate</h3><p>JUnit · <code>fast</code> profile</p></div>
             <p class="verdict"><span>Blocked</span><code>exit 1</code></p>
           </div>
-          <p>The previous version passed this test. SaraSec flags the new failure as the reason for blocking the change. The demo job expects that result.</p>
+          <p>This demo expects the gate to block the change.</p>
+          <dl class="run-facts" aria-label="Pull request comparison">
+            <div><dt>Previous version</dt><dd>2 of 2 tests passed</dd></div>
+            <div><dt>Proposed change</dt><dd>1 of 2 tests failed</dd></div>
+            <div><dt>Reason for blocking</dt><dd>1 new test failure</dd></div>
+          </dl>
           <details>
-            <summary>Terminal output</summary>
+            <summary>Raw terminal output</summary>
             <pre tabindex="0" aria-label="Output from the SaraSec pull request gate"><!-- CI_OUTPUT --></pre>
           </details>
           <details>
-            <summary>GitHub Actions step summary</summary>
+            <summary>GitHub Actions summary (Markdown)</summary>
             <pre tabindex="0" aria-label="Markdown written to the GitHub Actions job summary"><!-- CI_SUMMARY --></pre>
           </details>
           <p class="link-row"><a href="reports/head-report.json" download>Run report (JSON)</a><a href="reports/sarasec.sarif" download>SARIF 2.1.0</a></p>
