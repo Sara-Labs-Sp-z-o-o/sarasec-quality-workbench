@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="SaraSec technical demo. Review a baseline-aware CI gate, report formats and the execution boundary.">
+  <meta name="description" content="SaraSec checks code changes before they go live and shows which new problems need fixing.">
   <meta name="color-scheme" content="dark">
   <title>SaraSec Quality Workbench</title>
   <link rel="stylesheet" href="style.css">
@@ -15,6 +15,7 @@
     <a class="wordmark" href="#main">SaraSec Quality Workbench</a>
     <nav aria-label="On this page">
       <a href="#demo">Demo</a>
+      <a href="#audit">Full audit</a>
       <a href="#integration">CI setup</a>
       <a href="#security">Trust model</a>
       <a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">GitHub</a>
@@ -23,11 +24,62 @@
   <main id="main" class="wrap">
     <section class="hero" aria-labelledby="title">
       <h1 id="title">SaraSec</h1>
-      <p class="lead">Run scanners and read test reports in CI. SaraSec compares findings with a base revision and applies the policy in <code>sarasec.yaml</code>.</p>
+      <p class="lead">SaraSec checks code changes before they go live. It brings test failures and security findings into one report, shows which problems are new, and can stop a change from being merged if it breaks your team’s rules.</p>
       <div class="hero-links">
-        <a class="primary" href="#demo">Explore the example</a>
+        <a class="primary" href="#demo">See what SaraSec catches</a>
         <a href="#integration">Integrate with CI</a>
+        <a href="#audit">See the Sara AI audit</a>
       </div>
+    </section>
+
+    <section class="section" id="demo" aria-labelledby="demo-title">
+      <h2 id="demo-title">What happens when a test fails?</h2>
+      <p class="intro">Both runs use the same sample test failure. A local check reports it so you can investigate. The merge check sees that the test passed in the previous version and blocks the change.</p>
+      <div class="example">
+        <div class="switcher" aria-label="Recorded runs" hidden>
+          <button type="button" id="tab-cli" aria-controls="cli">Local audit</button>
+          <button type="button" id="tab-ci" aria-controls="ci">Pull request gate</button>
+        </div>
+        <article class="result" id="cli" aria-labelledby="cli-title">
+          <div class="result-top">
+            <div><h3 id="cli-title">Local audit</h3><p>JUnit and LCOV · <code>standard</code> profile</p></div>
+            <p class="verdict"><span>Audit passed</span><code>exit 0</code></p>
+          </div>
+          <p>Audit mode records problems for review and lets the run pass.</p>
+          <dl class="run-facts" aria-label="Local audit results">
+            <div><dt>Tests</dt><dd>1 of 2 failed</dd></div>
+            <div><dt>Line coverage</dt><dd>75% <span> / 80% target</span></dd></div>
+            <div><dt>Branch coverage</dt><dd>50% <span> / 75% target</span></dd></div>
+          </dl>
+          <details>
+            <summary>Raw terminal output</summary>
+            <pre tabindex="0" aria-label="Output from the local SaraSec audit"><!-- CLI_OUTPUT --></pre>
+          </details>
+        </article>
+        <article class="result" id="ci" aria-labelledby="ci-title">
+          <div class="result-top">
+            <div><h3 id="ci-title">Pull request gate</h3><p>JUnit · <code>fast</code> profile</p></div>
+            <p class="verdict"><span>Blocked</span><code>exit 1</code></p>
+          </div>
+          <p>This demo expects the gate to block the change.</p>
+          <dl class="run-facts" aria-label="Pull request comparison">
+            <div><dt>Previous version</dt><dd>2 of 2 tests passed</dd></div>
+            <div><dt>Proposed change</dt><dd>1 of 2 tests failed</dd></div>
+            <div><dt>Reason for blocking</dt><dd>1 new test failure</dd></div>
+          </dl>
+          <details>
+            <summary>Raw terminal output</summary>
+            <pre tabindex="0" aria-label="Output from the SaraSec pull request gate"><!-- CI_OUTPUT --></pre>
+          </details>
+          <details>
+            <summary>GitHub Actions summary (Markdown)</summary>
+            <pre tabindex="0" aria-label="Markdown written to the GitHub Actions job summary"><!-- CI_SUMMARY --></pre>
+          </details>
+          <p class="link-row"><a href="reports/head-report.json" download>Run report (JSON)</a><a href="reports/sarasec.sarif" download>SARIF 2.1.0</a></p>
+          <!-- CI_RUN -->
+        </article>
+      </div>
+      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/tree/dev/examples/targets/artifact-demo">Synthetic inputs</a></p>
     </section>
 
     <section class="section" id="method" aria-labelledby="method-title">
@@ -49,46 +101,6 @@
       <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/CI_AND_BASELINES.md">Policy and exit codes</a></p>
     </section>
 
-    <section class="section" id="demo" aria-labelledby="demo-title">
-      <h2 id="demo-title">One failed test, two policies</h2>
-      <p class="intro">Both runs read the same synthetic JUnit failure. The local audit reports it. The PR gate compares it with a passing baseline and blocks the change.</p>
-      <div class="example">
-        <div class="switcher" aria-label="Recorded runs" hidden>
-          <button type="button" id="tab-cli" aria-controls="cli">Local audit</button>
-          <button type="button" id="tab-ci" aria-controls="ci">Pull request gate</button>
-        </div>
-        <article class="result" id="cli" aria-labelledby="cli-title">
-          <div class="result-top">
-            <div><h3 id="cli-title">Local audit</h3><p>JUnit and LCOV · <code>standard</code> profile</p></div>
-            <p class="verdict"><span>Passed</span><code>exit 0</code></p>
-          </div>
-          <p>One test failed. Line and branch coverage also fell below the configured floors. Audit findings appear in the report.</p>
-          <details open>
-            <summary>Terminal output</summary>
-            <pre tabindex="0" aria-label="Output from the local SaraSec audit"><!-- CLI_OUTPUT --></pre>
-          </details>
-        </article>
-        <article class="result" id="ci" aria-labelledby="ci-title">
-          <div class="result-top">
-            <div><h3 id="ci-title">Pull request gate</h3><p>JUnit · <code>fast</code> profile</p></div>
-            <p class="verdict"><span>Blocked</span><code>exit 1</code></p>
-          </div>
-          <p>The passing baseline has no test failure. SaraSec classifies this one as new and exits with code 1. The demo job expects that exit code.</p>
-          <details open>
-            <summary>Terminal output</summary>
-            <pre tabindex="0" aria-label="Output from the SaraSec pull request gate"><!-- CI_OUTPUT --></pre>
-          </details>
-          <details>
-            <summary>GitHub Actions step summary</summary>
-            <pre tabindex="0" aria-label="Markdown written to the GitHub Actions job summary"><!-- CI_SUMMARY --></pre>
-          </details>
-          <p class="link-row"><a href="reports/head-report.json" download>Run report (JSON)</a><a href="reports/sarasec.sarif" download>SARIF 2.1.0</a></p>
-          <!-- CI_RUN -->
-        </article>
-      </div>
-      <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/tree/dev/examples/targets/artifact-demo">Synthetic inputs</a></p>
-    </section>
-
     <section class="section" id="integration" aria-labelledby="integration-title">
       <h2 id="integration-title">Run SaraSec in CI</h2>
       <p class="intro">Check out base and head separately. Pin SaraSec and the scanners used by the profile. Generate a baseline with the base checkout and retain it where the PR job can read it but cannot replace it.</p>
@@ -101,6 +113,64 @@ sarasec run --manifest base/sarasec.yaml --repo head \
       </div>
       <p>Use the exit code in a required check. The example workflow exports reports even when the head run blocks. GitHub feedback writes to the existing Actions job summary.</p>
       <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/examples/ci/github-actions.yml">Full GitHub Actions example</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/CI_AND_BASELINES.md#baselines">Baseline inputs and compatibility</a></p>
+    </section>
+
+    <section class="section" id="audit" aria-labelledby="audit-title">
+      <h2 id="audit-title">First full audit of Sara AI</h2>
+      <p class="intro">We ran SaraSec on Sara AI, a project with over 127,000 lines of code. All eight checks completed in 13 seconds with the input reports already prepared. This summary keeps individual security results private.</p>
+      <dl class="audit-stats">
+        <div><dt>Source files scanned</dt><dd>1,000+</dd></div>
+        <div><dt>Lines of code scanned</dt><dd>127,000+</dd></div>
+        <div><dt>Packages reviewed</dt><dd>500+</dd></div>
+        <div><dt>Tests inspected</dt><dd>3,500+</dd></div>
+      </dl>
+      <div class="audit-checks">
+        <section>
+          <h3>Security</h3>
+          <ul>
+            <li>Static analysis <span>Completed</span></li>
+            <li>Secret scanning <span>Completed</span></li>
+            <li>Container configuration <span>Completed</span></li>
+            <li>Dependency review <span>Completed</span></li>
+          </ul>
+        </section>
+        <section>
+          <h3>Code quality</h3>
+          <ul>
+            <li>Architecture <span>Completed</span></li>
+            <li>Complexity <span>Completed</span></li>
+            <li>Duplication <span>Completed</span></li>
+            <li>Test integrity <span>Completed</span></li>
+          </ul>
+        </section>
+      </div>
+      <h3>How the team improved maintainability</h3>
+      <p class="audit-copy">We compared earlier code quality checks with the full run to see whether our changes helped. These examples cover duplication, test assertions and complexity only. Security results are private.</p>
+      <dl class="reference">
+        <div><dt>One component to maintain</dt><dd>Earlier checks found the same interface logic in two places. We extracted a shared component so future changes only need one edit. The full run reported three medium-priority duplication findings, down from five.</dd></div>
+        <div><dt>Tests with clearer expectations</dt><dd>Earlier checks flagged 12 tests with no detectable assertion. We added explicit checks for the expected behavior. The full run found no remaining cases of that pattern.</dd></div>
+        <div><dt>Smaller functions</dt><dd>We split two complex routines into smaller steps and checked that their outputs stayed consistent. Both high-priority complexity findings cleared on the full run.</dd></div>
+      </dl>
+      <details class="audit-method">
+        <summary>Scan scope, timings and counting method</summary>
+        <p>We counted lines after the run by repeating the static scan on the same revision with the same rules. Of roughly 154,000 physical lines, 83% were code, 11% were blank and 6% were comments. Only code contributes to the LOC figure.</p>
+        <p>Times are rounded. The 13 seconds include orchestration and exclude setup, input preparation, test execution and the later line count. Checks can cover the same files. We inspected test definitions without running the tests during this audit.</p>
+        <table>
+          <thead><tr><th scope="col">Check</th><th scope="col">Scope</th><th scope="col">Time</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Static analysis</th><td>1,000+ files</td><td>3.7 s</td></tr>
+            <tr><th scope="row">Secret scanning</th><td>10,000+ chunks</td><td>4.0 s</td></tr>
+            <tr><th scope="row">Infrastructure review</th><td>8 targets</td><td>1.9 s</td></tr>
+            <tr><th scope="row">Dependency review</th><td>500+ packages</td><td>0.1 s</td></tr>
+            <tr><th scope="row">Architecture</th><td>1,100+ files</td><td>0.5 s</td></tr>
+            <tr><th scope="row">Complexity</th><td>350+ files</td><td>0.8 s</td></tr>
+            <tr><th scope="row">Duplication</th><td>1,100+ files</td><td>0.4 s</td></tr>
+            <tr><th scope="row">Test integrity</th><td>3,500+ tests</td><td>0.4 s</td></tr>
+          </tbody>
+        </table>
+        <p>The architecture check examined over 3,000 internal imports. Secret scanning examined chunks of text offline. Completion records that each check produced evidence. Individual security results remain private.</p>
+      </details>
+      <p class="link-row"><a href="audit.json" download>Download the public audit summary (JSON)</a></p>
     </section>
 
     <section class="section" id="checks" aria-labelledby="checks-title">
