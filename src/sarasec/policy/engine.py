@@ -205,6 +205,8 @@ def evaluate(
     waived: list[WaivedFinding] = []
     review: list[FindingRef] = []
     incomplete: list[str] = []
+    if record.only is not None:
+        incomplete.append(f"diagnostic scope: only {record.only}; full profile verification needed")
 
     checks = tuple(m for m in classified.modules if m.mode != Mode.ADVISORY.value)
     check_modes = {Mode.AUDIT.value, Mode.GATE.value}

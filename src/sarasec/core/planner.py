@@ -6,7 +6,7 @@ serialize to identical bytes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -94,9 +94,16 @@ class Plan:
     network: str
     integrations: dict[str, str]
     entries: tuple[PlanEntry, ...]
+    only: str | None = None
+
+    def select_check(self, key: str) -> Plan:
+        selected = tuple(entry for entry in self.entries if entry.key == key)
+        if not selected:
+            raise PlanError(f"check {key!r} is not in profile {self.profile!r}")
+        return replace(self, entries=selected, only=key)
 
     def body(self) -> dict[str, Any]:
-        return {
+        body = {
             "plan_version": PLAN_VERSION,
             "target_id": self.target_id,
             "profile": self.profile,
@@ -106,6 +113,9 @@ class Plan:
             "integrations": dict(sorted(self.integrations.items())),
             "modules": [e.to_dict() for e in self.entries],
         }
+        if self.only is not None:
+            body["only"] = self.only
+        return body
 
     @property
     def digest(self) -> str:

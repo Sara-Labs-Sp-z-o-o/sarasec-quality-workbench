@@ -152,10 +152,11 @@ async def test_empty_registry(tmp_path: Path) -> None:
         assert app.query_one("#profile", Select).disabled
 
 
-async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("size", [(100, 28), (80, 12)])
+async def test_target_profile_help_and_quit(tmp_path: Path, size: tuple[int, int]) -> None:
     store, _ = register_demo(tmp_path)
     app = WorkbenchApp(RegistryTargetSource(store))
-    async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test(size=size) as pilot:
         await pilot.press("down", "enter")
         assert app.selected_target is not None
         assert app.selected_target.id == "demo-app"
@@ -169,6 +170,7 @@ async def test_target_profile_help_and_quit(tmp_path: Path) -> None:
         assert isinstance(app.screen, HelpScreen)
         commands = str(app.screen.query_one("#help-cli", Static).content)
         assert "sarasec plan --target <id> --profile <profile> --dry-run" in commands
+        assert "Add --only <check-key>" in commands
         assert "sarasec runs show <run-id> --json" in commands
         assert "sarasec export --run-id <run-id> --format json --out <new-file>" in commands
         await pilot.press("escape")

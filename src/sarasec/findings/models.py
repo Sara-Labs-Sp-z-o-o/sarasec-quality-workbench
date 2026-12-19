@@ -278,6 +278,14 @@ class RunRecord(_Model):
     integrity: str | None = None
     verdict: Verdict | None = None
     checkout: CheckoutProvenance | None = None
+    only: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        body: dict[str, Any] = handler(self)
+        if self.only is None:
+            body.pop("only", None)
+        return body
 
     @property
     def module_status(self) -> dict[str, str]:

@@ -165,6 +165,7 @@ class HelpScreen(ModalScreen[None]):
                 "sarasec targets add <manifest>\n"
                 "sarasec plan --target <id> --profile <profile> --dry-run\n"
                 "sarasec run --target <id> --profile <profile> --repo <checkout>\n"
+                "Add --only <check-key> to plan or run for single-check diagnostics.\n"
                 "sarasec runs list --target <id>\n"
                 "sarasec runs show <run-id> --json\n"
                 "sarasec export --run-id <run-id> --format json --out <new-file>",

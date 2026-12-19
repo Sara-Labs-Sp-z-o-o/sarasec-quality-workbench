@@ -70,6 +70,10 @@ app.add_typer(sync_app, name="sync")
 
 ManifestOpt = Annotated[Path | None, typer.Option("--manifest", help="Path to a manifest file.")]
 TargetOpt = Annotated[str | None, typer.Option("--target", help="Registered target id.")]
+OnlyOpt = Annotated[
+    str | None,
+    typer.Option("--only", metavar="CHECK", help="Select one exact check key for diagnostics."),
+]
 
 
 def _fail(message: str, problems: tuple[str, ...] = ()) -> typer.Exit:
@@ -217,6 +221,7 @@ def plan(
     _repo: Annotated[
         Path | None, typer.Option("--repo", help="Accepted for parity with run. Plan ignores it.")
     ] = None,
+    only: OnlyOpt = None,
 ) -> None:
     """Preview planned checks and their registered adapters."""
     if not dry_run:
@@ -226,6 +231,8 @@ def plan(
         registry = _registry(Store())
         loaded = _resolve(target, manifest, context, registry)
         result = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
+        if only is not None:
+            result = result.select_check(only)
     except (PlanError, StoreError) as exc:
         raise _fail(str(exc)) from exc
     if as_json:
@@ -239,6 +246,8 @@ def plan(
         f"manifest {result.manifest_digest[:12]}  plan {result.digest[:12]}"
         f"  network {result.network}"
     )
+    if result.only is not None:
+        typer.echo(f"diagnostic scope: only {result.only}; full profile verification needed")
     for e in result.entries:
         note = f"  ({e.reason})" if e.reason else ""
         adapter = ""
@@ -292,6 +301,7 @@ def run(
         ),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Canonical JSON report.")] = False,
+    only: OnlyOpt = None,
 ) -> None:
     """Execute a plan against a checkout, apply the policy and store the report.
 
@@ -310,6 +320,8 @@ def run(
             check_target(base_report, loaded.manifest.target.id, loaded.manifest.target.repository)
         comparison = load_comparison_files(diff, renames)
         plan_ = build_plan(loaded.manifest, loaded.digest, profile, context, registry)
+        if only is not None:
+            plan_ = plan_.select_check(only)
         store.recover_interrupted()
         with ExitStack() as leases:
 
@@ -342,7 +354,7 @@ def run(
         typer.echo(record.model_dump_json(indent=2))
     else:
         _print_run(record)
-    if loaded.manifest.integrations.github_feedback.mode == "on":
+    if only is None and loaded.manifest.integrations.github_feedback.mode == "on":
         _publish_github_summary(record)
         publish_annotations(record, repo)
     raise typer.Exit(exit_code(record.status))
