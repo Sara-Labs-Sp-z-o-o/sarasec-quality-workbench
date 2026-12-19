@@ -81,6 +81,9 @@ def parse_report(
             continue  # elaboration of the previous diagnostic
         elif (m := _VERSION.match(line)) is not None:
             version = m.group(1)
+        elif re.fullmatch(r"(?:[A-Za-z]:)?[^:\r\n]+\.json", line.strip()):
+            # resolveJsonModule lists data imports. They are not TS coverage.
+            previous_was_diagnostic = False
         elif _SOURCE.search(line.strip()):
             previous_was_diagnostic = False
             parts = line.strip().replace("\\", "/").split("/")

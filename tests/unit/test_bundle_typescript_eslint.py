@@ -340,3 +340,13 @@ def test_hostile_message_text_cannot_inject_terminal_controls(tmp_path: Path, re
     write(repo, "reports/e.json", json.dumps(hostile))
     module = module_of(run_key(tmp_path, repo, "quality.eslint", settings("reports/e.json")))
     assert "\x1b" not in module.findings[0].message and "\n" not in module.findings[0].message
+
+
+def test_tsc_json_imports_do_not_inflate_source_coverage(tmp_path: Path) -> None:
+    data = "src/content.json\nC:\\work\\assets\\data.json\n"
+    findings, listed, _ = typescript_check.parse_report(art(TSC_CLEAN + data), str(tmp_path))
+    assert not findings
+    assert listed == {"/ci/work/demo/src/app.ts", "/ci/work/demo/src/util.ts"}
+    assert not typescript_check.parse_report(art(data), str(tmp_path))[1]
+    with pytest.raises(CheckError):
+        typescript_check.parse_report(art("compiler failed: bad file.json"), str(tmp_path))
