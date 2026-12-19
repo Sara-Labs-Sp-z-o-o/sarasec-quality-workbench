@@ -234,6 +234,12 @@ pytest --benchmark-json=reports/bench.json
 coverage json -o reports/coverage.json          # or coverage xml / lcov output
 ```
 
+The TypeScript reader accepts JSON module paths in the compiler listing without
+counting them as TypeScript source files. Use absolute paths or prefix relative
+paths with ./ when the first directory or filename contains spaces. The reader
+rejects ambiguous lines to avoid treating compiler failure messages as files.
+
+
 SaraSec never executes the target's test, compiler or lint commands. `tsc` output is not ESLint output: the ESLint check refuses it, the TypeScript check refuses ESLint's format, and a type check never satisfies `quality.eslint`.
 
 ## Dynamic API checks

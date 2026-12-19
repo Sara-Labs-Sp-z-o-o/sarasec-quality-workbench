@@ -169,3 +169,12 @@ def test_report_ingest_does_not_require_node_or_execute_target_code(tmp_path: Pa
     assert module.engine_version == "0.9.23"
     assert module.findings[0].path == "packages/ui/src/App.jsx"
     assert SOURCE_MESSAGE not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("declared", [1, 2])
+def test_duplicate_analyzed_paths_are_inconsistent(declared: int) -> None:
+    data = report(files=["src/App.jsx", "src/App.jsx"])
+    project = data["projects"][0]
+    project["analyzedFileCount"] = project["scannedFileCount"] = declared
+    with pytest.raises(CheckError, match="duplicate"):
+        parse(data)

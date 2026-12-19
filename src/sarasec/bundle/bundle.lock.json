@@ -2,7 +2,7 @@
   "lock_version": 1,
   "packages": [
     {
-      "digest": "sha256:47ae1b1634ede90f3ec61514276213a1c78ddbb0f21b295f8549037c86427cb5",
+      "digest": "sha256:a41b478c2e7bd8f0d7af37e79fadfe59f61260fe8294bcff753d9b2551cc2ddb",
       "directory": "quality",
       "plugin_id": "org.sarasec.quality",
       "version": "0.1.0"

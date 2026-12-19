@@ -105,7 +105,12 @@ def parse_report(artifact: Artifact, project_path: PurePosixPath) -> Result:
         return Result(detail="React Doctor report must disable score lookup and telemetry")
 
     findings = [_finding(item, project_path) for item in diagnostics]
-    files = {_path(raw) for raw in project["analyzedFiles"]}
+    files: set[str] = set()
+    for raw in project["analyzedFiles"]:
+        path = _path(raw)
+        if path in files:
+            raise CheckError("React Doctor report has duplicate analyzed files")
+        files.add(path)
     counts = (
         (summary.get("totalDiagnosticCount"), len(findings)),
         (summary.get("errorCount"), sum(item["severity"] == "medium" for item in findings)),

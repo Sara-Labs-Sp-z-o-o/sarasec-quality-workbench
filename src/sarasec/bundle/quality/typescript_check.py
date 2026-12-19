@@ -34,6 +34,23 @@ HINT = (
 )
 
 
+def _listing_path(line: str) -> str | None:
+    """Accept an unambiguous listFiles entry, never arbitrary prose with a file suffix."""
+    path = line.replace("\\", "/")
+    if not (_SOURCE.search(path) or path.endswith(".json")):
+        return None
+    # Spaces are valid within paths. A relative first component containing
+    # whitespace is indistinguishable from a message such as "Could not read ...".
+    # Such paths must be explicitly anchored (e.g. "./My Project/data.json").
+    first = path.partition("/")[0]
+    if any(c.isspace() for c in first):
+        return None
+    body = path[2:] if re.match(r"^[A-Za-z]:/", path) else path
+    if re.search(r'[:<>"|?*\x00-\x1f\x7f]', body):
+        return None
+    return path
+
+
 def severity(level: str, code: str) -> str:
     """TS1xxx diagnostics are syntax errors; other errors are type errors."""
     if level == "warning":
@@ -81,14 +98,11 @@ def parse_report(
             continue  # elaboration of the previous diagnostic
         elif (m := _VERSION.match(line)) is not None:
             version = m.group(1)
-        elif re.fullmatch(r"(?:[A-Za-z]:)?[^:\r\n]+\.json", line.strip()):
+        elif (path := _listing_path(line)) is not None:
+            previous_was_diagnostic = False
             # resolveJsonModule lists data imports. They are not TS coverage.
-            previous_was_diagnostic = False
-        elif _SOURCE.search(line.strip()):
-            previous_was_diagnostic = False
-            parts = line.strip().replace("\\", "/").split("/")
-            if "node_modules" not in parts:
-                listed.add(line.strip().replace("\\", "/"))
+            if _SOURCE.search(path) and "node_modules" not in path.split("/"):
+                listed.add(path)
         else:
             raise CheckError(f"{artifact.path}: line {number} is not tsc --pretty false output")
     return findings, listed, version
