@@ -55,7 +55,11 @@ def _literal_identifier_loop_calls(source: bytes) -> set[tuple[int, int, int, in
         statement = loop.body[0]
         if not isinstance(statement, ast.Expr) or not isinstance(call := statement.value, ast.Call):
             continue
-        if not isinstance(call.func, ast.Attribute) or call.func.attr != "execute":
+        if (
+            not isinstance(call.func, ast.Attribute)
+            or not isinstance(call.func.value, ast.Name)
+            or call.func.attr != "execute"
+        ):
             continue
         if (
             len(call.args) != 1

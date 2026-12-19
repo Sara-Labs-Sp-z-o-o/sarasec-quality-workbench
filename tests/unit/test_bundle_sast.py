@@ -110,15 +110,17 @@ def test_severity_and_confidence_mapping(
         ('("red", "blue")', 'cur.execute(f"DELETE FROM {item} WHERE {user}")', True),
         ('("red", "blue")', 'item = user; cur.execute(f"DELETE FROM {item}")', True),
         ('("red", "blue")', 'cur.execute(f"DELETE FROM {item:{user}}")', True),
+        ('("red", "blue")', 'get_cursor(item := user).execute(f"DELETE FROM {item}")', True),
     ],
 )
 def test_only_literal_identifier_loop_calls_are_filtered(
     tmp_path: Path, values: str, statement: str, expected: bool
 ) -> None:
     (tmp_path / "a.py").write_text(f"for item in {values}:\n    {statement}\n")
+    call = statement.rsplit("; ", 1)[-1]
     item = result(
         "sarasec-python-sql-string-building",
-        start={"line": 2, "col": statement.index("cur") + 5},
+        start={"line": 2, "col": statement.index(call) + 5},
         end={"line": 2, "col": len(statement) + 5},
     )
 
