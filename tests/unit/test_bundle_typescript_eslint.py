@@ -340,3 +340,49 @@ def test_hostile_message_text_cannot_inject_terminal_controls(tmp_path: Path, re
     write(repo, "reports/e.json", json.dumps(hostile))
     module = module_of(run_key(tmp_path, repo, "quality.eslint", settings("reports/e.json")))
     assert "\x1b" not in module.findings[0].message and "\n" not in module.findings[0].message
+
+
+def test_tsc_json_imports_do_not_inflate_source_coverage(tmp_path: Path) -> None:
+    data = "src/content.json\nC:\\work\\assets\\data.json\n"
+    findings, listed, _ = typescript_check.parse_report(art(TSC_CLEAN + data), str(tmp_path))
+    assert not findings
+    assert listed == {"/ci/work/demo/src/app.ts", "/ci/work/demo/src/util.ts"}
+    assert not typescript_check.parse_report(art(data), str(tmp_path))[1]
+    with pytest.raises(CheckError):
+        typescript_check.parse_report(art("compiler failed: bad file.json"), str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Could not read tsconfig.json",
+        "Could not read src/tsconfig.json",
+        "Could not read src/app.ts",
+        "C:invalid.json",
+        "src/data\tfile.json",
+    ],
+)
+def test_mixed_listing_refuses_failure_text(message: str, tmp_path: Path) -> None:
+    with pytest.raises(CheckError, match="not tsc"):
+        typescript_check.parse_report(art(TSC_CLEAN + message), str(tmp_path))
+
+
+def test_json_paths_with_spaces_contribute_no_source_coverage(tmp_path: Path) -> None:
+    paths = [
+        "./My Project/data.json",
+        "assets/data file.json",
+        "/Users/Jane Doe/file.json",
+        r"C:\My Project\assets\data file.json",
+        r"..\data\local.json",
+        "data.json",
+    ]
+    findings, listed, _ = typescript_check.parse_report(
+        art("src/app.ts\n" + "\n".join(paths)), str(tmp_path)
+    )
+    assert not findings and listed == {"src/app.ts"}
+
+
+def test_mixed_listing_cannot_pass_ingestion(tmp_path: Path, repo: Path) -> None:
+    write(repo, "reports/tsc.txt", TSC_CLEAN + "Could not read tsconfig.json\n")
+    module = module_of(run_key(tmp_path, repo, "quality.typescript", settings("reports/tsc.txt")))
+    assert module.status is ModuleStatus.ERROR

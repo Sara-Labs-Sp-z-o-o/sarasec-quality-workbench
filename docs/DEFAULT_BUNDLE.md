@@ -92,6 +92,54 @@ Limitations specific to the security checks:
 - A clean `containers_iac` result means Trivy's built-in checks found nothing in the configuration files it recognised and could parse. Terraform variables and files that are templates (for example Helm values without a chart) are only examined as far as Trivy can read them offline, and the name-based list of unexamined files covers Dockerfiles, Containerfiles and Terraform only.
 - Semgrep, TruffleHog and Trivy run in the host's `PATH` and Python environment; their own versions are recorded, their configuration files in the target are not read (Semgrep is given only the shipped rules).
 
+## React Doctor (trusted report)
+
+`org.sarasec.quality/react_doctor` is an optional audit check. It imports the
+JSON output of React Doctor **0.9.23** (schema 3) for one full React project
+scan. It records analyzed files and stable rule IDs with locations. The reader
+does not run Node.js, load project configuration, copy diagnostic text, or
+use the React Doctor score. Missing evidence, partial scans, unsupported
+versions, and scans over zero files are incomplete. Failed and contradictory
+reports are errors. Only import reports you produced for the revision being
+audited, since the JSON format does not authenticate the producer.
+
+The [Linux producer example](../examples/react-doctor/) installs its tools from
+a dedicated npm integrity lock, with lifecycle scripts disabled. Installing
+the tooling uses npm's registry. Scanning is a separate operation inside
+Bubblewrap with networking denied and the project mounted read-only. The
+producer disables telemetry, score lookups, cache use, and dependency
+supply-chain checks. It can read the project's React Doctor configuration,
+so use a reviewed disposable snapshot containing one app and no credentials.
+The producer requires Linux x86-64, a working distribution Bubblewrap, and
+Node.js 22.13 or later (verified with Node.js 24.14.1).
+
+From the SaraSec checkout:
+
+```bash
+npm --prefix examples/react-doctor ci --ignore-scripts --no-audit --no-fund
+umask 077
+examples/react-doctor/produce.sh /path/to/reviewed-project > /private/react-doctor.json
+```
+
+Check the producer's exit status before placing its JSON in the private
+target checkout. The raw report can include compiler messages and source paths.
+Keep the report out of Git and public artifacts. If it was produced from a
+subdirectory, set `project_path` to that directory so file locations are
+relative to the target checkout.
+
+```yaml
+profiles:
+  frontend_review: [org.sarasec.quality/react_doctor]
+plugin_checks:
+  org.sarasec.quality/react_doctor:
+    mode: audit
+    settings:
+      reports: [reports/react-doctor.json]
+      project_path: packages/ui
+integrations:
+  ci_artifact_ingest: {mode: "on"}
+```
+
 ## Structure and test-quality checks
 
 Five more checks in `org.sarasec.quality` analyse the source directly instead of running or reading an external tool: they use only the Python standard library, need nothing on the `PATH`, and execute no target code, except `mutation_smoke`, which runs a test command you configure. Each takes over its built-in key.
@@ -185,6 +233,12 @@ lighthouse https://staging.example.org --output json --output-path reports/light
 pytest --benchmark-json=reports/bench.json
 coverage json -o reports/coverage.json          # or coverage xml / lcov output
 ```
+
+The TypeScript reader accepts JSON module paths in the compiler listing without
+counting them as TypeScript source files. Use absolute paths or prefix relative
+paths with ./ when the first directory or filename contains spaces. The reader
+rejects ambiguous lines to avoid treating compiler failure messages as files.
+
 
 SaraSec never executes the target's test, compiler or lint commands. `tsc` output is not ESLint output: the ESLint check refuses it, the TypeScript check refuses ESLint's format, and a type check never satisfies `quality.eslint`.
 
