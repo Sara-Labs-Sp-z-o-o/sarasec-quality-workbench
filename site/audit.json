@@ -1,0 +1,100 @@
+{
+  "title": "First full audit of Sara AI",
+  "product": "SaraSec",
+  "overview": "Eight checks examined source code, dependencies, configuration and tests in Sara AI.",
+  "code_lines_minimum": 127000,
+  "physical_lines_approx": 154000,
+  "line_percent": {
+    "code": 83,
+    "blank": 11,
+    "comment": 6
+  },
+  "elapsed_seconds": 13,
+  "checks_completed": 8,
+  "observations": {
+    "total": 235,
+    "medium": 15,
+    "low": 220,
+    "medium_breakdown": {
+      "complexity": 12,
+      "duplication": 3
+    }
+  },
+  "interpretation": "The findings show where to focus code review. Individual security outcomes remain private.",
+  "checks": [
+    {
+      "name": "Static analysis",
+      "scope": "1,000+ files",
+      "seconds": 3.7,
+      "description": "Applied source rules to the files selected for static analysis. The code line count above uses this file set."
+    },
+    {
+      "name": "Secret scanning",
+      "scope": "10,000+ chunks",
+      "seconds": 4.0,
+      "description": "Inspected text in chunks offline. A chunk is a unit of input, not a match or a credential."
+    },
+    {
+      "name": "Infrastructure review",
+      "scope": "8 targets",
+      "seconds": 1.9,
+      "description": "Checked configuration against policy. This measures configuration coverage, not running services."
+    },
+    {
+      "name": "Dependency review",
+      "scope": "500+ packages",
+      "seconds": 0.1,
+      "description": "Read previously generated package evidence. Gathering that evidence is outside the timed run."
+    },
+    {
+      "name": "Architecture",
+      "scope": "1,100+ files",
+      "seconds": 0.5,
+      "description": "Examined over 3,000 internal imports for boundary and dependency rules."
+    },
+    {
+      "name": "Complexity",
+      "scope": "350+ files",
+      "seconds": 0.8,
+      "description": "Measured branching, function length and nesting to highlight code that may be difficult to maintain."
+    },
+    {
+      "name": "Duplication",
+      "scope": "1,100+ files",
+      "seconds": 0.4,
+      "description": "Compared source blocks for repeated sequences. Some repetition can be intentional."
+    },
+    {
+      "name": "Test integrity",
+      "scope": "3,500+ tests",
+      "seconds": 0.4,
+      "description": "Inspected test definitions and assertion patterns. This check does not execute the test suite."
+    }
+  ],
+  "method": [
+    "LOC was measured after the audit by repeating the original static scan on the same revision with the same rules. The scan selected the same number of files. A line counter excluded blanks and comment-only lines. Empty files contributed zero lines.",
+    "The scan covered about 154,000 physical lines. Code accounted for 83%, blank lines for 11% and comments for 6%. Files can appear in more than one check, so the file counts should not be added.",
+    "The 13-second interval covers one local run with evidence prepared in advance. It excludes installation, dependency data preparation, test execution and the later LOC count. Individual times are rounded and exclude orchestration overhead.",
+    "Exact source locations, individual security results, software versions and remediation details are withheld. Completion indicates that all checks produced evidence. It does not certify security."
+  ],
+  "changes_since_earlier_checks": [
+    {
+      "action": "Extracted a shared component",
+      "measure": "Medium-priority duplication findings",
+      "before": 5,
+      "after": 3
+    },
+    {
+      "action": "Added explicit assertions",
+      "measure": "Tests without detectable assertions",
+      "before": 12,
+      "after": 0
+    },
+    {
+      "action": "Split complex routines into smaller steps",
+      "measure": "High-priority complexity findings",
+      "before": 2,
+      "after": 0
+    }
+  ]
+}

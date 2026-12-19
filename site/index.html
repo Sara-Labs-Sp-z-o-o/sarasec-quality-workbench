@@ -15,6 +15,7 @@
     <a class="wordmark" href="#main">SaraSec Quality Workbench</a>
     <nav aria-label="On this page">
       <a href="#demo">Demo</a>
+      <a href="#audit">Full audit</a>
       <a href="#integration">CI setup</a>
       <a href="#security">Trust model</a>
       <a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench">GitHub</a>
@@ -27,6 +28,7 @@
       <div class="hero-links">
         <a class="primary" href="#demo">Explore the example</a>
         <a href="#integration">Integrate with CI</a>
+        <a href="#audit">See the Sara AI audit</a>
       </div>
     </section>
 
@@ -101,6 +103,64 @@ sarasec run --manifest base/sarasec.yaml --repo head \
       </div>
       <p>Use the exit code in a required check. The example workflow exports reports even when the head run blocks. GitHub feedback writes to the existing Actions job summary.</p>
       <p class="link-row"><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/examples/ci/github-actions.yml">Full GitHub Actions example</a><a href="https://github.com/Sara-Labs-Sp-z-o-o/sarasec-quality-workbench/blob/dev/docs/CI_AND_BASELINES.md#baselines">Baseline inputs and compatibility</a></p>
+    </section>
+
+    <section class="section" id="audit" aria-labelledby="audit-title">
+      <h2 id="audit-title">First full audit of Sara AI</h2>
+      <p class="intro">We ran SaraSec on Sara AI, a project with over 127,000 lines of code. All eight checks completed in 13 seconds with the input reports already prepared. This summary keeps individual security results private.</p>
+      <dl class="audit-stats">
+        <div><dt>Source files scanned</dt><dd>1,000+</dd></div>
+        <div><dt>Lines of code scanned</dt><dd>127,000+</dd></div>
+        <div><dt>Packages reviewed</dt><dd>500+</dd></div>
+        <div><dt>Tests inspected</dt><dd>3,500+</dd></div>
+      </dl>
+      <div class="audit-checks">
+        <section>
+          <h3>Security</h3>
+          <ul>
+            <li>Static analysis <span>Completed</span></li>
+            <li>Secret scanning <span>Completed</span></li>
+            <li>Container configuration <span>Completed</span></li>
+            <li>Dependency review <span>Completed</span></li>
+          </ul>
+        </section>
+        <section>
+          <h3>Code quality</h3>
+          <ul>
+            <li>Architecture <span>Completed</span></li>
+            <li>Complexity <span>Completed</span></li>
+            <li>Duplication <span>Completed</span></li>
+            <li>Test integrity <span>Completed</span></li>
+          </ul>
+        </section>
+      </div>
+      <h3>What we learned from 235 findings</h3>
+      <p class="audit-copy">Of 235 findings, 15 were medium priority and 220 were low priority. The 15 gave us a starting point for code review. Twelve flagged complex functions and three flagged repeated code. These totals count review items across the audit, including maintainability concerns.</p>
+      <dl class="reference">
+        <div><dt>One component to maintain</dt><dd>Earlier checks found the same interface logic in two places. We extracted a shared component so future changes only need one edit. The full run reported three medium-priority duplication findings, down from five.</dd></div>
+        <div><dt>Tests with clearer expectations</dt><dd>Earlier checks flagged 12 tests with no detectable assertion. We added explicit checks for the expected behavior. The full run found no remaining cases of that pattern.</dd></div>
+        <div><dt>Smaller functions</dt><dd>We split two complex routines into smaller steps and checked that their outputs stayed consistent. Both high-priority complexity findings cleared on the full run.</dd></div>
+      </dl>
+      <details class="audit-method">
+        <summary>Scan scope, timings and counting method</summary>
+        <p>We counted lines after the run by repeating the static scan on the same revision with the same rules. Of roughly 154,000 physical lines, 83% were code, 11% were blank and 6% were comments. Only code contributes to the LOC figure.</p>
+        <p>Times are rounded. The 13 seconds include orchestration and exclude setup, input preparation, test execution and the later line count. Checks can cover the same files. We inspected test definitions without running the tests during this audit.</p>
+        <table>
+          <thead><tr><th scope="col">Check</th><th scope="col">Scope</th><th scope="col">Time</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Static analysis</th><td>1,000+ files</td><td>3.7 s</td></tr>
+            <tr><th scope="row">Secret scanning</th><td>10,000+ chunks</td><td>4.0 s</td></tr>
+            <tr><th scope="row">Infrastructure review</th><td>8 targets</td><td>1.9 s</td></tr>
+            <tr><th scope="row">Dependency review</th><td>500+ packages</td><td>0.1 s</td></tr>
+            <tr><th scope="row">Architecture</th><td>1,100+ files</td><td>0.5 s</td></tr>
+            <tr><th scope="row">Complexity</th><td>350+ files</td><td>0.8 s</td></tr>
+            <tr><th scope="row">Duplication</th><td>1,100+ files</td><td>0.4 s</td></tr>
+            <tr><th scope="row">Test integrity</th><td>3,500+ tests</td><td>0.4 s</td></tr>
+          </tbody>
+        </table>
+        <p>The architecture check examined over 3,000 internal imports. Secret scanning examined chunks of text offline. Completion records that each check produced evidence. Individual security results remain private.</p>
+      </details>
+      <p class="link-row"><a href="audit.json" download>Download the public audit summary (JSON)</a></p>
     </section>
 
     <section class="section" id="checks" aria-labelledby="checks-title">
