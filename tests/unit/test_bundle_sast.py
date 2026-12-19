@@ -102,6 +102,32 @@ def test_severity_and_confidence_mapping(
     assert (found["severity"], found["confidence"]) == (severity, expected_confidence)
 
 
+@pytest.mark.parametrize(
+    ("values", "statement", "expected"),
+    [
+        ('("red", "blue")', 'cur.execute(f"DELETE FROM {item}")', False),
+        ('("red", user)', 'cur.execute(f"DELETE FROM {item}")', True),
+        ('("red", "blue")', 'cur.execute(f"DELETE FROM {item} WHERE {user}")', True),
+        ('("red", "blue")', 'item = user; cur.execute(f"DELETE FROM {item}")', True),
+        ('("red", "blue")', 'cur.execute(f"DELETE FROM {item:{user}}")', True),
+    ],
+)
+def test_only_literal_identifier_loop_calls_are_filtered(
+    tmp_path: Path, values: str, statement: str, expected: bool
+) -> None:
+    (tmp_path / "a.py").write_text(f"for item in {values}:\n    {statement}\n")
+    item = result(
+        "sarasec-python-sql-string-building",
+        start={"line": 2, "col": statement.index("cur") + 5},
+        end={"line": 2, "col": len(statement) + 5},
+    )
+
+    findings, scanned, warnings = sast_check.parse_report(output([item]), str(tmp_path))
+
+    assert bool(findings) is expected
+    assert (scanned, warnings) == (2, [])
+
+
 def test_warnings_are_returned_by_kind_and_keep_the_findings() -> None:
     warnings: list[dict[str, Any]] = [
         {"level": "warn", "type": "Timeout", "message": "x"},
@@ -258,3 +284,28 @@ def test_real_semgrep_finds_every_positive_and_nothing_in_the_negatives(
     by_line = {(f.path, f.rule_id) for f in module.findings}
     assert ("app.py", "sarasec-python-eval-dynamic") in by_line
     assert not (repo / ".semgrep").exists(), "the checkout stays read-only"
+
+
+@POSIX
+@needs_sandbox
+@pytest.mark.security_integration
+@pytest.mark.skipif(shutil.which("semgrep") is None, reason="semgrep is not installed")
+def test_real_semgrep_distinguishes_literal_and_dynamic_sql_identifiers(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text(
+        "def example(cur, column):\n"
+        '    for item in ("red", "blue"):\n'
+        '        cur.execute(f"DELETE FROM {item}")\n'
+        '    for item in ("red", column):\n'
+        '        cur.execute(f"DELETE FROM {item}")\n'
+    )
+
+    module = module_of(run_key(tmp_path, repo, "security.sast", sandbox=True))
+
+    assert module.status is ModuleStatus.FINDINGS, module.reason
+    assert module.coverage and module.coverage.analyzed == 1
+    assert [
+        (finding.rule_id, finding.span.line_start if finding.span else None)
+        for finding in module.findings
+    ] == [("sarasec-python-sql-string-building", 5)]
