@@ -11,16 +11,7 @@
   },
   "elapsed_seconds": 13,
   "checks_completed": 8,
-  "observations": {
-    "total": 235,
-    "medium": 15,
-    "low": 220,
-    "medium_breakdown": {
-      "complexity": 12,
-      "duplication": 3
-    }
-  },
-  "interpretation": "The findings show where to focus code review. Individual security outcomes remain private.",
+  "interpretation": "The comparisons cover selected code quality checks only. Security results remain private.",
   "checks": [
     {
       "name": "Static analysis",
@@ -77,7 +68,7 @@
     "The 13-second interval covers one local run with evidence prepared in advance. It excludes installation, dependency data preparation, test execution and the later LOC count. Individual times are rounded and exclude orchestration overhead.",
     "Exact source locations, individual security results, software versions and remediation details are withheld. Completion indicates that all checks produced evidence. It does not certify security."
   ],
-  "changes_since_earlier_checks": [
+  "maintainability_changes": [
     {
       "action": "Extracted a shared component",
       "measure": "Medium-priority duplication findings",

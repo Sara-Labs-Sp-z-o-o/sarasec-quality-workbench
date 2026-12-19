@@ -134,8 +134,8 @@ sarasec run --manifest base/sarasec.yaml --repo head \
           </ul>
         </section>
       </div>
-      <h3>What we learned from 235 findings</h3>
-      <p class="audit-copy">Of 235 findings, 15 were medium priority and 220 were low priority. The 15 gave us a starting point for code review. Twelve flagged complex functions and three flagged repeated code. These totals count review items across the audit, including maintainability concerns.</p>
+      <h3>How the team improved maintainability</h3>
+      <p class="audit-copy">We compared earlier code quality checks with the full run to see whether our changes helped. These examples cover duplication, test assertions and complexity only. Security results are private.</p>
       <dl class="reference">
         <div><dt>One component to maintain</dt><dd>Earlier checks found the same interface logic in two places. We extracted a shared component so future changes only need one edit. The full run reported three medium-priority duplication findings, down from five.</dd></div>
         <div><dt>Tests with clearer expectations</dt><dd>Earlier checks flagged 12 tests with no detectable assertion. We added explicit checks for the expected behavior. The full run found no remaining cases of that pattern.</dd></div>
