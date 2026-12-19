@@ -115,6 +115,8 @@ def compute_seal(record: RunRecord) -> str:
     }
     if record.checkout is not None:
         body["checkout"] = record.checkout.model_dump(mode="json")
+    if record.only is not None:
+        body["only"] = record.only
     return f"v{SEAL_VERSION}:" + hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
 
 
@@ -481,6 +483,9 @@ def execute_plan(
                     on_module(entry.key, module)
 
     final = tuple(modules)
+    status = aggregate_status(final)
+    if plan.only is not None and status is RunStatus.PASSED:
+        status = RunStatus.INCOMPLETE
     unsealed = RunRecord(
         run_id=run_id,
         target_id=plan.target_id,
@@ -489,7 +494,8 @@ def execute_plan(
         base_sha=base_sha,
         context=plan.context.value,
         profile=plan.profile,
-        status=aggregate_status(final),
+        status=status,
+        only=plan.only,
         plan_digest=plan.digest,
         manifest_digest=plan.manifest_digest,
         policy_digest=None,

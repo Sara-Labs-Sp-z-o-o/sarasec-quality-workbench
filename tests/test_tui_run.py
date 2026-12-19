@@ -143,6 +143,31 @@ def test_local_run_uses_verified_matching_stored_baseline(tmp_path: Path) -> Non
     assert store.get_run(record.run_id) == record
 
 
+def test_single_check_report_is_not_offered_or_accepted_as_tui_baseline(tmp_path: Path) -> None:
+    from sarasec.tui.run import RunScreen
+
+    repo, revision = _git_checkout(tmp_path)
+    loaded = load_manifest(Path("examples/targets/demo/sarasec.yaml"))
+    registry = PluginRegistry()
+    plan = build_plan(loaded.manifest, loaded.digest, "standard", Context.LOCAL, registry)
+    store = Store(tmp_path / "state")
+    report = run_local_plan(
+        plan.select_check(plan.entries[0].key),
+        loaded.manifest,
+        registry,
+        store,
+        repo,
+        threading.Event(),
+        head_sha=revision,
+    )
+
+    screen = RunScreen(plan, loaded.manifest, registry, store, checkout=repo)
+    _, choices, _ = screen._read_baselines()
+    assert report.run_id not in choices
+    with pytest.raises(BaselineError, match="single-check diagnostic report"):
+        screen._validate_baseline(report)
+
+
 @pytest.mark.parametrize(
     ("base_sha", "integrity", "head_sha", "message"),
     [

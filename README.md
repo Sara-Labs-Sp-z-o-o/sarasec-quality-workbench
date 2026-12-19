@@ -39,7 +39,7 @@ Run SaraSec against the pull request with a baseline and the policy from the bas
 
 ## Documentation
 
-- [Bundled checks](docs/DEFAULT_BUNDLE.md) and [Windows support](docs/WINDOWS_SCANS.md)
+- [Bundled checks](docs/DEFAULT_BUNDLE.md), [single-check diagnostics](docs/ISOLATED_CHECKS.md), and [Windows support](docs/WINDOWS_SCANS.md)
 - [Terminal interface](docs/TUI_USER_GUIDE.md) and [architecture](docs/ARCHITECTURE.md)
 - [Documentation index](docs/README.md) and [contributing](CONTRIBUTING.md)
 

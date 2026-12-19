@@ -28,8 +28,8 @@ from textual.widgets.option_list import Option
 from sarasec.baseline.load import (
     BaselineError,
     ComparisonFiles,
+    baseline_evidence_unusable_reason,
     check_target,
-    checkout_unusable_reason,
     load_baseline_file,
     load_comparison_files,
     verified,
@@ -128,7 +128,7 @@ def run_local_plan(
                 f"Selected baseline scanned {baseline.head_sha[:12]}, not base revision "
                 f"{base_sha[:12]}"
             )
-        if reason := checkout_unusable_reason(baseline):
+        if reason := baseline_evidence_unusable_reason(baseline):
             raise BaselineError(reason)
     observed_head, state_before = _checkout_state(repo)
     store.recover_interrupted()
@@ -528,6 +528,9 @@ class RunScreen(Screen[None]):
                         continue
                     record = verified(record)
                     check_target(record, self.plan.target_id, self.manifest.target.repository)
+                    if record.only is not None:
+                        rejected += 1
+                        continue
                 except (BaselineError, StoreError, sqlite3.Error, OSError, ValueError):
                     rejected += 1
                     continue
@@ -543,7 +546,7 @@ class RunScreen(Screen[None]):
                 )
             )
             self.baseline_warning = (
-                f" {rejected} stored run(s) excluded: missing, invalid, or mismatched."
+                f" {rejected} stored run(s) excluded: diagnostic, missing, invalid, or mismatched."
                 if rejected
                 else ""
             )
@@ -771,7 +774,7 @@ class RunScreen(Screen[None]):
 
     def _validate_baseline(self, baseline: RunRecord) -> RunRecord:
         check_target(baseline, self.plan.target_id, self.manifest.target.repository)
-        if reason := checkout_unusable_reason(baseline):
+        if reason := baseline_evidence_unusable_reason(baseline):
             raise BaselineError(reason)
         return baseline
 
