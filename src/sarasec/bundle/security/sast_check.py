@@ -16,6 +16,7 @@ major version is pinned: another major version is ``incomplete``.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -30,7 +31,70 @@ SUPPORTED_MAJOR = 1
 RULES = Path(__file__).resolve().parent / "rules" / "sarasec-sast.yaml"
 _SEVERITY = {"ERROR": "high", "WARNING": "medium", "INFO": "low"}
 _CONFIDENCE = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
+_SQL_STRING_BUILDING = "sarasec-python-sql-string-building"
+_MAX_SQL_SOURCE_BYTES = 1024 * 1024
+_SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+
+
+def _literal_identifier_loop_calls(source: bytes) -> set[tuple[int, int, int, int]]:
+    """Locate single-statement loops interpolating only fixed SQL identifiers."""
+    calls = set()
+    for loop in ast.walk(ast.parse(source)):
+        if not isinstance(loop, ast.For) or not isinstance(loop.target, ast.Name):
+            continue
+        if not isinstance(loop.iter, ast.Tuple) or not loop.iter.elts or len(loop.body) != 1:
+            continue
+        if not all(
+            isinstance(item, ast.Constant)
+            and isinstance(item.value, str)
+            and _SQL_IDENTIFIER.fullmatch(item.value)
+            for item in loop.iter.elts
+        ):
+            continue
+        statement = loop.body[0]
+        if not isinstance(statement, ast.Expr) or not isinstance(call := statement.value, ast.Call):
+            continue
+        if (
+            not isinstance(call.func, ast.Attribute)
+            or not isinstance(call.func.value, ast.Name)
+            or call.func.attr != "execute"
+        ):
+            continue
+        if (
+            len(call.args) != 1
+            or call.keywords
+            or not isinstance(query := call.args[0], ast.JoinedStr)
+        ):
+            continue
+        substitutions = [node for node in query.values if isinstance(node, ast.FormattedValue)]
+        if len(substitutions) != 1:
+            continue
+        [substitution] = substitutions
+        if (
+            isinstance(substitution.value, ast.Name)
+            and substitution.value.id == loop.target.id
+            and substitution.format_spec is None
+            and substitution.conversion == -1
+            and call.end_lineno is not None
+            and call.end_col_offset is not None
+        ):
+            calls.add((call.lineno, call.col_offset + 1, call.end_lineno, call.end_col_offset + 1))
+    return calls
+
+
+def _fixed_identifier_calls(path: str, root: Path) -> set[tuple[int, int, int, int]]:
+    try:
+        source = (root / path).resolve(strict=True)
+        if not source.is_relative_to(root) or not source.is_file():
+            return set()
+        with source.open("rb") as stream:
+            content = stream.read(_MAX_SQL_SOURCE_BYTES + 1)
+        if len(content) <= _MAX_SQL_SOURCE_BYTES:
+            return _literal_identifier_loop_calls(content)
+    except (OSError, RuntimeError, SyntaxError, UnicodeError, ValueError):
+        pass
+    return set()
 
 
 def parse_report(stdout: bytes, root: str) -> tuple[list[dict[str, Any]], int, list[str]]:
@@ -53,25 +117,38 @@ def parse_report(stdout: bytes, root: str) -> tuple[list[dict[str, Any]], int, l
             kind = error.get("type", "error") if isinstance(error, dict) else "error"
             raise CheckError(f"semgrep reported a scan error: {_bundle.clean(kind, 80)}")
     findings: list[dict[str, Any]] = []
+    fixed_calls: dict[str, set[tuple[int, int, int, int]]] = {}
     for item in results:
         try:
             rule = str(item["check_id"]).rsplit(".", 1)[-1]
             extra = item["extra"]
             metadata = extra.get("metadata") or {}
-            path = _bundle.locate(item["path"], root) or "<outside-repository>"
+            reported_path = item["path"]
+            path = _bundle.locate(reported_path, root)
             line = item["start"]["line"]
             end = item["end"]["line"]
             message = extra["message"]
             level = extra["severity"]
         except (KeyError, TypeError, AttributeError) as exc:
             raise CheckError("semgrep result has an unexpected shape") from exc
+        if rule == _SQL_STRING_BUILDING and path is not None:
+            if reported_path not in fixed_calls:
+                fixed_calls[reported_path] = _fixed_identifier_calls(
+                    reported_path, Path(root).resolve()
+                )
+            position = (line, item["start"].get("col"), end, item["end"].get("col"))
+            if (
+                all(type(part) is int for part in position)
+                and position in fixed_calls[reported_path]
+            ):
+                continue
         confidence = _CONFIDENCE.get(str(metadata.get("confidence", "")).upper(), "medium")
         cwe = metadata.get("cwe")
         findings.append(
             _bundle.finding(
                 rule,
                 _SEVERITY.get(str(level).upper(), "medium"),
-                path,
+                path or "<outside-repository>",
                 message,
                 line=line if isinstance(line, int) else None,
                 end_line=end if isinstance(end, int) else None,
