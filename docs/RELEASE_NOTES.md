@@ -1,4 +1,4 @@
-# SaraSec Quality Workbench 0.1.0
+# SaraSec Quality Workbench 0.2.0
 
 SaraSec brings repeatable code quality and security checks into a local terminal app. The portable preview is packaged for x64 Windows and Linux.
 
@@ -8,6 +8,13 @@ SaraSec brings repeatable code quality and security checks into a local terminal
 - **Linux x64.** Extract the `.tar.gz` archive and run `./sarasec` from the extracted folder. The app includes its Python runtime. Local check execution requires Bubblewrap and working unprivileged user namespaces.
 
 When an archive is made available, it has a SHA-256 checksum and includes a synthetic offline demo. Follow the [portable app guide](INSTALL_APP.md) to run the demo and export its findings.
+
+## Changes in this preview
+
+- The public Pages demo includes a plain-language overview and an aggregate Sara AI case study.
+- The default SAST checks suppress a narrower class of false positives involving fixed SQL identifiers.
+- Isolated checks produce partial diagnostic results. They cannot certify a full run or establish a full-run baseline.
+- The React Doctor integration consumes validated, offline evidence for React projects, including TypeScript.
 
 ## What you can do
 
